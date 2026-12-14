@@ -3,11 +3,13 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <iomanip>
-#include <sstream>
-#include <string>
 #if defined(_WIN32)
 #include <process.h>
+#else
+#include <spawn.h>
+#include <sys/wait.h>
+#include <cerrno>
+extern char **environ;
 #endif
 
 #include "ref_runner.hxx"
@@ -69,20 +71,23 @@ const char *scenario_name(ref_runner::Scenario scenario) {
     }
 }
 
-std::string executable_dir(const char *argv0) {
-    if (!argv0 || !*argv0) {
-        return std::string(".");
+// This reference tool is also built outside the engine, without VxMath.
+template<size_t N>
+bool sibling_path(char (&path)[N], const char *argv0, const char *file) {
+    const char *exe = argv0 ? argv0 : "";
+    const char *base = exe;
+    for (const char *p = exe; *p; ++p) {
+        if (*p == '/' || *p == '\\') base = p + 1;
     }
-    std::string path(argv0);
-    std::string::size_type slash = path.find_last_of("/\\");
-    if (slash == std::string::npos) {
-        return std::string(".");
-    }
-    return path.substr(0, slash);
+    const size_t prefix = static_cast<size_t>(base - exe);
+    if (prefix >= N || strlen(file) >= N - prefix) return false;
+    memcpy(path, exe, prefix);
+    strcpy(path + prefix, file);
+    return true;
 }
 
-bool file_exists(const std::string &path) {
-    std::FILE *fp = std::fopen(path.c_str(), "rb");
+bool file_exists(const char *path) {
+    std::FILE *fp = std::fopen(path, "rb");
     if (!fp) {
         return false;
     }
@@ -162,64 +167,45 @@ int run_c17_test_scenarios(const char *argv0, const ref_runner::RunnerConfig &cf
         return -1;
     }
 
-    std::string dir = executable_dir(argv0);
 #if defined(_WIN32)
     const char *exe_name = "test_scenarios.exe";
-    const char *sep = "\\";
+    const char *nested_name = "ivp-c17\\test_scenarios.exe";
 #else
     const char *exe_name = "test_scenarios";
-    const char *sep = "/";
+    const char *nested_name = "ivp-c17/test_scenarios";
 #endif
+    char test_scenarios_path[32768], temp_output_path[32768];
+    if (!sibling_path(test_scenarios_path, argv0, exe_name)) return -1;
+    if (!file_exists(test_scenarios_path) &&
+        (!sibling_path(test_scenarios_path, argv0, nested_name) || !file_exists(test_scenarios_path)))
+        return -1;
+    if (!sibling_path(temp_output_path, argv0, "ivp_reference_runner_delegate.jsonl")) return -1;
 
-    std::string test_scenarios_path = dir + sep + exe_name;
-    if (!file_exists(test_scenarios_path)) {
-        std::string nested = dir + sep + "ivp-c17" + sep + exe_name;
-        if (file_exists(nested)) {
-            test_scenarios_path = nested;
-        } else {
-            return -1;
-        }
-    }
-
-    std::string temp_output_path = dir + sep + "ivp_reference_runner_delegate.jsonl";
-
-    std::ostringstream dt_ss;
-    dt_ss << std::setprecision(17) << cfg.dt;
-    std::string dt_str = dt_ss.str();
-    std::ostringstream steps_ss;
-    steps_ss << cfg.steps;
-    std::string steps_str = steps_ss.str();
-
-    int rc = 0;
+    char dt_str[64], steps_str[32];
+    std::snprintf(dt_str, sizeof(dt_str), "%.17g", cfg.dt);
+    std::snprintf(steps_str, sizeof(steps_str), "%lld", static_cast<long long>(cfg.steps));
+    const char *args[] = {test_scenarios_path, "--scenario", name, "--steps", steps_str,
+                          "--dt", dt_str, "--output", temp_output_path, nullptr};
 #if defined(_WIN32)
-    const char *argv_spawn[10];
-    argv_spawn[0] = test_scenarios_path.c_str();
-    argv_spawn[1] = "--scenario";
-    argv_spawn[2] = name;
-    argv_spawn[3] = "--steps";
-    argv_spawn[4] = steps_str.c_str();
-    argv_spawn[5] = "--dt";
-    argv_spawn[6] = dt_str.c_str();
-    argv_spawn[7] = "--output";
-    argv_spawn[8] = temp_output_path.c_str();
-    argv_spawn[9] = 0;
-
-    rc = _spawnv(_P_WAIT, test_scenarios_path.c_str(), argv_spawn);
+    int rc = static_cast<int>(_spawnv(_P_WAIT, test_scenarios_path, args));
 #else
-    std::ostringstream cmd;
-    cmd << '"' << test_scenarios_path << '"'
-        << " --scenario " << name
-        << " --steps " << cfg.steps
-        << " --dt " << dt_str
-        << " --output \"" << temp_output_path << "\"";
-    rc = std::system(cmd.str().c_str());
+    pid_t child;
+    int rc = posix_spawn(&child, test_scenarios_path, nullptr, nullptr, const_cast<char **>(args), environ);
+    if (!rc) {
+        int status;
+        pid_t result;
+        do {
+            result = waitpid(child, &status, 0);
+        } while (result < 0 && errno == EINTR);
+        rc = result < 0 || !WIFEXITED(status) || WEXITSTATUS(status);
+    }
 #endif
     if (rc != 0) {
-        std::remove(temp_output_path.c_str());
+        std::remove(temp_output_path);
         return -1;
     }
 
-    std::FILE *in = std::fopen(temp_output_path.c_str(), "rb");
+    std::FILE *in = std::fopen(temp_output_path, "rb");
     if (!in) {
         return -1;
     }
@@ -235,13 +221,13 @@ int run_c17_test_scenarios(const char *argv0, const ref_runner::RunnerConfig &cf
                 break;
             }
             std::fclose(in);
-            std::remove(temp_output_path.c_str());
+            std::remove(temp_output_path);
             return -1;
         }
     }
 
     std::fclose(in);
-    std::remove(temp_output_path.c_str());
+    std::remove(temp_output_path);
     return 0;
 }
 
