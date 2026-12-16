@@ -36,7 +36,7 @@ class IVP_Impact_System
 public:
     static int sum_sys_impacts;
 
-    void init_and_solve_impact_system(IVP_Friction_System *fs_system, IVP_Friction_Core_Pair *start_pair, IVP_Contact_Point *start_mdf);
+    void init_and_solve_impact_system(IVP_Mindist *start_mindist, IVP_Friction_System *fs_system, IVP_Friction_Core_Pair *start_pair, IVP_Contact_Point *start_mdf);
 };
 
 void IVP_Impact_System::add_known_core_to_impact_system(IVP_Core *new_core)
