@@ -12,9 +12,14 @@ if(IVP_NUMERICS_WASM)
     add_executable(ivp_ext80_wasm ext80_wasm.cxx)
     target_link_libraries(ivp_ext80_wasm PRIVATE ivp_x87_arithmetic)
     target_compile_features(ivp_ext80_wasm PRIVATE cxx_std_11)
-    set_target_properties(ivp_ext80_wasm PROPERTIES
-        SUFFIX ".wasm"
-        LINK_FLAGS "-nostdlib -Wl,--no-entry -Wl,--export=ivp_ext80_arithmetic -Wl,--export=__wasm_call_ctors")
+    set_target_properties(ivp_ext80_wasm PROPERTIES SUFFIX ".wasm")
+    # Extended multiplication uses the compiler runtime on wasm32.
+    target_link_options(ivp_ext80_wasm PRIVATE -Wl,--export=ivp_ext80_arithmetic)
+    if(EMSCRIPTEN)
+        target_link_options(ivp_ext80_wasm PRIVATE --no-entry -sSTANDALONE_WASM=1)
+    else()
+        target_link_options(ivp_ext80_wasm PRIVATE -nostartfiles -Wl,--no-entry -Wl,--export=__wasm_call_ctors)
+    endif()
     ivp_enable_numerical_ipo(ivp_ext80_wasm)
     find_program(IVP_NODE_EXECUTABLE node)
     if(IVP_NODE_EXECUTABLE)
