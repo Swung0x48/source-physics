@@ -6,11 +6,9 @@ static thread_local unsigned short ivp_x87_saved_control = 0;
 
 IVP_X87_Control IVP_X87_Control::current()
 {
-    const unsigned short word = ivp_get_fpu_control_word();
-    const unsigned precision = word & 0x0300;
-    IVP_X87_Control result = {precision == 0 ? IVP_X87_Arithmetic::PRECISION_24 :
-        precision == 0x0200 ? IVP_X87_Arithmetic::PRECISION_53 : IVP_X87_Arithmetic::PRECISION_64,
-        static_cast<IVP_X87_Arithmetic::Rounding>((word >> 10) & 3)};
+    const x87_ctx_t control = x87_ctx_from_cw(ivp_get_fpu_control_word());
+    IVP_X87_Control result = {static_cast<IVP_X87_Arithmetic::Precision>(control.prec),
+        static_cast<IVP_X87_Arithmetic::Rounding>(control.round)};
     return result;
 }
 
@@ -38,8 +36,6 @@ void IVP_X87_Control::reset()
 }
 
 IVP_X87_Arithmetic::IVP_X87_Arithmetic(const IVP_X87_Control &control)
-    : X87_Arithmetic(control.precision, control.rounding,
-        IVP_X87_ARITHMETIC == IVP_X87_HARD,
-        IVP_X87_ARITHMETIC_TRANSCENDENTAL == IVP_X87_HARD)
+    : IVP_X87_Arithmetic(control.precision, control.rounding)
 {
 }

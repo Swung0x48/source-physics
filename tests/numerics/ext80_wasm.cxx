@@ -1,10 +1,10 @@
-#include "softfloat_arithmetic_cases.hxx"
+#include "ext80_arithmetic_cases.hxx"
 #include "x87_precision_cases.hxx"
 #include <stddef.h>
 
-extern "C" int ivp_softfloat_arithmetic()
+extern "C" int ivp_ext80_arithmetic()
 {
-    return ivp_check_softfloat_arithmetic() + ivp_check_x87_precision();
+    return ivp_check_ext80_arithmetic() + ivp_check_x87_precision();
 }
 
 // Freestanding test runtime only. The production library does not supply or

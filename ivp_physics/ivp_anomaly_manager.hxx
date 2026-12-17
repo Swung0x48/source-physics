@@ -6,8 +6,7 @@
 // IVP_EXPORT_PUBLIC
 
 class IVP_Mindist;
-class X87_Float80;
-typedef X87_Float80 IVP_U_Float80;
+class IVP_U_Float80;
 class IVP_X87_Arithmetic;
 
 /********************************************************************************

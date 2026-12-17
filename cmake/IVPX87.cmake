@@ -8,6 +8,9 @@ endfunction()
 
 function(ivp_configure_x87_arithmetic target)
     if(NOT TARGET libx87::x87)
+        if(IVP_INSTALL)
+            set(LIBX87_INSTALL ON)
+        endif()
         add_subdirectory("${IVP_DIR}/third_party/libx87"
             "${CMAKE_CURRENT_BINARY_DIR}/libx87")
     endif()

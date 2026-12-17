@@ -1,11 +1,10 @@
-// The inline fast path of IVP_X87_Arithmetic against the SoftFloat operations
+// The inline fast path of IVP_X87_Arithmetic against the general C operations
 // it short-cuts: results and exception flags must be identical for every
 // operand class, including the cases the fast path declines.
 // rpcndr.h defines this macro in Windows consumers of the public headers.
 #define small char
 #include <ivu_x87.hxx>
 #undef small
-#include <x87_softfloat.hxx>
 
 #include <cstdio>
 #include <cstdlib>
@@ -46,7 +45,7 @@ static unsigned flags(const IVP_X87_Arithmetic &fp)
 }
 
 #define IVP_FLAGS_MATCH(fp, status) \
-    (flags(fp) == (static_cast<unsigned>((status).softfloat_exceptionFlags) & 0x3f))
+    (flags(fp) == x87_state_get_exceptions(&(status)))
 
 namespace
 {
@@ -112,26 +111,20 @@ IVP_U_Float80 operand(const IVP_U_Float80 *partner)
     }
 }
 
-extFloat80_t raw(const IVP_U_Float80 &value)
+x87_float80_t raw(const IVP_U_Float80 &value)
 {
-    extFloat80_t result;
-    result.signif = value.get_significand();
-    result.signExp = value.get_sign_exponent();
-    return result;
+    return x87_from_bits(value.get_sign_exponent(), value.get_significand());
 }
 
-bool same(const IVP_U_Float80 &value, extFloat80_t expected)
+bool same(const IVP_U_Float80 &value, x87_float80_t expected)
 {
-    return value.get_significand() == expected.signif && value.get_sign_exponent() == expected.signExp;
+    return value.get_significand() == expected.sig && value.get_sign_exponent() == expected.se;
 }
 
-softfloat_status_t reference_status()
+x87_state_t reference_status(x87_prec_t precision = X87_PREC_64, x87_round_t rounding = X87_ROUND_NEAREST)
 {
-    softfloat_status_t status;
-    memset(&status, 0, sizeof(status));
-    status.softfloat_roundingMode = softfloat_round_near_even;
-    status.softfloat_exceptionMasks = softfloat_all_exceptions_mask;
-    status.extF80_roundingPrecision = 80;
+    x87_state_t status;
+    x87_state_init(&status, precision, rounding);
     return status;
 }
 
@@ -147,6 +140,21 @@ void check(bool ok, const char *operation, const IVP_U_Float80 &a, const IVP_U_F
 }
 } // namespace
 
+// A volatile call target keeps MSVC whole-program optimization from
+// substituting an internal SSE calling convention for the x86 ST0 return.
+static float return_float(IVP_X87_Arithmetic &fp, const IVP_U_Float80 &value)
+{
+    return fp.store_float(value);
+}
+
+static double return_double(IVP_X87_Arithmetic &fp, const IVP_U_Float80 &value)
+{
+    return fp.store_double(value);
+}
+
+static float (*volatile store_float)(IVP_X87_Arithmetic &, const IVP_U_Float80 &) = return_float;
+static double (*volatile store_double)(IVP_X87_Arithmetic &, const IVP_U_Float80 &) = return_double;
+
 int main(int argc, char **argv)
 {
     const int cases = argc > 1 ? std::atoi(argv[1]) : 400000;
@@ -154,7 +162,7 @@ int main(int argc, char **argv)
     // The host path needs the executing FPU at the same selection.
     const unsigned short saved_control = ivp_get_fpu_control_word();
     ivp_set_fpu_control_word(static_cast<unsigned short>((saved_control & ~0x0f00) | 0x033f));
-    if(!ivp_x87_native_control_matches())
+    if(!x87_native_control_matches())
     {
         std::puts("HARD test requires the executing x87 at 64-bit nearest");
         ivp_set_fpu_control_word(saved_control);
@@ -166,47 +174,56 @@ int main(int argc, char **argv)
     {
         const IVP_U_Float80 a = operand(0);
         const IVP_U_Float80 b = operand(&a);
-        softfloat_status_t status;
+        x87_state_t status;
 
-#define IVP_CHECK_BINARY(NAME, CALL, REFERENCE)                                                      \
-        status = reference_status();                                                                 \
-        clear_flags(fp);                                                                             \
-        check(same(fp.CALL(a, b), REFERENCE(raw(a), raw(b), &status))                                \
-            && IVP_FLAGS_MATCH(fp, status), \
-            NAME, a, b);
-        IVP_CHECK_BINARY("add", add, extF80_add)
-        IVP_CHECK_BINARY("subtract", subtract, extF80_sub)
-        IVP_CHECK_BINARY("multiply", multiply, extF80_mul)
-        IVP_CHECK_BINARY("divide", divide, extF80_div)
-#undef IVP_CHECK_BINARY
+        const x87_float80_t x = raw(a), y = raw(b);
+        status = reference_status();
+        clear_flags(fp);
+        check(same(fp.add(a, b), x87_state_add_slow(&status, x, y, 0)) && IVP_FLAGS_MATCH(fp, status), "add", a, b);
+        status = reference_status();
+        clear_flags(fp);
+        check(same(fp.subtract(a, b), x87_state_add_slow(&status, x, y, 1)) && IVP_FLAGS_MATCH(fp, status), "subtract", a, b);
+        status = reference_status();
+        clear_flags(fp);
+        check(same(fp.multiply(a, b), x87_state_mul_slow(&status, x, y)) && IVP_FLAGS_MATCH(fp, status), "multiply", a, b);
+        status = reference_status();
+        clear_flags(fp);
+        check(same(fp.divide(a, b), x87_state_div_slow(&status, x, y)) && IVP_FLAGS_MATCH(fp, status), "divide", a, b);
+        status = reference_status();
+        clear_flags(fp);
+        check(same(fp.square_root(a), x87_state_sqrt_slow(&status, x)) && IVP_FLAGS_MATCH(fp, status), "sqrt", a, a);
 
         status = reference_status();
         clear_flags(fp);
-        const float narrow = fp.store_float(a);
-        const uint32_t narrow_expected = extF80_to_f32(raw(a), &status);
+        const float narrow = store_float(fp, a);
+        const unsigned narrow_flags = flags(fp);
+        const float narrow_reference = x87_state_store_f32_slow(&status, x);
+        uint32_t narrow_expected;
+        memcpy(&narrow_expected, &narrow_reference, sizeof(narrow_expected));
 #if IVP_X87_ARITHMETIC == IVP_X87_HARD && (defined(__i386__) || (defined(_MSC_VER) && defined(_M_IX86)))
         // The x86 scalar ABI reloads the stored result with FLD m32/m64.
         // A subnormal return adds DE; model that load rather than dropping DE
         // from every flag comparison. The x86-64 diagnostic ABI uses SSE.
-        f32_to_extF80(narrow_expected, &status);
+        x87_state_load_f32_slow(&status, narrow_reference);
 #endif
         uint32_t narrow_bits;
         memcpy(&narrow_bits, &narrow, sizeof(narrow_bits));
-        check(narrow_bits == narrow_expected
-            && IVP_FLAGS_MATCH(fp, status),
+        check(narrow_bits == narrow_expected && narrow_flags == x87_state_get_exceptions(&status),
             "store_float", a, a);
 
         status = reference_status();
         clear_flags(fp);
-        const double wide = fp.store_double(a);
-        const uint64_t wide_expected = extF80_to_f64(raw(a), &status);
+        const double wide = store_double(fp, a);
+        const unsigned wide_flags = flags(fp);
+        const double wide_reference = x87_state_store_f64_slow(&status, x);
+        uint64_t wide_expected;
+        memcpy(&wide_expected, &wide_reference, sizeof(wide_expected));
 #if IVP_X87_ARITHMETIC == IVP_X87_HARD && (defined(__i386__) || (defined(_MSC_VER) && defined(_M_IX86)))
-        f64_to_extF80(wide_expected, &status);
+        x87_state_load_f64_slow(&status, wide_reference);
 #endif
         uint64_t wide_bits;
         memcpy(&wide_bits, &wide, sizeof(wide_bits));
-        check(wide_bits == wide_expected
-            && IVP_FLAGS_MATCH(fp, status),
+        check(wide_bits == wide_expected && wide_flags == x87_state_get_exceptions(&status),
             "store_double", a, a);
 
         const uint32_t single_bits = static_cast<uint32_t>(next());
@@ -214,7 +231,7 @@ int main(int argc, char **argv)
         memcpy(&single, &single_bits, sizeof(single));
         status = reference_status();
         clear_flags(fp);
-        check(same(fp.load(single), f32_to_extF80(single_bits, &status))
+        check(same(fp.load(single), x87_state_load_f32_slow(&status, single))
             && IVP_FLAGS_MATCH(fp, status),
             "load(float)", a, a);
 
@@ -223,7 +240,7 @@ int main(int argc, char **argv)
         memcpy(&value, &double_bits, sizeof(value));
         status = reference_status();
         clear_flags(fp);
-        check(same(fp.load(value), f64_to_extF80(double_bits, &status))
+        check(same(fp.load(value), x87_state_load_f64_slow(&status, value))
             && IVP_FLAGS_MATCH(fp, status),
             "load(double)", a, a);
     }
@@ -235,12 +252,10 @@ int main(int argc, char **argv)
     {
         const IVP_U_Float80 a = operand(0);
         const IVP_U_Float80 b = operand(&a);
-        softfloat_status_t status = reference_status();
-        status.extF80_roundingPrecision = 64;
-        check(same(narrow_precision.add(a, b), extF80_add(raw(a), raw(b), &status)), "add (53-bit)", a, b);
-        status = reference_status();
-        status.softfloat_roundingMode = softfloat_round_up;
-        check(same(upward.multiply(a, b), extF80_mul(raw(a), raw(b), &status)), "multiply (upward)", a, b);
+        x87_state_t status = reference_status(X87_PREC_53);
+        check(same(narrow_precision.add(a, b), x87_state_add_slow(&status, raw(a), raw(b), 0)), "add (53-bit)", a, b);
+        status = reference_status(X87_PREC_64, X87_ROUND_UP);
+        check(same(upward.multiply(a, b), x87_state_mul_slow(&status, raw(a), raw(b))), "multiply (upward)", a, b);
     }
 
 #if IVP_X87_ARITHMETIC == IVP_X87_HARD

@@ -1,7 +1,7 @@
 #ifdef IVP_BENCHMARK_ARITHMETIC
 #include <ivu_x87.hxx>
 #else
-#include <x87_softfloat.hxx>
+#include <libx87/x87.h>
 #endif
 #include <chrono>
 #include <cstdio>
@@ -17,12 +17,9 @@ int main(int argc, char **argv)
     IVP_U_Float80 value = fp.load(1);
     const IVP_U_Float80 increment = fp.divide(value, fp.load(1024));
 #else
-    softfloat_status_t status = {};
-    status.extF80_roundingPrecision = 80;
-    status.softfloat_roundingMode = softfloat_round_near_even;
-    status.softfloat_exceptionMasks = softfloat_all_exceptions_mask;
-    extFloat80_t value = i32_to_extF80(1);
-    const extFloat80_t increment = extF80_div(value, i32_to_extF80(1024), &status);
+    const x87_ctx_t ctx = x87_ctx_default();
+    x87_float80_t value = x87_from_i32(1);
+    const x87_float80_t increment = x87_div(ctx, value, x87_from_i32(1024));
 #endif
     const std::chrono::steady_clock::time_point begin = std::chrono::steady_clock::now();
     for(unsigned i = 0; i < count; ++i)
@@ -32,9 +29,9 @@ int main(int argc, char **argv)
         value = fp.multiply(value, increment);
         value = fp.add(value, increment);
 #else
-        value = extF80_add(value, increment, &status);
-        value = extF80_mul(value, increment, &status);
-        value = extF80_add(value, increment, &status);
+        value = x87_add(ctx, value, increment);
+        value = x87_mul(ctx, value, increment);
+        value = x87_add(ctx, value, increment);
 #endif
     }
     const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
@@ -42,8 +39,8 @@ int main(int argc, char **argv)
     const unsigned exponent = value.get_sign_exponent();
     const unsigned long long significand = value.get_significand();
 #else
-    const unsigned exponent = value.signExp;
-    const unsigned long long significand = value.signif;
+    const unsigned exponent = value.se;
+    const unsigned long long significand = value.sig;
 #endif
     std::printf("operations=%u seconds=%.6f mop_per_second=%.3f checksum=%04x:%016llx\n",
         count * 3, seconds, count * 3 / seconds / 1000000.0,

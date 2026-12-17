@@ -26,17 +26,15 @@ cmake --build build --config Release
 
 ## Source ownership
 
-- The `third_party/libx87` submodule owns extended values, arithmetic precision,
+- The `third_party/libx87` submodule pins the C backend on branch `c` for extended values, arithmetic precision,
   rounding, exception status, conversions, fast/native paths and transcendentals.
-- `ivp_utility/ivu_x87.hxx` and `.cxx` adapt IVP constructors and thread control
-  to the shared implementation.
+- `ivp_utility/ivu_x87.hxx` and `.cxx` adapt IVP values and thread control
+  to `x87_float80_t` and `x87_state_t` from `libx87/x87.h`.
 - `ivu_float.hxx`, `ivu_linear.cxx` and `ivu_quat.cxx` own reciprocal square-root
   refinement, vector/matrix operations and quaternion algorithms respectively.
 - Contact, collision, mass integration, controller and solver algorithms remain
   in their existing subsystem files. Local helpers share repeated calculations
   within those subsystems.
-- `third_party/libx87/third_party/softfloat` contains the pinned numerical
-  sources, licenses and the manifest of unmodified upstream files.
 
 Initialize dependencies with `git submodule update --init --recursive`.
 Installed IVP packages resolve `libx87::x87` with `find_dependency(libx87 CONFIG)`.
@@ -60,9 +58,9 @@ operation uses it. Return it explicitly across internal numerical calls.
 
 With 64-bit precision and nearest-even rounding, `load`, `store_float`,
 `store_double`, `add`, `subtract`, `multiply` and `divide` evaluate normal and
-zero operands inline with integer arithmetic (`libx87/detail/fast.hxx`) when the
+zero operands inline with integer arithmetic (`libx87/detail/fast.h`) when the
 result is normal or zero. Every other case, precision and rounding uses the
-SoftFloat implementation. Both paths produce the same values and exception
+general C implementation. Both paths produce the same values and exception
 flags; `tests/numerics/x87_fast_path_test.cxx` compares them.
 
 With `IVP_X87_ARITHMETIC=HARD`, the same operations, `square_root`,
@@ -151,7 +149,7 @@ runs are separate evidence for the hardware transcendental selections.
 
 The existing 400,000-sample `ivp_x87_fast_path` test now clears both flag stores
 before each operation and compares the union of object and host exception
-flags with SoftFloat. On the actual x86 scalar ABI, the conversion oracle also
+flags with the general C routines. On the actual x86 scalar ABI, the conversion oracle also
 models the `FLD m32/m64` used to return a stored float/double: reloading a
 subnormal result adds the denormal-input flag. This is an ABI side effect, not
 a difference in the rounded value; no exception bits are globally ignored.
@@ -212,7 +210,7 @@ for pair in SOFT:SOFT HARD:HARD HARD:SOFT SOFT:HARD; do
         dir="build/x87-$(basename "$CXX")-$a-$t-$config"
         cmake -S tests/numerics -B "$dir" -G Ninja \
             -DCMAKE_CXX_COMPILER="$CXX" -DCMAKE_BUILD_TYPE="$config" \
-            -DCMAKE_CXX_FLAGS="$flags" \
+            -DCMAKE_C_FLAGS="$flags" -DCMAKE_CXX_FLAGS="$flags" \
             -DIVP_X87_ARITHMETIC="$a" -DIVP_X87_ARITHMETIC_TRANSCENDENTAL="$t"
         cmake --build "$dir" --parallel
         file "$dir/ivp_fast_path_test" # must identify an ELF 32-bit x86 executable
