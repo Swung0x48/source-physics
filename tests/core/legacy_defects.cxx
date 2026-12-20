@@ -363,6 +363,7 @@ static int test_sphere_grid()
     environment->set_gravity(&gravity);
     // Adding the radius in single precision loses the low bits of this gap.
     const float gap = 0.02167917f;
+    material.elasticity = 0.3f;
     IVP_Ball *ball = make_ball(environment, &material, 4.25, 0.5 + gap, 4.375, IVP_TRUE);
     ball->get_core()->speed_damp_factor = 0.0f;
     ball->get_core()->speed.set(0, -2, 0);
@@ -375,6 +376,9 @@ static int test_sphere_grid()
     // With no acceleration the ball reaches the default contact distance at a constant speed.
     const float expected = (gap - 0.01f) / 2.0f;
     CHECK(contact.time == expected);
+    // Both surfaces have the same elasticity. Rounding the energy loss to
+    // float before subtracting it from one changes the rebound speed.
+    CHECK(ball->get_core()->speed.k[1] == 2.0f * material.elasticity);
 #endif
 
     delete environment;

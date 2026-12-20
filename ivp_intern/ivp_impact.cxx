@@ -435,7 +435,16 @@ void IVP_Impact_Solver::do_impact(IVP_Core *pushed_cores[2], IVP_BOOL allow_dela
 		core[0]->environment->get_debug_manager()->all_time_impacts += 1.0f;
 	}
 
+#if IVP_ENABLE_X87_EMULATION
+    // Win32 keeps the energy loss extended until the final subtraction.
+    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+    const IVP_U_Float80 one = fp.load(1.0f);
+    const IVP_U_Float80 steps = fp.add(fp.multiply(fp.load(pushes_while_system), fp.load(IVP_INV_HALF_CONSERVATION_STEPS)), one);
+    const IVP_U_Float80 loss = fp.subtract(one, fp.load(percent_energy_conservation));
+    used_conservation = fp.store_double(fp.subtract(one, fp.multiply(fp.divide(one, steps), loss)));
+#else
 	used_conservation = 1.0f - (1.0f / (pushes_while_system * IVP_INV_HALF_CONSERVATION_STEPS + 1.0f)) * (1.0f - percent_energy_conservation);
+#endif
 
 	// RVA 0x22ED0 retains the sum in x87 through the safety-factor multiply.
 	// A float spill changes the frame-7728 rescue speed by one ULP.
