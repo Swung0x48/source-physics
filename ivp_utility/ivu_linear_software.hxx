@@ -60,7 +60,7 @@ inline void IVP_U_Float_Point::mult(IVP_DOUBLE factor)
 
 inline IVP_DOUBLE IVP_U_Float_Point::dot_product(const IVP_U_Float_Point *v2) const
 {
-    return IVP_DOUBLE(k[2]) * v2->k[2] + IVP_DOUBLE(k[1]) * v2->k[1] + IVP_DOUBLE(k[0]) * v2->k[0];
+    return ivp_dot3<IVP_DOUBLE>(k[2], k[1], k[0], v2->k[2], v2->k[1], v2->k[0]);
 };
 
 inline void IVP_U_Float_Point::add_multiple(const IVP_U_Float_Point *v1, const IVP_U_Float_Point *v2, IVP_DOUBLE factor2)
@@ -129,7 +129,7 @@ inline void IVP_U_Float_Point::inline_subtract_and_mult(const IVP_U_Float_Point 
 
 inline IVP_DOUBLE IVP_U_Float_Point::quad_length() const
 {
-    return (k[0] * k[0] + k[1] * k[1] + k[2] * k[2]);
+    return ivp_square3(k[0], k[1], k[2]);
 }
 
 inline IVP_DOUBLE IVP_U_Float_Point::quad_distance_to(const IVP_U_Float_Point *p) const

@@ -18,9 +18,45 @@ static void write_control_word(unsigned short word)
 
 #define CHECK(condition) do { if (!(condition)) { printf("Failed at line %d: %s\n", __LINE__, #condition); return 1; } } while (0)
 
+template <class Point>
+static int check_point()
+{
+    Point p, q;
+    p.set(1, 2, 3);
+    q.set(4, 5, 6);
+    CHECK(p.dot_product(&q) == 32);
+    CHECK(p.quad_length() == 14);
+    p.inline_calc_cross_product(&p, &q);
+    CHECK(p.k[0] == -3 && p.k[1] == 6 && p.k[2] == -3);
+
+    p.set_to_zero();
+    CHECK(p.normize() == IVP_FAULT);
+    CHECK(p.real_length_plus_normize() == 0);
+    p.set(3, 4, 0);
+    reads = 0;
+    CHECK(p.normize() == IVP_OK);
+    CHECK(reads == IVP_ENABLE_X87_EMULATION);
+    CHECK(IVP_Inline_Math::fabsd(p.quad_length() - 1.0) < 1e-6);
+
+#if IVP_ENABLE_X87_EMULATION
+    // Z and Y must cancel before the unit X component is accumulated.
+    const float large = 1.0e30f;
+    p.set(1, -large, large);
+    q.set(1, 1, 1);
+    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+    reads = 0;
+    CHECK(fp.store_double(p.dot_product_extended(fp, &q)) == 1);
+    CHECK(fp.store_double(q.quad_length_extended(fp)) == 3);
+    CHECK(reads == 0);
+#endif
+    return 0;
+}
+
 int main()
 {
     ivp_set_fpu_control_word_callbacks(read_control_word, write_control_word);
+    CHECK(check_point<IVP_U_Float_Point>() == 0);
+    CHECK(check_point<IVP_U_Point>() == 0);
     IVP_U_Matrix a, b, inverse;
     a.init();
     a.set_elem(0, 0, 2);

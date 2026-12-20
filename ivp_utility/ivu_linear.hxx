@@ -30,6 +30,25 @@ class IVP_U_Float_Quat;
 class IVP_U_Float80;
 class IVP_X87_Arithmetic;
 
+// Callers supply components in accumulation order.
+template <class T>
+inline T ivp_dot3(const T &x, const T &y, const T &z, const T &a, const T &b, const T &c)
+{
+    return x * a + y * b + z * c;
+}
+
+template <class T>
+inline T ivp_square3(const T &x, const T &y, const T &z)
+{
+    return ivp_dot3(x, y, z, x, y, z);
+}
+
+template <class T>
+inline T ivp_cross_component(T ay, T az, T by, T bz)
+{
+    return ay * bz - by * az;
+}
+
 template <class T>
 inline void ivp_byte_swap4_alias_safe(T *value)
 {
@@ -214,11 +233,11 @@ public:
 #endif
     inline IVP_DOUBLE dot_product(const IVP_U_Point *v2) const
     {
-        return (k[0] * v2->k[0] + k[1] * v2->k[1] + k[2] * v2->k[2]);
+        return ivp_dot3(k[0], k[1], k[2], v2->k[0], v2->k[1], v2->k[2]);
     };
     inline IVP_DOUBLE dot_product(const IVP_U_Float_Point *v2) const
     {
-        return (k[0] * v2->k[0] + k[1] * v2->k[1] + k[2] * v2->k[2]);
+        return ivp_dot3<IVP_DOUBLE>(k[0], k[1], k[2], v2->k[0], v2->k[1], v2->k[2]);
     };
 
     inline void inline_calc_cross_product(const IVP_U_Point *v1, const IVP_U_Point *v2);             // this = v1 x v2

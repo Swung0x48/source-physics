@@ -383,7 +383,7 @@ inline void IVP_U_Point::inline_subtract_and_mult(const IVP_U_Float_Point *v1, c
 
 inline IVP_DOUBLE IVP_U_Point::quad_length() const
 {
-    return (k[0] * k[0] + k[1] * k[1] + k[2] * k[2]);
+    return ivp_square3(k[0], k[1], k[2]);
 }
 
 inline IVP_DOUBLE IVP_U_Point::quad_distance_to(const IVP_U_Point *p) const
@@ -508,17 +508,11 @@ inline void IVP_U_Matrix::inline_vmult4(const IVP_U_Float_Point *p_in, IVP_U_Poi
 
 void IVP_U_Point::inline_calc_cross_product(const IVP_U_Point *v1, const IVP_U_Point *v2)
 {
-    IVP_DOUBLE a = v1->k[1] * v2->k[2];
-    IVP_DOUBLE a2 = v2->k[1] * v1->k[2];
-    IVP_DOUBLE b = v1->k[2] * v2->k[0];
-    IVP_DOUBLE b2 = v2->k[2] * v1->k[0];
-    a -= a2;
-    IVP_DOUBLE c = v1->k[0] * v2->k[1];
-    IVP_DOUBLE c2 = v2->k[0] * v1->k[1];
-    b -= b2;
+    const IVP_DOUBLE a = ivp_cross_component(v1->k[1], v1->k[2], v2->k[1], v2->k[2]);
+    const IVP_DOUBLE b = ivp_cross_component(v1->k[2], v1->k[0], v2->k[2], v2->k[0]);
+    const IVP_DOUBLE c = ivp_cross_component(v1->k[0], v1->k[1], v2->k[0], v2->k[1]);
     k[0] = a;
     k[1] = b;
-    c -= c2;
     k[2] = c;
 }
 
