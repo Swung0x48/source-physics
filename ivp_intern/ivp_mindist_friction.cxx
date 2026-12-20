@@ -210,6 +210,23 @@ void IVP_Contact_Point::p_calc_friction_s_PP(const IVP_U_Point *pp0, const IVP_U
 #endif
 }
 
+// Keep both products until the contact vector is written back.
+static void contact_cross(IVP_U_Float_Point *out, const IVP_U_Float_Point *a, const IVP_U_Float_Point *b)
+{
+#if IVP_ENABLE_X87_EMULATION
+    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+    for (int i = 0; i < 3; ++i)
+    {
+        const int j = (i + 1) % 3, k = (i + 2) % 3;
+        out->k[i] = fp.store_float(fp.subtract(
+            fp.multiply(fp.load(a->k[j]), fp.load(b->k[k])),
+            fp.multiply(fp.load(a->k[k]), fp.load(b->k[j]))));
+    }
+#else
+    out->inline_calc_cross_product(a, b);
+#endif
+}
+
 void IVP_Contact_Point::p_calc_friction_s_PK(const IVP_U_Point *pp, const IVP_Compact_Edge *K,
                                              IVP_Cache_Ledge_Point *m_cache_K, IVP_Impact_Solver_Long_Term *info, IVP_U_Float_Point *diff_contact_vec)
 {
@@ -223,12 +240,22 @@ void IVP_Contact_Point::p_calc_friction_s_PK(const IVP_U_Point *pp, const IVP_Co
     IVP_U_Float_Point vec1, vec2;
     vec1.subtract(&tp_next, &tp);
     vec2.subtract(pp, &tp);
+#if IVP_ENABLE_X87_EMULATION
+    // Win32 accumulates both squared lengths before rounding to the scalar result.
+    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+    IVP_DOUBLE vec1_ql = fp.store_double(vec1.quad_length_extended(fp));
+#else
     IVP_DOUBLE vec1_ql = vec1.quad_length();
+#endif
     IVP_DOUBLE i_len = (vec1_ql > P_DOUBLE_EPS) ? IVP_Inline_Math::isqrt_double(vec1_ql) : 0.0;
 
     IVP_U_Float_Point vert_12;
-    vert_12.inline_calc_cross_product(&vec1, &vec2);
+    contact_cross(&vert_12, &vec1, &vec2);
+#if IVP_ENABLE_X87_EMULATION
+    IVP_DOUBLE distance = fp.store_double(fp.multiply(vert_12.real_length_extended(fp), fp.load(i_len)));
+#else
     IVP_DOUBLE distance = vert_12.real_length() * i_len;
+#endif
     last_gap_len = distance;
 
     if (distance * distance > P_DOUBLE_EPS)
@@ -239,7 +266,8 @@ void IVP_Contact_Point::p_calc_friction_s_PK(const IVP_U_Point *pp, const IVP_Co
     {
         vert_12.set(1.0f, 0.0f, 0.0f);
     }
-    info->surf_normal.inline_calc_cross_product_and_normize(&vec1, &vert_12);
+    contact_cross(&info->surf_normal, &vec1, &vert_12);
+    info->surf_normal.normize();
     info->contact_point_ws.set(pp);
 
     info->span_friction_v[0].set(&vert_12);
@@ -498,19 +526,7 @@ void IVP_Contact_Point::recalc_friction_s_vals()
         m_cache_1.remove_reference();
     }
     info->span_friction_v[0].normize();
-#if IVP_ENABLE_X87_EMULATION
-    // Keep both products until the second tangent is written back.
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    for (int i = 0; i < 3; ++i)
-    {
-        const int j = (i + 1) % 3, k = (i + 2) % 3;
-        info->span_friction_v[1].k[i] = fp.store_float(fp.subtract(
-            fp.multiply(fp.load(info->surf_normal.k[j]), fp.load(info->span_friction_v[0].k[k])),
-            fp.multiply(fp.load(info->surf_normal.k[k]), fp.load(info->span_friction_v[0].k[j]))));
-    }
-#else
-    info->span_friction_v[1].inline_calc_cross_product(&info->surf_normal, &info->span_friction_v[0]);
-#endif
+    contact_cross(&info->span_friction_v[1], &info->surf_normal, &info->span_friction_v[0]);
 
     // TL:
     // IVP_Contact_Point needs for later calculations:
