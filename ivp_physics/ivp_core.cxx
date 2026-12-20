@@ -568,9 +568,13 @@ void IVP_Core::global_damp_core(IVP_DOUBLE d_time)
         IVP_U_Float_Point rot_damp_factor;
         rot_damp_factor.add(&my_core->rot_speed_damp_factor, &add_on);
 
-        my_core->damp_object(d_time,
-                             &rot_damp_factor,
-                             my_core->speed_damp_factor + s_add_on); // 60 1.5
+        // Win32 passes the sum to damp_object without a float spill.
+#if IVP_ENABLE_X87_EMULATION
+        const IVP_DOUBLE speed_factor = IVP_DOUBLE(my_core->speed_damp_factor) + s_add_on;
+#else
+        const IVP_DOUBLE speed_factor = my_core->speed_damp_factor + s_add_on;
+#endif
+        my_core->damp_object(d_time, &rot_damp_factor, speed_factor);
     }
     else
     {

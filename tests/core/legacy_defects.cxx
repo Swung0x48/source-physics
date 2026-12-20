@@ -403,6 +403,40 @@ static int test_merged_core()
     return 0;
 }
 
+static int test_collision_speed()
+{
+    IVP_Environment *environment = make_environment("collision-speed-test");
+    IVP_U_Point gravity(0, 0, 0);
+    environment->set_gravity(&gravity);
+    IVP_Material_Simple material(0.5, 0.0);
+    IVP_Core *core = make_ball(environment, &material, 0.0, 0.0, 0.0, IVP_TRUE)->get_core();
+    core->speed_damp_factor = 0.0f;
+    core->speed.set(-1.210710394e-7f, -0.006914272904f, 0.3357878029f);
+    environment->simulate_dtime(0.02);
+    // Rounding the squared speed before the root delays or advances queued impacts.
+    CHECK(core->current_speed == 0.33585897088050842f);
+    delete environment;
+    return 0;
+}
+
+static int test_slow_damping()
+{
+    IVP_Environment *environment = make_environment("slow-damping-test");
+    IVP_Material_Simple material(0.5, 0.0);
+    IVP_Core *core = make_ball(environment, &material, 0.0, 0.0, 0.0, IVP_FALSE)->get_core();
+    IVP_FPU_Precision_Scope precision(64);
+    const IVP_Movement_Type state = core->movement_state;
+    core->movement_state = IVP_MT_SLOW;
+    core->speed_damp_factor = 0.6f;
+    core->speed.set(0, 0, 0.06461827457f);
+    core->global_damp_core(1.0 / 66.0);
+    core->movement_state = state;
+    // A float spill of the slow damping sum lowers the result by one ULP.
+    CHECK(core->speed.k[2] == 0.06393293291f);
+    delete environment;
+    return 0;
+}
+
 static int test_virtual_mass()
 {
     IVP_Environment *environment = make_environment("legacy-virtual-mass-test");
@@ -524,6 +558,8 @@ int main(int argc, char **argv)
     if (std::strcmp(argv[1], "matrix_cache") == 0) return test_matrix_cache();
     if (std::strcmp(argv[1], "sphere_grid") == 0) return test_sphere_grid();
     if (std::strcmp(argv[1], "merged_core") == 0) return test_merged_core();
+    if (std::strcmp(argv[1], "collision_speed") == 0) return test_collision_speed();
+    if (std::strcmp(argv[1], "slow_damping") == 0) return test_slow_damping();
     if (std::strcmp(argv[1], "virtual_mass") == 0) return test_virtual_mass();
     if (std::strcmp(argv[1], "zero_inertia") == 0) return test_zero_inertia();
     if (std::strcmp(argv[1], "client_data_order") == 0) return test_client_data_order();

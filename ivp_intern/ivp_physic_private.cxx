@@ -700,7 +700,12 @@ void IVP_Friction_System::fs_recalc_all_contact_points()
 			// energy considerations
 			// when gap is gettinger bigger, potential energy is gained
 			// when pressure is going up, do not mind
+#if IVP_ENABLE_X87_EMULATION
+            // Win32 rounds the running sum after adding each pressure product.
+            const IVP_DOUBLE gap_diff = IVP_DOUBLE(old_gap_len) - fr_mindist->get_gap_length();
+#else
 			IVP_FLOAT gap_diff = old_gap_len - fr_mindist->get_gap_length();
+#endif
 			energy_diff_sum += fr_mindist->now_friction_pressure * gap_diff;
 		}
 		if (energy_diff_sum > 0.0f)

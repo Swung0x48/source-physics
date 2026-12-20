@@ -59,6 +59,8 @@ endforeach()
 
 set_tests_properties(ivp_legacy_merged_core PROPERTIES TIMEOUT 5)
 if(IVP_ENABLE_X87_EMULATION)
+    add_test(NAME ivp_legacy_collision_speed COMMAND ivp_legacy_defects_test collision_speed)
+    add_test(NAME ivp_legacy_slow_damping COMMAND ivp_legacy_defects_test slow_damping)
     add_test(NAME ivp_legacy_virtual_mass COMMAND ivp_legacy_defects_test virtual_mass)
 endif()
 

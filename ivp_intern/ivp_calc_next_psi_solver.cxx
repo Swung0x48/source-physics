@@ -175,7 +175,12 @@ void IVP_Calc_Next_PSI_Solver::calc_next_PSI_matrix(IVP_Event_Sim *event_sim, IV
         core->clip_velocity(&core->speed, &core->rot_speed);
     }
 
+#if IVP_ENABLE_X87_EMULATION
+    IVP_X87_Arithmetic speed_fp(IVP_X87_Control::current());
+    core->current_speed = speed_fp.store_float(core->speed.real_length_extended(speed_fp));
+#else
     core->current_speed = core->speed.real_length();
+#endif
     // RVA 0x1E300 keeps the event's binary64 step through rotation integration.
     IVP_DOUBLE simulation_delta_time = event_sim->delta_time;
     core->i_delta_time = event_sim->i_delta_time;
