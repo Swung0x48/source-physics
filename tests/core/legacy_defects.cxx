@@ -296,6 +296,19 @@ static int test_matrix_cache()
     return 0;
 }
 
+#if IVP_ENABLE_X87_EMULATION
+class Grid_Contact : public IVP_Listener_Collision
+{
+public:
+    double time;
+    Grid_Contact() : IVP_Listener_Collision(IVP_LISTENER_COLLISION_CALLBACK_PRE_COLLISION), time(-1.0) {}
+    void event_pre_collision(IVP_Event_Collision *event) override
+    {
+        if (time < 0.0) time = event->environment->get_current_time().get_time();
+    }
+};
+#endif
+
 static int test_sphere_grid()
 {
     IVP_Environment *environment = make_environment("legacy-sphere-grid-test");
@@ -344,6 +357,25 @@ static int test_sphere_grid()
 
     sphere_template.center.set(20.0, 0.0, 20.0);
     CHECK(!solver.check_sphere_against_object(&sphere_template, object));
+
+#if IVP_ENABLE_X87_EMULATION
+    IVP_U_Point gravity(0, 0, 0);
+    environment->set_gravity(&gravity);
+    // Adding the radius in single precision loses the low bits of this gap.
+    const float gap = 0.02167917f;
+    IVP_Ball *ball = make_ball(environment, &material, 4.25, 0.5 + gap, 4.375, IVP_TRUE);
+    ball->get_core()->speed_damp_factor = 0.0f;
+    ball->get_core()->speed.set(0, -2, 0);
+    Grid_Contact contact;
+    environment->add_listener_collision_global(&contact);
+    object->enable_collision_detection();
+    ball->enable_collision_detection();
+    environment->simulate_dtime(0.02);
+    environment->remove_listener_collision_global(&contact);
+    // With no acceleration the ball reaches the default contact distance at a constant speed.
+    const float expected = (gap - 0.01f) / 2.0f;
+    CHECK(contact.time == expected);
+#endif
 
     delete environment;
     ivp_free_aligned(grid);
