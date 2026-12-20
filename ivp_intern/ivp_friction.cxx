@@ -2024,28 +2024,33 @@ void IVP_Contact_Point::calc_virtual_mass_of_mindist()
 	{
 		core[i] = get_synapse(i)->get_object()->get_core();
 	}
-	IVP_DOUBLE virt_mass_mindist_no_dir;
-	if (core[0]->physical_unmoveable)
-	{
-		virt_mass_mindist_no_dir = core[1]->calc_virt_mass_worst_case(&tmp_contact_info->contact_point_cs[1]);
-	}
-	else
-	{
-		if (core[1]->physical_unmoveable)
-		{
-			virt_mass_mindist_no_dir = core[0]->calc_virt_mass_worst_case(&tmp_contact_info->contact_point_cs[0]);
-		}
-		else
-		{
-			IVP_DOUBLE vmass_no_dir[2];
-			for (int j = 0; j < 2; j++)
-			{
-				vmass_no_dir[j] = core[j]->calc_virt_mass_worst_case(&tmp_contact_info->contact_point_cs[j]);
-			}
-			IVP_DOUBLE vmass_sum = vmass_no_dir[0] + vmass_no_dir[1];
-			virt_mass_mindist_no_dir = (vmass_sum > P_DOUBLE_EPS) ? (vmass_no_dir[0] * vmass_no_dir[1]) / vmass_sum : 0.0;
-		}
-	}
+    IVP_DOUBLE virt_mass_mindist_no_dir;
+    if (core[0]->physical_unmoveable || core[1]->physical_unmoveable)
+    {
+        const int i = core[0]->physical_unmoveable ? 1 : 0;
+        const IVP_U_Float_Point *point = &tmp_contact_info->contact_point_cs[i];
+#if IVP_ENABLE_X87_EMULATION
+        // Keep the Win32 return value extended until the inverse is stored as a float.
+        IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+        const IVP_U_Float80 mass = core[i]->calc_virt_mass_worst_case_extended(fp, point);
+        IVP_ASSERT(fp.store_double(mass) < 1e30f);
+        inv_virt_mass_mindist_no_dir = fp.compare(mass, fp.load(P_DOUBLE_EPS)) == IVP_X87_Arithmetic::GREATER
+            ? fp.store_float(fp.divide(fp.load(1.0), mass)) : 0.0f;
+        return;
+#else
+        virt_mass_mindist_no_dir = core[i]->calc_virt_mass_worst_case(point);
+#endif
+    }
+    else
+    {
+        IVP_DOUBLE vmass_no_dir[2];
+        for (int j = 0; j < 2; j++)
+        {
+            vmass_no_dir[j] = core[j]->calc_virt_mass_worst_case(&tmp_contact_info->contact_point_cs[j]);
+        }
+        IVP_DOUBLE vmass_sum = vmass_no_dir[0] + vmass_no_dir[1];
+        virt_mass_mindist_no_dir = (vmass_sum > P_DOUBLE_EPS) ? (vmass_no_dir[0] * vmass_no_dir[1]) / vmass_sum : 0.0;
+    }
 	this->inv_virt_mass_mindist_no_dir = (virt_mass_mindist_no_dir > P_DOUBLE_EPS) ? (1.0f / virt_mass_mindist_no_dir) : 0.0f;
 	IVP_ASSERT(virt_mass_mindist_no_dir < 1e30f); // test for NaN
 }
