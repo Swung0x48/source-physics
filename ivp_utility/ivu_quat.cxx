@@ -7,13 +7,19 @@
 
 #define IVP_QUAT_DELTA 1e-6f  // error tolerance
 
-#if IVP_ENABLE_X87_EMULATION
-static IVP_U_Float80 ivp_quat_square(IVP_X87_Arithmetic &fp,
-    const IVP_U_Float80 &x, const IVP_U_Float80 &y,
-    const IVP_U_Float80 &z, const IVP_U_Float80 &w)
+template <class T>
+static inline T ivp_quat_square(const T &x, const T &y, const T &z, const T &w)
 {
-    return fp.add(fp.add(fp.add(fp.multiply(x, x), fp.multiply(y, y)),
-        fp.multiply(z, z)), fp.multiply(w, w));
+    return ivp_square3(x, y, z) + w * w;
+}
+
+#if IVP_ENABLE_X87_EMULATION
+// Interpolation retains W in a register after storing the other components.
+template <class T>
+static inline IVP_U_Float80 ivp_quat_square(IVP_X87_Arithmetic &fp, const IVP_U_Quat *quat, const T &w)
+{
+    const IVP_X87_Value x(fp, quat->x), y(fp, quat->y), z(fp, quat->z), last(fp, w);
+    return ivp_quat_square(x, y, z, last).value;
 }
 
 static void ivp_quat_scale(IVP_X87_Arithmetic &fp, IVP_U_Quat *quat,
@@ -25,10 +31,11 @@ static void ivp_quat_scale(IVP_X87_Arithmetic &fp, IVP_U_Quat *quat,
     quat->w = fp.store_double(fp.multiply(factor, fp.load(quat->w)));
 }
 
-static IVP_U_Float80 ivp_quat_sine_polynomial(IVP_X87_Arithmetic &fp, const IVP_U_Float80 &angle)
+static void ivp_quat_normize(IVP_X87_Arithmetic &fp, IVP_U_Quat *quat)
 {
-    const IVP_U_Float80 cube = fp.multiply(fp.multiply(angle, angle), angle);
-    return fp.subtract(angle, fp.multiply(cube, fp.load(1.0f / 6.0f)));
+    const IVP_U_Float80 square = ivp_quat_square(fp, quat, quat->w);
+    if (fp.compare(square, fp.load(P_DOUBLE_EPS)) == IVP_X87_Arithmetic::GREATER)
+        ivp_quat_scale(fp, quat, fp.divide(fp.load(1.0), fp.square_root(square)));
 }
 #endif
 
@@ -53,29 +60,38 @@ void IVP_U_Quat::set_fast_multiple(const IVP_U_Point *angles, IVP_DOUBLE factor)
 }
 
 // RVA 0x18F80 stores binary64 components, retaining the float 1/6 constant.
+static const IVP_FLOAT ivp_sixth = 1.0f / 6.0f;
+
+template <class T>
+static inline T ivp_very_fast_sin(const T &x, const T &sixth)
+{
+    return x - x * x * x * sixth;
+}
+
 inline IVP_DOUBLE ivp_very_fast_sin(IVP_DOUBLE x)
 {
-    return x - x * x * x * (1.0f / 6.0f);
+    return ivp_very_fast_sin(x, IVP_DOUBLE(ivp_sixth));
 }
 
 void IVP_U_Quat::set_very_fast_multiple(const IVP_U_Float_Point *angles, IVP_DOUBLE factor)
 {
 #if IVP_ENABLE_X87_EMULATION
     IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_U_Float80 half_factor = fp.multiply(fp.load(factor), fp.load(0.5));
-    x = fp.store_double(ivp_quat_sine_polynomial(fp, fp.multiply(fp.load(angles->k[0]), half_factor)));
-    y = fp.store_double(ivp_quat_sine_polynomial(fp, fp.multiply(fp.load(angles->k[1]), half_factor)));
-    const IVP_U_Float80 wide_z = ivp_quat_sine_polynomial(fp, fp.multiply(half_factor, fp.load(angles->k[2])));
-    z = fp.store_double(wide_z);
-    const IVP_U_Float80 square = fp.add(fp.add(fp.multiply(wide_z, wide_z),
-        fp.multiply(fp.load(y), fp.load(y))), fp.multiply(fp.load(x), fp.load(x)));
+    const IVP_X87_Value f = IVP_X87_Value(fp, factor) * IVP_X87_Value(fp, 0.5);
+    const IVP_X87_Value coefficient(fp, ivp_sixth);
+    const IVP_X87_Value ax(fp, angles->k[0]), ay(fp, angles->k[1]), az(fp, angles->k[2]);
+    x = fp.store_double(ivp_very_fast_sin(ax * f, coefficient).value);
+    y = fp.store_double(ivp_very_fast_sin(ay * f, coefficient).value);
+    const IVP_X87_Value wide_z = ivp_very_fast_sin(f * az, coefficient);
+    z = fp.store_double(wide_z.value);
+    const IVP_U_Float80 square = ivp_square3(wide_z, IVP_X87_Value(fp, y), IVP_X87_Value(fp, x)).value;
     w = fp.store_double(fp.square_root(fp.subtract(fp.load(1.0), square)));
 #else
     IVP_DOUBLE f = factor * .5f;
     x = ivp_very_fast_sin(angles->k[0] * f);
     y = ivp_very_fast_sin(angles->k[1] * f);
     z = ivp_very_fast_sin(angles->k[2] * f);
-    w = IVP_Inline_Math::sqrtd(1.0 - (z * z + y * y + x * x));
+    w = IVP_Inline_Math::sqrtd(1.0 - ivp_square3(z, y, x));
 #endif
 }
 
@@ -89,8 +105,7 @@ void IVP_U_Quat::set_fast_multiple_with_clip(const IVP_U_Float_Point *angles, IV
     y = fp.store_double(fp.sine(fp.multiply(fp.load(angles->k[1]), half_factor)));
     IVP_U_Float80 wide_z = fp.sine(fp.multiply(half_factor, fp.load(angles->k[2])));
     z = fp.store_double(wide_z);
-    IVP_U_Float80 square = fp.add(fp.add(fp.multiply(fp.load(x), fp.load(x)),
-        fp.multiply(fp.load(y), fp.load(y))), fp.multiply(wide_z, wide_z));
+    IVP_U_Float80 square = ivp_square3(IVP_X87_Value(fp, x), IVP_X87_Value(fp, y), IVP_X87_Value(fp, wide_z)).value;
     if (fp.compare(square, one) == IVP_X87_Arithmetic::GREATER)
     {
         const IVP_U_Float80 scale = fp.divide(fp.load(1.0 - P_RES_EPS), fp.square_root(square));
@@ -98,8 +113,7 @@ void IVP_U_Quat::set_fast_multiple_with_clip(const IVP_U_Float_Point *angles, IV
         y = fp.store_double(fp.multiply(scale, fp.load(y)));
         wide_z = fp.multiply(scale, fp.load(z));
         z = fp.store_double(wide_z);
-        square = fp.add(fp.add(fp.multiply(wide_z, wide_z),
-            fp.multiply(fp.load(y), fp.load(y))), fp.multiply(fp.load(x), fp.load(x)));
+        square = ivp_square3(IVP_X87_Value(fp, wide_z), IVP_X87_Value(fp, y), IVP_X87_Value(fp, x)).value;
     }
     w = fp.store_double(fp.square_root(fp.subtract(one, square)));
 #else
@@ -108,14 +122,14 @@ void IVP_U_Quat::set_fast_multiple_with_clip(const IVP_U_Float_Point *angles, IV
     y = IVP_Inline_Math::ivp_sinf(angles->k[1] * f);
     z = IVP_Inline_Math::ivp_sinf(angles->k[2] * f);
 
-    IVP_DOUBLE qlen = x * x + y * y + z * z;
+    IVP_DOUBLE qlen = ivp_square3(x, y, z);
     if (qlen > 1.0f)
     {  // reverse quat needed
         IVP_DOUBLE ilen = (1.0f - P_RES_EPS) / IVP_Inline_Math::sqrtd(qlen);
         x *= ilen;
         y *= ilen;
         z *= ilen;
-        qlen = x * x + y * y + z * z;
+        qlen = ivp_square3(x, y, z);
     }
     w = IVP_Inline_Math::sqrtd(1.0f - qlen);
 #endif
@@ -285,7 +299,7 @@ void IVP_U_Quat::set_quaternion(const IVP_U_Matrix3 *mat)
         components[k] = fp.store_double(fp.multiply(fp.add(fp.load(mat->get_elem(k, i)), fp.load(mat->get_elem(i, k))), scale));
         x = components[0]; y = components[1]; z = components[2];
     }
-    normize_quat();
+    ivp_quat_normize(fp, this);
 #else
 
 
@@ -486,8 +500,7 @@ void IVP_U_Quat::set_interpolate_smoothly(const IVP_U_Quat *from, const IVP_U_Qu
         res->x = fp.store_double(values[0]); res->y = fp.store_double(values[1]);
         res->z = fp.store_double(values[2]); res->w = fp.store_double(values[3]);
         const IVP_U_Float80 half = fp.load(0.5);
-        const IVP_U_Float80 square_half = fp.multiply(ivp_quat_square(fp,
-            fp.load(res->x), fp.load(res->y), fp.load(res->z), values[3]), half);
+        const IVP_U_Float80 square_half = fp.multiply(ivp_quat_square(fp, res, values[3]), half);
         IVP_U_Float80 factor = fp.subtract(fp.load(1.5), square_half);
         for (int i = 0; i < 2; ++i)
             factor = fp.add(factor, fp.subtract(half, fp.multiply(fp.multiply(factor, factor), square_half)));
@@ -567,13 +580,11 @@ void IVP_U_Quat::normize_quat()
 {
 #if IVP_ENABLE_X87_EMULATION
     IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_U_Float80 square = ivp_quat_square(fp, fp.load(x), fp.load(y), fp.load(z), fp.load(w));
-    if (fp.compare(square, fp.load(P_DOUBLE_EPS)) == IVP_X87_Arithmetic::GREATER)
-        ivp_quat_scale(fp, this, fp.divide(fp.load(1.0), fp.square_root(square)));
+    ivp_quat_normize(fp, this);
 #else
     IVP_DOUBLE dist, square;
     IVP_U_Quat *quat = this;
-    square = quat->x * quat->x + quat->y * quat->y + quat->z * quat->z + quat->w * quat->w;
+    square = ivp_quat_square(x, y, z, w);
 
     if (square > P_DOUBLE_EPS)
     {
@@ -590,7 +601,7 @@ void IVP_U_Quat::fast_normize_quat()
 {
 #if IVP_ENABLE_X87_EMULATION
     IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_DOUBLE stored_square = fp.store_double(ivp_quat_square(fp, fp.load(x), fp.load(y), fp.load(z), fp.load(w)));
+    const IVP_DOUBLE stored_square = fp.store_double(ivp_quat_square(fp, this, w));
     const IVP_U_Float80 square = fp.load(stored_square), one = fp.load(1.0), half = fp.load(0.5);
     const IVP_U_Float80 tolerance = fp.load(P_DOUBLE_RES);
     if (fp.compare(fp.absolute(fp.subtract(one, square)), tolerance) != IVP_X87_Arithmetic::GREATER)
@@ -614,7 +625,7 @@ void IVP_U_Quat::fast_normize_quat()
 #else
     IVP_DOUBLE square;
     IVP_U_Quat *quat = this;
-    square = quat->x * quat->x + quat->y * quat->y + quat->z * quat->z + quat->w * quat->w;
+    square = ivp_quat_square(x, y, z, w);
     if (IVP_Inline_Math::fabsd(1.0f - (square)) > P_DOUBLE_RES)
     {
         IVP_DOUBLE factor = 1.5f - 0.5f * square;

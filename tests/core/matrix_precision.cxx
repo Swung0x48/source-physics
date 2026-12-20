@@ -89,6 +89,24 @@ int main()
     CHECK(a.get_elem(0, 0) == 4 && a.get_elem(1, 0) == 2);
     CHECK(a.vv.k[0] == -1 && a.vv.k[1] == -1 && a.vv.k[2] == 4);
 
+    IVP_U_Quat rotation;
+    a.init();
+    reads = 0;
+    rotation.set_quaternion(&a);
+    CHECK(reads == IVP_ENABLE_X87_EMULATION);
+    CHECK(rotation.w == 1.0 && rotation.x == 0.0 && rotation.y == 0.0 && rotation.z == 0.0);
+    a.set_elem(0, 0, -1);
+    a.set_elem(1, 1, -1);
+    reads = 0;
+    rotation.set_quaternion(&a);
+    CHECK(reads == IVP_ENABLE_X87_EMULATION);
+    CHECK(rotation.w == 0.0 && rotation.z == 1.0);
+
+    IVP_U_Float_Point angles;
+    angles.set(0, 0, 1);
+    rotation.set_very_fast_multiple(&angles, 1.0);
+    CHECK(rotation.z == 0.5 - 0.125 * (1.0f / 6.0f));
+
     b.set_elem(2, 2, 0);
     reads = 0;
     CHECK(b.real_invert() == IVP_FAULT);
