@@ -3,6 +3,7 @@
 #include <ivp_3d_solver.hxx>
 #include <ivp_anomaly_manager.hxx>
 #include <ivp_ball.hxx>
+#include <ivp_compact_surface.hxx>
 #include <ivp_constraint_car.hxx>
 #include <ivp_environment.hxx>
 #include <ivp_gridbuild_array.hxx>
@@ -13,6 +14,7 @@
 #include <ivp_object_attach.hxx>
 #include <ivp_sphere_solver.hxx>
 #include <ivp_surman_grid.hxx>
+#include <ivp_surman_polygon.hxx>
 #include <ivp_templates.hxx>
 #include <ivp_time.hxx>
 #include <ivu_memory.hxx>
@@ -403,6 +405,26 @@ static int test_merged_core()
     return 0;
 }
 
+static int test_surface_deviation()
+{
+    IVP_FPU_Precision_Scope precision(64);
+    IVP_Compact_Surface *surface = static_cast<IVP_Compact_Surface *>(
+        ivp_malloc_aligned(sizeof(IVP_Compact_Surface), 16));
+    CHECK(surface);
+    surface->mass_center.k[0] = surface->mass_center.k[1] = surface->mass_center.k[2] = 0.0f;
+    surface->upper_limit_radius = 2.1144819259643555f;
+    surface->max_factor_surface_deviation = 99;
+    IVP_U_Float_Point center;
+    center.set(0.01203924925f, 0, 0);
+    IVP_FLOAT radius, deviation;
+    IVP_SurfaceManager_Polygon(surface).get_radius_and_radius_dev_to_given_center(
+        &center, &radius, &deviation);
+    ivp_free_aligned(surface);
+    CHECK(radius == 2.126521110534668f);
+    CHECK(deviation == 0.84937411546707153f);
+    return 0;
+}
+
 static int test_collision_speed()
 {
     IVP_Environment *environment = make_environment("collision-speed-test");
@@ -558,6 +580,7 @@ int main(int argc, char **argv)
     if (std::strcmp(argv[1], "matrix_cache") == 0) return test_matrix_cache();
     if (std::strcmp(argv[1], "sphere_grid") == 0) return test_sphere_grid();
     if (std::strcmp(argv[1], "merged_core") == 0) return test_merged_core();
+    if (std::strcmp(argv[1], "surface_deviation") == 0) return test_surface_deviation();
     if (std::strcmp(argv[1], "collision_speed") == 0) return test_collision_speed();
     if (std::strcmp(argv[1], "slow_damping") == 0) return test_slow_damping();
     if (std::strcmp(argv[1], "virtual_mass") == 0) return test_virtual_mass();

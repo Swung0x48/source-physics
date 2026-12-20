@@ -222,7 +222,13 @@ void IVP_SurfaceManager_Polygon::get_radius_and_radius_dev_to_given_center(
     IVP_DOUBLE center_shift = mass_center.quad_distance_to(center);
     center_shift = IVP_Inline_Math::sqrtd(center_shift);
     *radius = compact_surface->upper_limit_radius + center_shift;
-    *radius_deviation = compact_surface->max_factor_surface_deviation
+#if IVP_ENABLE_X87_EMULATION
+    // Win32 keeps the scaled deviation until the center shift is added.
+    const IVP_DOUBLE factor = compact_surface->max_factor_surface_deviation;
+#else
+    const IVP_FLOAT factor = compact_surface->max_factor_surface_deviation;
+#endif
+    *radius_deviation = factor
                             * IVP_COMPACT_SURFACE_DEVIATION_STEP_SIZE
                             * compact_surface->upper_limit_radius
                         + center_shift;
