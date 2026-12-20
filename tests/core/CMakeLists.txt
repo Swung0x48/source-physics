@@ -26,6 +26,7 @@ set_target_properties(ivp_matrix_precision_test PROPERTIES
     CXX_STANDARD 98 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF
 )
 add_test(NAME ivp_matrix_precision COMMAND ivp_matrix_precision_test)
+set_tests_properties(ivp_matrix_precision PROPERTIES TIMEOUT 10)
 
 add_executable(ivp_time_precision_test time_precision.cxx)
 target_link_libraries(ivp_time_precision_test PRIVATE ivp_physics ivp_controller ivp_compact_builder)

@@ -57,6 +57,18 @@ int main()
     ivp_set_fpu_control_word_callbacks(read_control_word, write_control_word);
     CHECK(check_point<IVP_U_Float_Point>() == 0);
     CHECK(check_point<IVP_U_Point>() == 0);
+#if IVP_ENABLE_X87_EMULATION && !defined(IVP_NO_DOUBLE)
+    {
+        IVP_FPU_Precision_Scope scope(24);
+        IVP_U_Quat q;
+        q.w = 0.9995005f;
+        q.fast_normize_quat();
+        CHECK(IVP_Inline_Math::fabsd(q.w - 1.0) < 1e-6);
+        q.w = 0.9995002f;
+        q.fast_normize_quat();
+        CHECK(IVP_Inline_Math::fabsd(q.w - 1.0) < 1e-6);
+    }
+#endif
     IVP_U_Matrix a, b, inverse;
     a.init();
     a.set_elem(0, 0, 2);

@@ -596,10 +596,18 @@ void IVP_U_Quat::fast_normize_quat()
     if (fp.compare(fp.absolute(fp.subtract(one, square)), tolerance) != IVP_X87_Arithmetic::GREATER)
         return;
     IVP_U_Float80 factor = fp.subtract(fp.load(1.5), fp.multiply(square, half));
+    IVP_U_Float80 previous = factor;
     do
     {
-        factor = fp.add(factor, fp.multiply(fp.subtract(one,
+        const IVP_U_Float80 next = fp.add(factor, fp.multiply(fp.subtract(one,
             fp.multiply(fp.multiply(factor, factor), square)), half));
+        // At reduced precision the residual may never reach P_DOUBLE_RES.
+        // Stop if rounding repeats a factor or alternates between two.
+        if (fp.compare(next, factor) == IVP_X87_Arithmetic::EQUAL ||
+            fp.compare(next, previous) == IVP_X87_Arithmetic::EQUAL)
+            break;
+        previous = factor;
+        factor = next;
     } while (fp.compare(fp.absolute(fp.subtract(one,
         fp.multiply(fp.multiply(factor, factor), square))), tolerance) == IVP_X87_Arithmetic::GREATER);
     ivp_quat_scale(fp, this, factor);
