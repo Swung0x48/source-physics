@@ -276,6 +276,18 @@ public:
     IVP_U_Float_Point K_object;
     IVP_U_Point K_vec_object; // normized K_vec
     IVP_U_Point K_Lot_object; // a normized vertical direction
+    void set_edge(const IVP_U_Float_Point *first, const IVP_U_Float_Point *last)
+    {
+        K_object.set(first);
+#if IVP_ENABLE_X87_EMULATION
+        // Widen before subtracting, as in the Win32 edge direction calculation.
+        K_vec_object.set(last);
+        K_vec_object.subtract(first);
+#else
+        K_vec_object.subtract(last, first);
+#endif
+        K_vec_object.fast_normize();
+    }
     IVP_DOUBLE get_value(IVP_U_Matrix *A_w_f_c, IVP_U_Matrix *B_w_f_c);
 };
 
@@ -1001,9 +1013,7 @@ void IVP_Mindist_Event_Solver::calc_next_event_PK(const IVP_Compact_Edge *P,
         const IVP_U_Float_Point *kn_object = IVP_CLS.give_object_coords(K->get_next(), m_cache_K);
 
         solver_pk_coll.P_object.set(p_object);
-        solver_pk_coll.K_object.set(k_object);
-        solver_pk_coll.K_vec_object.subtract(kn_object, k_object);
-        solver_pk_coll.K_vec_object.fast_normize();
+        solver_pk_coll.set_edge(k_object, kn_object);
         solver_pk_coll.set_max_deviation(this->max_coll_speed);
         IVP_FLOAT radius = mindist->sum_extra_radius;
         solver_pk_coll.plane_offset = 0.5f * (mindist->get_coll_dist() + radius);
@@ -1178,9 +1188,7 @@ void IVP_Mindist_Event_Solver::calc_next_event_BK(IVP_Ball *ball, const IVP_Comp
         const IVP_U_Float_Point *kn_object = IVP_CLS.give_object_coords(K->get_next(), m_cache_K);
 
         solver_pk_coll.P_object.set(&p_object);
-        solver_pk_coll.K_object.set(k_object);
-        solver_pk_coll.K_vec_object.subtract(kn_object, k_object);
-        solver_pk_coll.K_vec_object.fast_normize();
+        solver_pk_coll.set_edge(k_object, kn_object);
         solver_pk_coll.set_max_deviation(this->max_coll_speed);
         IVP_FLOAT radius = mindist->sum_extra_radius;
         solver_pk_coll.plane_offset = 0.5f * (mindist->get_coll_dist() + radius);
