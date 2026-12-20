@@ -498,7 +498,19 @@ void IVP_Contact_Point::recalc_friction_s_vals()
         m_cache_1.remove_reference();
     }
     info->span_friction_v[0].normize();
+#if IVP_ENABLE_X87_EMULATION
+    // Keep both products until the second tangent is written back.
+    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+    for (int i = 0; i < 3; ++i)
+    {
+        const int j = (i + 1) % 3, k = (i + 2) % 3;
+        info->span_friction_v[1].k[i] = fp.store_float(fp.subtract(
+            fp.multiply(fp.load(info->surf_normal.k[j]), fp.load(info->span_friction_v[0].k[k])),
+            fp.multiply(fp.load(info->surf_normal.k[k]), fp.load(info->span_friction_v[0].k[j]))));
+    }
+#else
     info->span_friction_v[1].inline_calc_cross_product(&info->surf_normal, &info->span_friction_v[0]);
+#endif
 
     // TL:
     // IVP_Contact_Point needs for later calculations:
