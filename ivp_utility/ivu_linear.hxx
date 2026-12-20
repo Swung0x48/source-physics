@@ -44,9 +44,12 @@ inline T ivp_square3(const T &x, const T &y, const T &z)
 }
 
 template <class T>
-inline T ivp_cross_component(T ay, T az, T by, T bz)
+inline T ivp_cross_component(const T &ay, const T &az, const T &by, const T &bz)
 {
-    return ay * bz - by * az;
+    // Keep the native products separate to preserve rounding before subtraction.
+    const T a = ay * bz;
+    const T b = by * az;
+    return a - b;
 }
 
 template <class T>
@@ -233,11 +236,11 @@ public:
 #endif
     inline IVP_DOUBLE dot_product(const IVP_U_Point *v2) const
     {
-        return ivp_dot3(k[0], k[1], k[2], v2->k[0], v2->k[1], v2->k[2]);
+        return (k[0] * v2->k[0] + k[1] * v2->k[1] + k[2] * v2->k[2]);
     };
     inline IVP_DOUBLE dot_product(const IVP_U_Float_Point *v2) const
     {
-        return ivp_dot3<IVP_DOUBLE>(k[0], k[1], k[2], v2->k[0], v2->k[1], v2->k[2]);
+        return (k[0] * v2->k[0] + k[1] * v2->k[1] + k[2] * v2->k[2]);
     };
 
     inline void inline_calc_cross_product(const IVP_U_Point *v1, const IVP_U_Point *v2);             // this = v1 x v2

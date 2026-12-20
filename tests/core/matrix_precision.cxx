@@ -1,5 +1,6 @@
 #include <ivp_physics.hxx>
 #include <ivu_fpu.hxx>
+#include <float.h>
 #include <stdio.h>
 
 static unsigned reads;
@@ -57,6 +58,15 @@ int main()
     ivp_set_fpu_control_word_callbacks(read_control_word, write_control_word);
     CHECK(check_point<IVP_U_Float_Point>() == 0);
     CHECK(check_point<IVP_U_Point>() == 0);
+#if !IVP_ENABLE_X87_EMULATION && !defined(IVP_NO_DOUBLE) && defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD == 0
+    // A fused multiply-subtract would retain the low bits of the first product.
+    volatile double delta = 1.0 / 134217728.0;
+    IVP_U_Point p, q, cross;
+    p.set(0, 1.0 + delta, 1);
+    q.set(0, 1, 1.0 - delta);
+    cross.inline_calc_cross_product(&p, &q);
+    CHECK(cross.k[0] == 0.0);
+#endif
 #if IVP_ENABLE_X87_EMULATION && !defined(IVP_NO_DOUBLE)
     {
         IVP_FPU_Precision_Scope scope(24);
