@@ -896,25 +896,26 @@ IVP_RETURN_TYPE IVP_U_Matrix::real_invert(IVP_DOUBLE epsilon)
 {
 #if IVP_ENABLE_X87_EMULATION && !defined(IVP_NO_DOUBLE)
     IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    IVP_U_Float80 cofactors[3][3];
+    IVP_U_Float80 elements[3][3], cofactors[3][3];
+    for (int row = 0; row < 3; ++row)
+        for (int col = 0; col < 3; ++col)
+            elements[row][col] = fp.load(get_elem(row, col));
+
     for (int row = 0; row < 3; ++row)
     {
         const int a = (row + 1) % 3, b = (row + 2) % 3;
         for (int col = 0; col < 3; ++col)
         {
             const int y = (col + 1) % 3, z = (col + 2) % 3;
-            const IVP_X87_Value ay(fp, get_elem(a, y)), bz(fp, get_elem(b, z));
-            const IVP_X87_Value by(fp, get_elem(b, y)), az(fp, get_elem(a, z));
+            const IVP_X87_Value ay(fp, elements[a][y]), bz(fp, elements[b][z]);
+            const IVP_X87_Value by(fp, elements[b][y]), az(fp, elements[a][z]);
             cofactors[row][col] = ivp_cross_component(ay, az, by, bz).value;
             // The third cofactor's X component remains in a register.
             if (row != 2 || col != 0)
                 cofactors[row][col] = fp.load(fp.store_double(cofactors[row][col]));
         }
     }
-    const IVP_U_Float80 determinant = fp.add(fp.add(
-        fp.multiply(cofactors[0][2], fp.load(get_elem(0, 2))),
-        fp.multiply(cofactors[0][1], fp.load(get_elem(0, 1)))),
-        fp.multiply(cofactors[0][0], fp.load(get_elem(0, 0))));
+    const IVP_U_Float80 determinant = ivp_point_dot(fp, cofactors[0], elements[0]);
     const IVP_X87_Arithmetic::Relation relation = fp.compare(fp.absolute(determinant), fp.load(epsilon));
     if (relation == IVP_X87_Arithmetic::LESS || relation == IVP_X87_Arithmetic::UNORDERED)
         return IVP_FAULT;
