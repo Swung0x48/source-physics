@@ -56,5 +56,17 @@ int main()
 
     destroy_matrix(&big);
     destroy_matrix(&sub);
+
+    // Elimination starting at column one must leave the next row intact.
+    initialize_matrix(&big, 4);
+    const int stride = big.aligned_row_len;
+    big.matrix_values[stride + 1] = 2.0;
+    big.matrix_values[2 * stride + 1] = 4.0;
+    big.matrix_values[2 * stride + 2] = 3.0;
+    big.matrix_values[3 * stride + 2] = 7.0;
+    big.add_multiple_line(1, 2, -2.0);
+    CHECK(big.matrix_values[2 * stride + 1] == 0.0);
+    CHECK(big.matrix_values[3 * stride + 2] == 7.0);
+    destroy_matrix(&big);
     return 0;
 }
