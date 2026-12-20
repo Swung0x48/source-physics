@@ -4,6 +4,7 @@
 #include <ivu_fpu.hxx>
 #include <ivu_x87_config.hxx>
 #include <libx87/x87.h>
+#include <assert.h>
 
 #pragma pack(push, 8)
 
@@ -128,6 +129,43 @@ public:
     IVP_U_Float80 natural_logarithm_of_two() const { return x87_state_ln2(&state); }
     IVP_U_Float80 logarithm2_of_e() const { return x87_state_log2e(&state); }
     IVP_U_Float80 exponential(const IVP_U_Float80 &v) { return x87_state_exp(&state, v.value); }
+};
+
+// Expression operands borrow one arithmetic environment. Keep only the
+// register value across calls and round explicitly at the write-back site.
+class IVP_X87_Value
+{
+    IVP_X87_Arithmetic &fp;
+
+public:
+    const IVP_U_Float80 value;
+
+    template <class T>
+    IVP_X87_Value(IVP_X87_Arithmetic &arithmetic, T input)
+        : fp(arithmetic), value(fp.load(input)) {}
+    IVP_X87_Value(IVP_X87_Arithmetic &arithmetic, const IVP_U_Float80 &input)
+        : fp(arithmetic), value(input) {}
+
+    IVP_X87_Value operator+(const IVP_X87_Value &rhs) const
+    {
+        assert(&fp == &rhs.fp);
+        return IVP_X87_Value(fp, fp.add(value, rhs.value));
+    }
+    IVP_X87_Value operator-(const IVP_X87_Value &rhs) const
+    {
+        assert(&fp == &rhs.fp);
+        return IVP_X87_Value(fp, fp.subtract(value, rhs.value));
+    }
+    IVP_X87_Value operator*(const IVP_X87_Value &rhs) const
+    {
+        assert(&fp == &rhs.fp);
+        return IVP_X87_Value(fp, fp.multiply(value, rhs.value));
+    }
+    IVP_X87_Value operator/(const IVP_X87_Value &rhs) const
+    {
+        assert(&fp == &rhs.fp);
+        return IVP_X87_Value(fp, fp.divide(value, rhs.value));
+    }
 };
 
 // Precision and rounding belong to the executing thread, as in an x87 control

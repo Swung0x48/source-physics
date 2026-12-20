@@ -56,6 +56,12 @@ status. Operations allocate no memory. `load` converts an input exactly;
 Keep a register-width intermediate as `IVP_U_Float80` when a later comparison or
 operation uses it. Return it explicitly across internal numerical calls.
 
+Use `IVP_X87_Value` for local expressions that share a single
+`IVP_X87_Arithmetic` object. Construct operands from scalars or existing
+register values. The four binary operators use the borrowed environment,
+including its rounding and exception flags. Read `.value` before the
+environment goes out of scope. Only an explicit store narrows the result.
+
 With 64-bit precision and nearest-even rounding, `load`, `store_float`,
 `store_double`, `add`, `subtract`, `multiply` and `divide` evaluate normal and
 zero operands inline with integer arithmetic (`libx87/detail/fast.h`) when the

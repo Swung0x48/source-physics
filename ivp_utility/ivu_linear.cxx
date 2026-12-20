@@ -903,27 +903,6 @@ void IVP_U_Matrix::interpolate(const IVP_U_Matrix *m1, const IVP_U_Matrix *m2, I
 }
 
 #if IVP_ENABLE_X87_EMULATION && !defined(IVP_NO_DOUBLE)
-namespace {
-// Operands in one expression borrow the same arithmetic environment.
-struct IVP_X87_Value
-{
-    IVP_U_Float80 value;
-    IVP_X87_Arithmetic &fp;
-
-    IVP_X87_Value operator*(const IVP_X87_Value &rhs) const
-    {
-        IVP_X87_Value result = { fp.multiply(value, rhs.value), fp };
-        return result;
-    }
-
-    IVP_X87_Value operator-(const IVP_X87_Value &rhs) const
-    {
-        IVP_X87_Value result = { fp.subtract(value, rhs.value), fp };
-        return result;
-    }
-};
-}
-
 static void ivp_vmult3_extended(IVP_X87_Arithmetic &fp, const IVP_U_Matrix3 *matrix,
     const IVP_U_Point *p_in, IVP_U_Point *p_out);
 #endif
@@ -939,8 +918,8 @@ IVP_RETURN_TYPE IVP_U_Matrix::real_invert(IVP_DOUBLE epsilon)
         for (int col = 0; col < 3; ++col)
         {
             const int y = (col + 1) % 3, z = (col + 2) % 3;
-            const IVP_X87_Value ay = { fp.load(get_elem(a, y)), fp }, bz = { fp.load(get_elem(b, z)), fp };
-            const IVP_X87_Value by = { fp.load(get_elem(b, y)), fp }, az = { fp.load(get_elem(a, z)), fp };
+            const IVP_X87_Value ay(fp, get_elem(a, y)), bz(fp, get_elem(b, z));
+            const IVP_X87_Value by(fp, get_elem(b, y)), az(fp, get_elem(a, z));
             cofactors[row][col] = (ay * bz - by * az).value;
             // The third cofactor's X component remains in a register.
             if (row != 2 || col != 0)

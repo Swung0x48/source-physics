@@ -30,6 +30,16 @@ static int ivp_check_x87_precision()
     const IVP_U_Float80 rounded = single.add(one, increment);
     failures += rounded.get_significand() != UINT64_C(0x8000010000000000);
     failures += !ivp_float80_equal(fp.add(one, increment), live_sum);
+
+    const IVP_X87_Value a(fp, 1.0f), b(fp, increment), c(fp, 2.0);
+    failures += !ivp_float80_equal(((a + b) * c / c - a).value, increment);
+    const IVP_X87_Value s(single, 1), step(single, increment);
+    single.clear_exception_flags();
+    failures += !ivp_float80_equal((s + step).value, rounded);
+    failures += !(single.get_exception_flags() & IVP_X87_Arithmetic::EXCEPTION_INEXACT_RESULT);
+    single.set_rounding(IVP_X87_Arithmetic::ROUND_DOWN);
+    failures += !ivp_float80_equal((s + step).value, one);
+    failures += !ivp_float80_equal((a + b).value, live_sum);
 #if IVP_X87_ARITHMETIC != IVP_X87_HARD // host x87 operations raise the host's exceptions
     fp.divide(one, zero);
     failures += (fp.get_exception_flags() & IVP_X87_Arithmetic::EXCEPTION_DIVISION_BY_ZERO) == 0;
