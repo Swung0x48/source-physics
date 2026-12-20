@@ -43,11 +43,6 @@ set(IVP_X87_ARITHMETIC_TRANSCENDENTAL "" CACHE STRING
 set_property(CACHE IVP_X87_ARITHMETIC PROPERTY STRINGS "" OFF SOFT HARD)
 set_property(CACHE IVP_X87_ARITHMETIC_TRANSCENDENTAL PROPERTY STRINGS "" OFF SOFT HARD)
 include(cmake/IVPX87.cmake)
-if(DEFINED NEMO_X87 AND NOT NEMO_X87 STREQUAL "AUTO")
-    # Shadow the module cache only for this configuration.
-    set(IVP_X87_ARITHMETIC "${NEMO_X87}")
-    set(IVP_X87_ARITHMETIC_TRANSCENDENTAL "${NEMO_X87}")
-endif()
 ivp_resolve_x87_modes()
 
 # ============================================================================
