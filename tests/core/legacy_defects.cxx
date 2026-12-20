@@ -16,6 +16,7 @@
 #include <ivp_templates.hxx>
 #include <ivp_time.hxx>
 #include <ivu_memory.hxx>
+#include <ivu_fpu.hxx>
 
 #include <cmath>
 #include <cstdio>
@@ -366,6 +367,26 @@ static int test_merged_core()
     return 0;
 }
 
+static int test_virtual_mass()
+{
+    IVP_Environment *environment = make_environment("legacy-virtual-mass-test");
+    IVP_Material_Simple material(0.5, 0.0);
+    IVP_Ball *ball = make_ball(environment, &material, 0.0, 0.0, 0.0, IVP_FALSE);
+    IVP_U_Float_Point center, direction;
+    center.set_to_zero();
+    direction.set(0.6f, 0.8f, 0.0f);
+
+    // At the center of a unit mass the test push produces the input velocity.
+    // Squaring and adding in single precision would round its length to one.
+    IVP_FPU_Precision_Scope precision(64);
+    const double x = direction.k[0], y = direction.k[1];
+    const double expected = 1.0 / std::sqrt(x * x + y * y);
+    const double mass = ball->get_core()->calc_correct_virt_mass(&center, &direction, &direction);
+    delete environment;
+    CHECK(std::fabs(mass - expected) < 1e-15);
+    return 0;
+}
+
 static int test_zero_inertia()
 {
     IVP_Environment *environment = make_environment("legacy-zero-inertia-test");
@@ -467,6 +488,7 @@ int main(int argc, char **argv)
     if (std::strcmp(argv[1], "matrix_cache") == 0) return test_matrix_cache();
     if (std::strcmp(argv[1], "sphere_grid") == 0) return test_sphere_grid();
     if (std::strcmp(argv[1], "merged_core") == 0) return test_merged_core();
+    if (std::strcmp(argv[1], "virtual_mass") == 0) return test_virtual_mass();
     if (std::strcmp(argv[1], "zero_inertia") == 0) return test_zero_inertia();
     if (std::strcmp(argv[1], "client_data_order") == 0) return test_client_data_order();
     std::fprintf(stderr, "unknown defect: %s\n", argv[1]);

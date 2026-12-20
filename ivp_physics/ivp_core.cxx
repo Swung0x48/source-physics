@@ -400,8 +400,13 @@ IVP_DOUBLE IVP_Core::calc_correct_virt_mass(const IVP_U_Float_Point *core_point,
 
         IVP_U_Float_Point ret_world_speed;
         this->get_surface_speed_on_test(core_point, &ret_center_speed, &ret_rot_speed, &ret_world_speed);
+#if IVP_ENABLE_X87_EMULATION
+        IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+        return fp.return_double(fp.divide(fp.load(1.0f), ret_world_speed.real_length_extended(fp)));
+#else
         IVP_DOUBLE speed_after_test_push = ret_world_speed.real_length();
         return 1.0f / speed_after_test_push;
+#endif
     }
     else
     {

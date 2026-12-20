@@ -58,6 +58,9 @@ foreach(defect
 endforeach()
 
 set_tests_properties(ivp_legacy_merged_core PROPERTIES TIMEOUT 5)
+if(IVP_ENABLE_X87_EMULATION)
+    add_test(NAME ivp_legacy_virtual_mass COMMAND ivp_legacy_defects_test virtual_mass)
+endif()
 
 add_executable(ivp_pointsoup_test pointsoup_backend.cxx)
 target_link_libraries(ivp_pointsoup_test PRIVATE ivp_compact_builder)
