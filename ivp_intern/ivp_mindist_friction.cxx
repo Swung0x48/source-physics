@@ -29,11 +29,8 @@ static void contact_normal_cross(const IVP_U_Matrix *matrix,
 #if IVP_ENABLE_X87_EMULATION
     IVP_X87_Arithmetic fp(IVP_X87_Control::current());
     IVP_U_Float80 n[3];
-    const int order[3] = { second_core ? 0 : 2, 1, second_core ? 2 : 0 };
-    n[0] = fp.add(fp.add(
-        fp.multiply(fp.load(matrix->get_elem(order[0], 0)), fp.load(normal->k[order[0]])),
-        fp.multiply(fp.load(matrix->get_elem(order[1], 0)), fp.load(normal->k[order[1]]))),
-        fp.multiply(fp.load(matrix->get_elem(order[2], 0)), fp.load(normal->k[order[2]])));
+    n[0] = second_core ? ivp_matrix_projection<true, 0, 1, 2>(fp, matrix, normal->k, 0) :
+        ivp_matrix_projection<true, 2, 1, 0>(fp, matrix, normal->k, 0);
     for (int axis = 1; axis < 3; ++axis)
         n[axis] = fp.load(fp.store_float(fp.add(fp.add(
             fp.multiply(fp.load(matrix->get_elem(1, axis)), fp.load(normal->k[1])),
@@ -215,13 +212,10 @@ static void contact_cross(IVP_U_Float_Point *out, const IVP_U_Float_Point *a, co
 {
 #if IVP_ENABLE_X87_EMULATION
     IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+    IVP_U_Float80 cross[3];
+    ivp_point_cross(fp, a->k, b->k, cross);
     for (int i = 0; i < 3; ++i)
-    {
-        const int j = (i + 1) % 3, k = (i + 2) % 3;
-        out->k[i] = fp.store_float(fp.subtract(
-            fp.multiply(fp.load(a->k[j]), fp.load(b->k[k])),
-            fp.multiply(fp.load(a->k[k]), fp.load(b->k[j]))));
-    }
+        out->k[i] = fp.store_float(cross[i]);
 #else
     out->inline_calc_cross_product(a, b);
 #endif

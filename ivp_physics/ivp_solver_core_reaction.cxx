@@ -11,16 +11,13 @@ static IVP_U_Float80 ivp_translation_cross(IVP_X87_Arithmetic &fp, const IVP_U_M
     const IVP_U_Float_Point &point, const IVP_U_Float_Point *direction, IVP_U_Point_4 *output)
 {
     IVP_U_Float80 cross[3], projected[3];
-    for (int axis = 0; axis < 3; ++axis)
-    {
-        const int y = (axis + 1) % 3, z = (axis + 2) % 3;
-        cross[axis] = fp.subtract(fp.multiply(fp.load(point.k[y]), fp.load(direction->k[z])),
-            fp.multiply(fp.load(point.k[z]), fp.load(direction->k[y])));
-    }
+    ivp_point_cross(fp, point.k, direction->k, cross);
     cross[2] = fp.load(fp.store_float(cross[2]));
     for (int axis = 0; axis < 3; ++axis)
-        projected[axis] = fp.add(fp.add(fp.multiply(cross[2], fp.load(matrix->get_elem(2, axis))),
-            fp.multiply(cross[1], fp.load(matrix->get_elem(1, axis)))), fp.multiply(cross[0], fp.load(matrix->get_elem(0, axis))));
+    {
+        const IVP_DOUBLE column[3] = { matrix->get_elem(0, axis), matrix->get_elem(1, axis), matrix->get_elem(2, axis) };
+        projected[axis] = ivp_point_dot<2, 1, 0>(fp, cross, column);
+    }
     for (int axis = 0; axis < 3; ++axis)
         output->k[axis] = fp.store_float(projected[axis]);
     return projected[2];
@@ -53,11 +50,13 @@ void IVP_Solver_Core_Reaction::init_trans_ws(const IVP_U_Point *pos_ws, IVP_Core
     pos_rel_core.subtract(pos_ws, core->get_position_PSI());
 
     const IVP_U_Point_4 *im = core->get_inv_masses();
+#if IVP_ENABLE_X87_EMULATION
+    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+#endif
 
     // direction_ws[0]
     {
 #if IVP_ENABLE_X87_EMULATION
-        IVP_X87_Arithmetic fp(IVP_X87_Control::current());
         const IVP_U_Float80 raw_z = ivp_translation_cross(fp, m_world_f_core, pos_rel_core, direction_ws[0], &cross_direction_position_cs[0]);
         cross_direction_position_cs[0].hesse_val = 1.0f;
         cr_mult_inv[0].set_line_wise_mult4(&cross_direction_position_cs[0], im);
@@ -91,7 +90,6 @@ void IVP_Solver_Core_Reaction::init_trans_ws(const IVP_U_Point *pos_ws, IVP_Core
     if (direction_ws[1])
     {
 #if IVP_ENABLE_X87_EMULATION
-        IVP_X87_Arithmetic fp(IVP_X87_Control::current());
         ivp_translation_cross(fp, m_world_f_core, pos_rel_core, direction_ws[1], &cross_direction_position_cs[1]);
 #else
         ivp_translation_cross(m_world_f_core, pos_rel_core, direction_ws[1], &cross_direction_position_cs[1]);

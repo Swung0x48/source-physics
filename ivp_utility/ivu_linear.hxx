@@ -68,6 +68,16 @@ inline IVP_U_Float80 ivp_point_square(IVP_X87_Arithmetic &fp, const T *k)
     const IVP_X87_Value x(fp, k[First]), y(fp, k[Second]), z(fp, k[Third]);
     return ivp_square3(x, y, z).value;
 }
+
+inline void ivp_point_cross(IVP_X87_Arithmetic &fp, const IVP_FLOAT *a, const IVP_FLOAT *b,
+    IVP_U_Float80 *cross)
+{
+    const IVP_X87_Value ax(fp, a[0]), ay(fp, a[1]), az(fp, a[2]);
+    const IVP_X87_Value bx(fp, b[0]), by(fp, b[1]), bz(fp, b[2]);
+    cross[0] = (ay * bz - az * by).value;
+    cross[1] = (az * bx - ax * bz).value;
+    cross[2] = (ax * by - ay * bx).value;
+}
 #endif
 
 template <class T>

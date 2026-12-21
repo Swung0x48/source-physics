@@ -269,10 +269,10 @@ void IVP_Impact_Solver::do_rescue_push(IVP_U_Float_Point *push_dir_norm, IVP_BOO
 
 #if IVP_ENABLE_X87_EMULATION
     IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    IVP_U_Float80 projected[3];
+    IVP_U_Float80 relative[3];
     for (int axis = 0; axis < 3; ++axis)
-        projected[axis] = fp.multiply(fp.subtract(fp.load(world_speed1.k[axis]), fp.load(world_speed0.k[axis])), fp.load(diff_vec_world.k[axis]));
-    IVP_U_Float80 velocity = fp.add(fp.add(projected[2], projected[1]), projected[0]);
+        relative[axis] = fp.subtract(fp.load(world_speed1.k[axis]), fp.load(world_speed0.k[axis]));
+    IVP_U_Float80 velocity = ivp_point_dot<2, 1, 0>(fp, relative, diff_vec_world.k);
     if (panic_mode == IVP_TRUE && fp.compare(velocity, fp.load(0.0)) == IVP_X87_Arithmetic::GREATER)
         velocity = fp.load(0.0);
     IVP_DOUBLE desired_velo_change = fp.store_double(fp.subtract(fp.load(rescue_speed_impact_solver), velocity));
@@ -1648,8 +1648,7 @@ IVP_DOUBLE IVP_Contact_Point::get_rot_speed_uncertainty()
     {
         IVP_Core *core = tmp_contact_info->contact_core[i];
         if (!core || get_synapse(i)->get_status() == IVP_ST_BALL) continue;
-        const IVP_U_Float80 x = fp.load(core->rot_speed.k[0]), y = fp.load(core->rot_speed.k[1]), z = fp.load(core->rot_speed.k[2]);
-        IVP_U_Float80 square = fp.multiply(fp.add(fp.add(fp.multiply(x, x), fp.multiply(y, y)), fp.multiply(z, z)), fp.load(0.000025));
+        IVP_U_Float80 square = fp.multiply(core->rot_speed.quad_length_extended(fp), fp.load(0.000025));
         if (fp.compare(square, fp.load(0.25)) == IVP_X87_Arithmetic::GREATER) square = fp.load(0.25);
         IVP_U_Float80 uncertainty = fp.subtract(fp.load(1.0), fp.cosine(fp.square_root(square)));
         uncertainty = fp.multiply(fp.multiply(uncertainty, fp.load(core->upper_limit_radius)), fp.load(core->environment->get_inv_delta_PSI_time()));
