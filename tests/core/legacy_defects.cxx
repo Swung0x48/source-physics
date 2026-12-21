@@ -3,6 +3,7 @@
 #include <ivp_3d_solver.hxx>
 #include <ivp_anomaly_manager.hxx>
 #include <ivp_ball.hxx>
+#include <ivp_clustering_longrange.hxx>
 #include <ivp_compact_surface.hxx>
 #include <ivp_constraint_car.hxx>
 #include <ivp_environment.hxx>
@@ -296,6 +297,42 @@ public:
         return 0.01;
     }
 };
+
+static int test_collision_candidates()
+{
+    IVP_Environment *environment = make_environment("collision-candidates");
+    IVP_Material_Simple material(0.5, 0.0);
+    IVP_Ball *first = make_ball(environment, &material, 0, 0, 0, IVP_FALSE);
+    IVP_Ball *second = make_ball(environment, &material, 3, 0, 0, IVP_FALSE);
+    first->enable_collision_detection();
+    second->enable_collision_detection();
+    IVP_OV_Element *a = first->get_ov_element(), *b = second->get_ov_element();
+    IVP_OV_Tree_Manager *tree = environment->get_ov_tree_manager();
+    tree->remove_ov_element(a);
+    tree->remove_ov_element(b);
+
+    // Exercise both ancestor and subbox searches at the same boundary.
+    IVP_FPU_Precision_Scope precision(64);
+    const float offset = 1.0f / 67108864.0f;
+    for (int order = 0; order < 2; ++order)
+    {
+        for (int step = 1; step <= 3; ++step)
+        {
+            a->center.set(-step * offset, 0, 0);
+            b->center.set(0.625f, step == 1 ? 1.0f / 131072.0f : 0, 0);
+            const float radius = 0.125f + 2 * offset;
+            IVP_U_Vector<IVP_OV_Element> candidates;
+            const float r0 = order ? radius : 0.5f, r1 = order ? 0.5f : radius;
+            tree->insert_ov_element(order ? b : a, r0, r0, NULL);
+            tree->insert_ov_element(order ? a : b, r1, r1, &candidates);
+            CHECK((candidates.index_of(order ? b : a) >= 0) == (step <= 2));
+            tree->remove_ov_element(a);
+            tree->remove_ov_element(b);
+        }
+    }
+    delete environment;
+    return 0;
+}
 
 static int test_collision_steps()
 {
@@ -774,6 +811,7 @@ int main(int argc, char **argv)
     if (std::strcmp(argv[1], "car_builder") == 0) return test_car_builder();
     if (std::strcmp(argv[1], "merge_duplicate") == 0) return test_merge_duplicate();
     if (std::strcmp(argv[1], "attach_self") == 0) return test_attach_self();
+    if (std::strcmp(argv[1], "collision_candidates") == 0) return test_collision_candidates();
     if (std::strcmp(argv[1], "collision_steps") == 0) return test_collision_steps();
     if (std::strcmp(argv[1], "matrix_cache") == 0) return test_matrix_cache();
     if (std::strcmp(argv[1], "sphere_grid") == 0) return test_sphere_grid(false);

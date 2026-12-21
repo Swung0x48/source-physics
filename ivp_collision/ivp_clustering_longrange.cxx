@@ -658,6 +658,22 @@ void IVP_OV_Tree_Manager::expand_tree(const IVP_OV_Node *new_node)
     return;
 }
 
+static inline bool ivp_ov_separated(const IVP_OV_Element *a, const IVP_OV_Element *b)
+{
+#if IVP_ENABLE_X87_EMULATION
+    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+    IVP_U_Float80 delta[3];
+    for (int axis = 0; axis < 3; ++axis)
+        delta[axis] = fp.subtract(fp.load(a->center.k[axis]), fp.load(b->center.k[axis]));
+    const IVP_U_Float80 radius = fp.add(fp.load(b->radius), fp.load(a->radius));
+    return fp.compare(ivp_point_square<0, 1, 2>(fp, delta), fp.multiply(radius, radius)) == IVP_X87_Arithmetic::GREATER;
+#else
+    const IVP_DOUBLE distance = a->center.quad_distance_to(&b->center);
+    const IVP_DOUBLE radius = b->radius + a->radius;
+    return distance > radius * radius;
+#endif
+}
+
 void IVP_OV_Tree_Manager::collect_subbox_collision_partners(const IVP_OV_Element *elem, const IVP_OV_Node *node)
 {
     {
@@ -665,10 +681,7 @@ void IVP_OV_Tree_Manager::collect_subbox_collision_partners(const IVP_OV_Element
         {
             // check real distance of spheres
             IVP_OV_Element *el = node->elements.element_at(i);
-            IVP_DOUBLE qdist = el->center.quad_distance_to(&elem->center);
-
-            IVP_DOUBLE minimal_dist = elem->radius + el->radius;
-            if (qdist > minimal_dist * minimal_dist) continue;
+            if (ivp_ov_separated(el, elem)) continue;
             this->collision_partners->add(el);
         }
     }
@@ -687,10 +700,7 @@ void IVP_OV_Tree_Manager::collect_collision_partners(const IVP_OV_Element *elem,
     for (int i = masternode->elements.len() - 1; i >= 0; i--)
     {
         IVP_OV_Element *el = masternode->elements.element_at(i);
-        IVP_DOUBLE qdist = el->center.quad_distance_to(&elem->center);
-
-        IVP_DOUBLE minimal_dist = elem->radius + el->radius;
-        if (qdist > minimal_dist * minimal_dist)
+        if (ivp_ov_separated(el, elem))
             continue;
         this->collision_partners->add(el);
     }
