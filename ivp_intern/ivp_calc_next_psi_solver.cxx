@@ -237,35 +237,34 @@ void IVP_Calc_Next_PSI_Solver::calc_next_PSI_matrix(IVP_Event_Sim *event_sim, IV
 void IVP_Calc_Next_PSI_Solver::calc_psi_rotation_axis(const IVP_U_Quat *q_core_f_core)
 {
 #if IVP_ENABLE_X87_EMULATION && !defined(IVP_NO_DOUBLE)
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_U_Float80 components[3] = { fp.load(q_core_f_core->x), fp.load(q_core_f_core->y), fp.load(q_core_f_core->z) };
-    const IVP_U_Float80 square = ivp_point_square<0, 1, 2>(fp, components);
+    IVP_Evaluation fp;
+    const IVP_DOUBLE components[3] = { q_core_f_core->x, q_core_f_core->y, q_core_f_core->z };
+    const IVP_Evaluation::Value square = fp.square<0, 1, 2>(components);
     const IVP_DOUBLE stored_square = fp.store_double(square);
-    if (fp.compare(square, fp.load(P_DOUBLE_EPS)) == IVP_X87_Arithmetic::GREATER)
+    if (square > fp(P_DOUBLE_EPS))
     {
-        const IVP_U_Float80 inverse = IVP_Fast_Math::isqrt_extended(fp, square, 3);
-        const IVP_U_Float80 angle = fp.multiply(inverse, fp.load(stored_square));
-        const IVP_U_Float80 angle2 = fp.multiply(angle, angle);
-        const IVP_U_Float80 angle3 = fp.multiply(angle2, angle);
-        const IVP_U_Float80 polynomial = fp.add(fp.add(
-            fp.multiply(fp.multiply(angle3, angle2), fp.load(0.40414f)),
-            fp.multiply(angle3, fp.load(1.0f / 6.0f))), angle);
-        const IVP_U_Float80 omega = fp.multiply(polynomial, fp.load(core->i_delta_time));
-        core->abs_omega = fp.store_float(fp.add(omega, omega));
+        const IVP_Evaluation::Value inverse = fp.isqrt(square, 3);
+        const IVP_Evaluation::Value angle = inverse * fp(stored_square);
+        const IVP_Evaluation::Value angle2 = angle * angle;
+        const IVP_Evaluation::Value angle3 = angle2 * angle;
+        const IVP_Evaluation::Value polynomial = angle3 * angle2 * fp(0.40414f) + angle3 * fp(1.0f / 6.0f) + angle;
+        const IVP_Evaluation::Value omega = polynomial * fp(core->i_delta_time);
+        core->abs_omega = fp.store_float(omega + omega);
         const IVP_U_Matrix *matrix = &core->m_world_f_core_last_psi;
-        IVP_U_Float80 world[3];
-        world[0] = ivp_matrix_projection<false, 2, 1, 0>(fp, matrix, components, 0);
-        for (int axis = 1; axis < 3; ++axis)
-            world[axis] = fp.load(fp.store_double(ivp_matrix_projection<false, 0, 2, 1>(fp, matrix, components, axis)));
         for (int axis = 0; axis < 3; ++axis)
-            core->rotation_axis_world_space.k[axis] = fp.store_float(fp.multiply(world[axis], inverse));
+        {
+            const IVP_Evaluation::Value world = axis == 0 ?
+                fp.project<false, 2, 1, 0>(matrix, components, axis) :
+                fp.spill_double(fp.project<false, 0, 2, 1>(matrix, components, axis));
+            core->rotation_axis_world_space.k[axis] = fp.store_float(world * inverse);
+        }
     }
     else
     {
         core->abs_omega = 0.0f;
         core->rotation_axis_world_space.set(1.0f, 0.0f, 0.0f);
     }
-    core->max_surface_rot_speed = fp.store_float(fp.multiply(fp.load(core->abs_omega), fp.load(core->max_surface_deviation)));
+    core->max_surface_rot_speed = fp.store_float(fp(core->abs_omega) * fp(core->max_surface_deviation));
 #else
     IVP_DOUBLE qlen=q_core_f_core->x*q_core_f_core->x+q_core_f_core->y*q_core_f_core->y+q_core_f_core->z*q_core_f_core->z;
     if(qlen>P_DOUBLE_EPS) {

@@ -1,26 +1,21 @@
 #include <ivp_physics.hxx>
 #include <ivp_solver_core_reaction.hxx>
-#if IVP_ENABLE_X87_EMULATION
-#include <ivu_x87.hxx>
-#endif
+#include <ivu_evaluation.hxx>
 
 // IVP_EXPORT_PRIVATE
 
 #if IVP_ENABLE_X87_EMULATION
-static IVP_U_Float80 ivp_translation_cross(IVP_X87_Arithmetic &fp, const IVP_U_Matrix *matrix,
+static IVP_Evaluation::Value ivp_translation_cross(IVP_Evaluation &fp, const IVP_U_Matrix *matrix,
     const IVP_U_Float_Point &point, const IVP_U_Float_Point *direction, IVP_U_Point_4 *output)
 {
-    IVP_U_Float80 cross[3], projected[3];
-    ivp_point_cross(fp, point.k, direction->k, cross);
-    cross[2] = fp.load(fp.store_float(cross[2]));
-    for (int axis = 0; axis < 3; ++axis)
-    {
-        const IVP_DOUBLE column[3] = { matrix->get_elem(0, axis), matrix->get_elem(1, axis), matrix->get_elem(2, axis) };
-        projected[axis] = ivp_point_dot<2, 1, 0>(fp, cross, column);
-    }
-    for (int axis = 0; axis < 3; ++axis)
-        output->k[axis] = fp.store_float(projected[axis]);
-    return projected[2];
+    IVP_Evaluation::Vector cross;
+    fp.cross(point.k, direction->k, cross);
+    cross[2] = fp.store_extended(fp.spill_float(fp(cross[2])));
+    const IVP_Evaluation::Value x = fp.project<true, 2, 1, 0>(matrix, cross, 0);
+    const IVP_Evaluation::Value y = fp.project<true, 2, 1, 0>(matrix, cross, 1);
+    const IVP_Evaluation::Value z = fp.project<true, 2, 1, 0>(matrix, cross, 2);
+    output->set(fp.store_float(x), fp.store_float(y), fp.store_float(z));
+    return z;
 }
 #else
 // RVA 0x33560 keeps cross_ws.x/y wide until the inverse rotation; z spills
@@ -51,22 +46,25 @@ void IVP_Solver_Core_Reaction::init_trans_ws(const IVP_U_Point *pos_ws, IVP_Core
 
     const IVP_U_Point_4 *im = core->get_inv_masses();
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+    IVP_Evaluation fp;
 #endif
 
     // direction_ws[0]
     {
 #if IVP_ENABLE_X87_EMULATION
-        const IVP_U_Float80 raw_z = ivp_translation_cross(fp, m_world_f_core, pos_rel_core, direction_ws[0], &cross_direction_position_cs[0]);
+        const IVP_Evaluation::Value raw_z = ivp_translation_cross(fp, m_world_f_core, pos_rel_core,
+            direction_ws[0], &cross_direction_position_cs[0]);
         cross_direction_position_cs[0].hesse_val = 1.0f;
         cr_mult_inv[0].set_line_wise_mult4(&cross_direction_position_cs[0], im);
-        const IVP_U_Float80 inertia_z = fp.multiply(raw_z, fp.load(im->k[2]));
+
+        // Retain the transformed Z through the inverse inertia multiply.
+        const IVP_Evaluation::Value inertia_z = raw_z * fp(im->k[2]);
         cr_mult_inv[0].k[2] = fp.store_float(inertia_z);
-        const IVP_U_Float80 inertia_y = fp.multiply(fp.multiply(fp.load(cross_direction_position_cs[0].k[1]), fp.load(im->k[1])), fp.load(cross_direction_position_cs[0].k[1]));
-        IVP_U_Float80 diagonal = fp.add(inertia_y, fp.load(im->hesse_val));
-        diagonal = fp.add(diagonal, fp.multiply(inertia_z, fp.load(cross_direction_position_cs[0].k[2])));
-        diagonal = fp.add(diagonal, fp.multiply(fp.load(cross_direction_position_cs[0].k[0]), fp.load(cr_mult_inv[0].k[0])));
-        const IVP_DOUBLE val = fp.store_double(fp.add(diagonal, fp.load(m_velocity_ds_f_impulse_ds.get_elem(0, 0))));
+        const IVP_Evaluation::Value y = fp(cross_direction_position_cs[0].k[1]);
+        const IVP_Evaluation::Value diagonal = y * fp(im->k[1]) * y + fp(im->hesse_val)
+            + inertia_z * fp(cross_direction_position_cs[0].k[2])
+            + fp(cross_direction_position_cs[0].k[0]) * fp(cr_mult_inv[0].k[0]);
+        const IVP_DOUBLE val = fp.store_double(diagonal + fp(m_velocity_ds_f_impulse_ds.get_elem(0, 0)));
 #else
         const IVP_DOUBLE raw_z=ivp_translation_cross(m_world_f_core,pos_rel_core,direction_ws[0],&cross_direction_position_cs[0]);
         cross_direction_position_cs[0].hesse_val = 1.0f;

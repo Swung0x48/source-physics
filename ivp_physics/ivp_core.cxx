@@ -56,31 +56,26 @@
 #define MAX_PLAUSIBLE_LEN 100000.0f // slower than meter/sec  //XXX 0 added by chris!
 
 #if IVP_ENABLE_X87_EMULATION
-static void ivp_core_cross_extended(IVP_X87_Arithmetic &fp,
-    const IVP_U_Float_Point *first, const IVP_U_Float_Point *second, IVP_U_Float80 *cross)
+static void ivp_core_cross_extended(IVP_Evaluation &fp, const IVP_U_Float_Point *first,
+    const IVP_U_Float_Point *second, IVP_Evaluation::Vector &cross)
 {
-    for (int axis = 0; axis < 3; ++axis)
-    {
-        const int y = (axis + 1) % 3, z = (axis + 2) % 3;
-        cross[axis] = fp.subtract(fp.multiply(fp.load(first->k[y]), fp.load(second->k[z])),
-            fp.multiply(fp.load(second->k[y]), fp.load(first->k[z])));
-    }
-    cross[2] = fp.load(fp.store_float(cross[2]));
+    fp.cross(first->k, second->k, cross);
+    cross[2] = fp.store_extended(fp.spill_float(fp(cross[2])));
 }
 
-static void ivp_core_linear_impulse(IVP_X87_Arithmetic &fp,
+static void ivp_core_linear_impulse(IVP_Evaluation &fp,
     const IVP_U_Float_Point *impulse, IVP_FLOAT inverse_mass,
     const IVP_U_Float_Point *previous, IVP_U_Float_Point *output)
 {
-    IVP_U_Float80 values[3];
+    IVP_FLOAT values[3];
     for (int axis = 0; axis < 3; ++axis)
     {
-        values[axis] = fp.multiply(fp.load(impulse->k[axis]), fp.load(inverse_mass));
-        if (previous) values[axis] = fp.add(values[axis], fp.load(previous->k[axis]));
-        if (axis != 0) values[axis] = fp.load(fp.store_double(values[axis]));
+        IVP_Evaluation::Value value = fp(impulse->k[axis]) * fp(inverse_mass);
+        if (previous) value = value + fp(previous->k[axis]);
+        if (axis != 0) value = fp.spill_double(value);
+        values[axis] = fp.store_float(value);
     }
-    for (int axis = 0; axis < 3; ++axis)
-        output->k[axis] = fp.store_float(values[axis]);
+    output->set(values[0], values[1], values[2]);
 }
 #endif
 
@@ -91,20 +86,19 @@ void IVP_Core::get_surface_speed_on_test(const IVP_U_Float_Point *point_cs,
                                          IVP_U_Float_Point *speed_out_ws) const
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    IVP_U_Float80 cross[3], world[3];
+    IVP_Evaluation fp;
+    IVP_Evaluation::Vector cross;
     ivp_core_cross_extended(fp, rot_speed_cs, point_cs, cross);
+    IVP_FLOAT world[3];
     for (int axis = 0; axis < 3; ++axis)
     {
-        const IVP_DOUBLE row[3] = { m_world_f_core_last_psi.get_elem(axis, 0),
-            m_world_f_core_last_psi.get_elem(axis, 1), m_world_f_core_last_psi.get_elem(axis, 2) };
-        world[axis] = ivp_point_dot<2, 1, 0>(fp, cross, row);
-        if (axis != 2) world[axis] = fp.load(fp.store_float(world[axis]));
-        world[axis] = fp.add(world[axis], fp.load(center_speed_ws->k[axis]));
-        if (axis == 2) world[axis] = fp.load(fp.store_double(world[axis]));
+        IVP_Evaluation::Value value = fp.project<false, 2, 1, 0>(&m_world_f_core_last_psi, cross, axis);
+        if (axis != 2) value = fp.spill_float(value);
+        value = value + fp(center_speed_ws->k[axis]);
+        if (axis == 2) value = fp.spill_double(value);
+        world[axis] = fp.store_float(value);
     }
-    for (int axis = 0; axis < 3; ++axis)
-        speed_out_ws->k[axis] = fp.store_float(world[axis]);
+    speed_out_ws->set(world[0], world[1], world[2]);
 #else
     IVP_U_Float_Point speed_cs;
     speed_cs.inline_calc_cross_product(rot_speed_cs, point_cs);
@@ -720,23 +714,20 @@ void IVP_Core::async_push_core_ws(const IVP_U_Point *world_point,
                                   const IVP_U_Float_Point *impulse_in_world)
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+    IVP_Evaluation fp;
     const IVP_U_Matrix *matrix = get_m_world_f_core_PSI();
     IVP_U_Float_Point offset, cross;
     offset.subtract(world_point, matrix->get_position());
     cross.calc_cross_product(&offset, impulse_in_world);
     const IVP_U_Float_Point *inverse = get_inv_rot_inertia();
-    IVP_U_Float80 projected[3];
     for (int axis = 0; axis < 3; ++axis)
     {
-        projected[axis] = ivp_matrix_projection<true, 2, 1, 0>(fp, matrix, cross.k, axis);
-        projected[axis] = axis == 2 ? fp.load(fp.store_double(projected[axis])) : fp.load(fp.store_float(projected[axis]));
-        projected[axis] = fp.multiply(projected[axis], fp.load(inverse->k[axis]));
-        if (axis != 2) projected[axis] = fp.load(fp.store_float(projected[axis]));
-        projected[axis] = fp.add(projected[axis], fp.load(rot_speed_change.k[axis]));
+        IVP_Evaluation::Value projected = fp.project<true, 2, 1, 0>(matrix, cross.k, axis);
+        projected = axis == 2 ? fp.spill_double(projected) : fp.spill_float(projected);
+        projected = projected * fp(inverse->k[axis]);
+        if (axis != 2) projected = fp.spill_float(projected);
+        rot_speed_change.k[axis] = fp.store_float(projected + fp(rot_speed_change.k[axis]));
     }
-    for (int axis = 0; axis < 3; ++axis)
-        rot_speed_change.k[axis] = fp.store_float(projected[axis]);
     ivp_core_linear_impulse(fp, impulse_in_world, get_inv_mass(), &speed_change, &speed_change);
 #else
 
@@ -780,14 +771,14 @@ void IVP_Core::test_push_core(const IVP_U_Float_Point *point_cs,
                               IVP_U_Float_Point *speed_out, IVP_U_Float_Point *rot_out) const
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    IVP_U_Float80 cross[3];
+    IVP_Evaluation fp;
+    IVP_Evaluation::Vector cross;
     ivp_core_cross_extended(fp, point_cs, impulse_in_core, cross);
     const IVP_U_Float_Point *inverse = get_inv_rot_inertia();
     for (int axis = 0; axis < 3; ++axis)
     {
-        IVP_U_Float80 scaled = fp.multiply(cross[axis], fp.load(inverse->k[axis]));
-        if (axis == 2) scaled = fp.load(fp.store_double(scaled));
+        IVP_Evaluation::Value scaled = fp(cross[axis]) * fp(inverse->k[axis]);
+        if (axis == 2) scaled = fp.spill_double(scaled);
         rot_out->k[axis] = fp.store_float(scaled);
     }
     ivp_core_linear_impulse(fp, impulse_in_world, get_inv_mass(), 0, speed_out);
