@@ -1,9 +1,7 @@
 // Copyright (C) Ipion Software GmbH 1999-2000. All rights reserved.
 
 #include <ivp_physics.hxx>
-#if IVP_ENABLE_X87_EMULATION
-#include <ivu_x87.hxx>
-#endif
+#include <ivu_evaluation.hxx>
 
 #if defined(LINUX) || (defined(__MWERKS__) && defined(__POWERPC__))
 #include <alloca.h>
@@ -47,22 +45,20 @@
 static void constraint_rotation_error(const IVP_U_Quat *q, IVP_U_Point *error)
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_U_Float80 cubic = fp.load(0.24f), quintic = fp.load(0.58f);
-    const IVP_U_Float80 x = fp.load(fp.store_float(fp.load(q->x)));
-    const IVP_U_Float80 square = fp.multiply(fp.load(q->x), x);
-    const IVP_U_Float80 cube = fp.multiply(square, x);
-    const IVP_U_Float80 fifth = fp.multiply(fp.multiply(cube, fp.load(fp.store_float(square))), quintic);
-    error->k[0] = fp.store_double(fp.add(fp.add(fifth,
-        fp.multiply(fp.load(fp.store_float(cube)), cubic)), fp.add(x, x)));
+    IVP_Evaluation fp;
+    const IVP_Evaluation::Value cubic = fp(0.24f), quintic = fp(0.58f);
+    const IVP_Evaluation::Value x = fp(fp.store_float(fp(q->x)));
+    const IVP_Evaluation::Value square = fp(q->x) * x;
+    const IVP_Evaluation::Value cube = square * x;
+    const IVP_Evaluation::Value fifth = (cube * fp(fp.store_float(square))) * quintic;
+    error->k[0] = fp.store_double(fifth + fp(fp.store_float(cube)) * cubic + (x + x));
     const IVP_DOUBLE components[2] = { q->y, q->z };
     for (int i = 0; i < 2; ++i)
     {
-        const IVP_U_Float80 value = fp.load(components[i]);
-        const IVP_U_Float80 square = fp.multiply(value, value);
-        const IVP_U_Float80 cube = fp.multiply(square, value);
-        error->k[i + 1] = fp.store_double(fp.add(fp.add(value, value),
-            fp.add(fp.multiply(fp.multiply(cube, square), quintic), fp.multiply(cube, cubic))));
+        const IVP_Evaluation::Value value = fp(components[i]);
+        const IVP_Evaluation::Value square = value * value;
+        const IVP_Evaluation::Value cube = square * value;
+        error->k[i + 1] = fp.store_double(value + value + (cube * square * quintic + cube * cubic));
     }
 #else
     error->set(2.0f*IVP_Inline_Math::fast_asin(q->x),

@@ -9,8 +9,8 @@
 // IVP_EXPORT_PRIVATE
 
 #include <ivu_memory.hxx>
+#include <ivu_evaluation.hxx>
 #if IVP_ENABLE_X87_EMULATION
-#include <ivu_x87.hxx>
 #include <ivu_float.hxx>
 #endif
 #include <ivp_great_matrix.hxx>
@@ -1658,17 +1658,11 @@ void IVP_Friction_Core_Pair::remove_energy_gained_by_real_friction()
 	const IVP_DOUBLE damp=objs[0]->environment->get_integrated_energy_damp();
 	IVP_DOUBLE energy_to_remove;
 	int positive=0;
-#if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_U_Float80 energy = fp.multiply(fp.load(damp), fp.load(integrated_anti_energy));
-    positive = fp.compare(energy, fp.load(0.0)) == IVP_X87_Arithmetic::GREATER;
+    IVP_Evaluation fp;
+    const IVP_Evaluation::Value energy = fp(damp) * fp(integrated_anti_energy);
+    positive = energy > fp(0.0);
     integrated_anti_energy = fp.store_float(energy);
     energy_to_remove = fp.store_double(energy);
-#else
-	energy_to_remove=IVP_DOUBLE(integrated_anti_energy)*damp;
-	integrated_anti_energy=energy_to_remove;
-	positive=energy_to_remove>0.0;
-#endif
 	if (!positive) return;
 
 #ifndef NO_MUTUAL_ENERGYDESTROY
