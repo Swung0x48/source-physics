@@ -52,6 +52,41 @@ class ExpressionTest(unittest.TestCase):
                        "x = fp.load(fp.add(a, b));", "x = fp.add(fp.load(a),\n    p->next());"):
             self.assertEqual("".join(preview(source)), source)
 
+    def test_ordered_vector_operations(self):
+        for source, expected in (
+            ("ivp_point_cross(fp, a->k, b.k, cross);", "fp.cross(a->k, b.k, cross);"),
+            ("return fp.store_float(ivp_point_dot<1, 2, 0>(fp, a, normal->k));",
+             "return fp.store_float(fp.dot<1, 2, 0>(a, normal->k));"),
+            ("const IVP_U_Float80 s = ivp_point_square<0, 2, 1>(fp, components);",
+             "const IVP_Evaluation::Value s = fp.square<0, 2, 1>(components);"),
+            ("v = fp.load(fp.store_double(ivp_matrix_projection<true, 2, 1, 0>(fp, m, p.k, axis)));",
+             "v = fp.spill_double(fp.project<true, 2, 1, 0>(m, p.k, axis));"),
+            ("v = IVP_Fast_Math::isqrt_extended(fp, square, 3);", "v = fp.isqrt(square, 3);"),
+            ("v = IVP_Fast_Math::isqrt_extended(fp, double(s), 2);", "v = fp.isqrt(fp(double(s)), 2);"),
+        ):
+            self.assertEqual("".join(preview(source)), expected)
+
+    def test_register_array_storage(self):
+        source = ("    IVP_U_Float80 v[3], w[3];\n"
+                  "    v[i] = fp.multiply(fp.load(p->k[i]), w[i]);\n"
+                  "    v[2] = fp.load(fp.store_float(v[2]));\n"
+                  "    out->k[i] = fp.store_float(v[i]);\n")
+        self.assertEqual("".join(preview(source)),
+                         "    IVP_Evaluation::Vector v, w;\n"
+                         "    v[i] = fp.store_extended(fp(p->k[i]) * fp(w[i]));\n"
+                         "    v[2] = fp.store_extended(fp.spill_float(fp(v[2])));\n"
+                         "    out->k[i] = fp.store_float(fp(v[i]));\n")
+
+    def test_skip_ambiguous_vectors(self):
+        for source in ("v = ivp_point_square<0, 0, 1>(fp, a);",
+                       "v = ivp_point_dot<1, 0, 2>(other, a, b);",
+                       "v = ivp_matrix_projection<false, 1, 0, 2>(fp, m, a, i++);",
+                       "ivp_point_cross(fp, a++, b, c);",
+                       "IVP_U_Float80 a[4], b[3];",
+                       "IVP_U_Float80 a[3] = { fp.load(x), y, z };",
+                       "v = IVP_Fast_Math::isqrt_extended(fp, x, steps++);"):
+            self.assertEqual("".join(preview(source)), source)
+
     def test_skip_non_code(self):
         stmt = "x = fp.load(a);\n"
         for prefix in ("/*\n" + stmt + "*/\n", '#define CALL \\\n' + stmt,

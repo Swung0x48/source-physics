@@ -20,11 +20,41 @@ ATOM = re.compile(rf"-?(?:{ACCESS}|\d+(?:\.\d*)?(?:[eE][+-]?\d+)?f?)")
 PREFIX = re.compile(rf"\s*(?:return\s+|(?:(?:const\s+)?(?:IVP_U_Float80|IVP_DOUBLE|IVP_FLOAT|bool)\s+)?"
                     rf"{ACCESS}\s*=\s*)")
 RELATION = re.compile(r"\s*==\s*IVP_X87_Arithmetic::(LESS|GREATER)\b")
+ORDERED = re.compile(r"(ivp_point_dot|ivp_point_square|ivp_matrix_projection)<"
+                     r"(?:(true|false), )?([012], [012], [012])>\(fp, ([^()]+?)\)")
+ISQRT = re.compile(rf"IVP_Fast_Math::isqrt_extended\(fp, (?:double\(({ACCESS})\)|({ACCESS})), ([0-3])\)")
+CROSS = re.compile(rf"(\s*)ivp_point_cross\(fp, ({ACCESS}), ({ACCESS}), (\w+)\);(\s*)")
+VECTOR = re.compile(r"(\s*)IVP_U_Float80 (\w+\[3\](?:, \w+\[3\])*);(\s*)")
+
+
+def ordered_call(match):
+    name, inverse, order, operands = match.groups()
+    args = operands.split(", ")
+    method = {"ivp_point_dot": "dot", "ivp_point_square": "square", "ivp_matrix_projection": "project"}[name]
+    if sorted(order.split(", ")) != ["0", "1", "2"] or bool(inverse) != (method == "project"):
+        raise ValueError
+    if method == "project":
+        if len(args) != 3 or not re.fullmatch(r"[012]|[A-Za-z_]\w*", args[-1]):
+            raise ValueError
+        args.pop()
+        order = f"{inverse}, {order}"
+    if len(args) != (1 if method == "square" else 2) or not all(re.fullmatch(ACCESS, a) for a in args):
+        raise ValueError
+    return f"fp.{method}<{order}>({operands})", match.end(), "wide"
 
 
 def parse(line, start):
     call = CALL.match(line, start)
     if not call:
+        ordered = ORDERED.match(line, start)
+        if ordered:
+            return ordered_call(ordered)
+        root = ISQRT.match(line, start)
+        if root:
+            operand = f"fp(double({root[1]}))" if root[1] else root[2]
+            if root[2] and "[" in operand:
+                operand = f"fp({operand})"
+            return f"fp.isqrt({operand}, {root[3]})", root.end(), "wide"
         point = POINT.match(line, start)
         if point:
             left = ("&" if point[2] == "." else "") + point[1]
@@ -36,6 +66,8 @@ def parse(line, start):
         return leaf.group(), leaf.end(), "atom"
     name = call[1]
     left, pos, kind = parse(line, call.end())
+    if kind == "atom" and "[" in left and name != "load":
+        left = f"fp({left})"
     if kind == "comparison":
         raise ValueError
     if name == "log2_multiply":
@@ -47,6 +79,8 @@ def parse(line, start):
         if line[pos:pos + 2] != ", " or kind == "scalar":
             raise ValueError
         right, pos, right_kind = parse(line, pos + 2)
+        if right_kind == "atom" and "[" in right:
+            right = f"fp({right})"
         if right_kind not in ("atom", "wide"):
             raise ValueError
     if line[pos:pos + 1] != ")":
@@ -78,15 +112,22 @@ def parse(line, start):
 
 def migrate(statement):
     # Match the entire RHS. Never translate part of a rejected expression.
+    vector = VECTOR.fullmatch(statement)
+    if vector:
+        names = vector[2].replace("[3]", "")
+        return f"{vector[1]}IVP_Evaluation::Vector {names};{vector[3]}"
+    cross = CROSS.fullmatch(statement)
+    if cross:
+        return f"{cross[1]}fp.cross({cross[2]}, {cross[3]}, {cross[4]});{cross[5]}"
     prefix = PREFIX.match(statement)
-    if not prefix or not (CALL.match(statement, prefix.end()) or POINT.match(statement, prefix.end())):
+    if not prefix:
         return statement
     expr = re.sub(r"\s+", " ", statement[prefix.end():].rstrip()).replace("( ", "(")
     try:
         value, end, kind = parse(expr, 0)
     except ValueError:
         return statement
-    if expr[end:] != ";":
+    if kind == "atom" or expr[end:] != ";":
         return statement
     head = prefix.group()
     if "IVP_U_Float80" in head:
@@ -95,6 +136,8 @@ def migrate(statement):
         head = head.replace("IVP_U_Float80", "IVP_Evaluation::Value")
     if value.startswith("(") and value.endswith(")") and kind == "wide":
         value = value[1:-1]
+    if kind == "wide" and re.search(r"\]\s*=\s*$", head):
+        value = f"fp.store_extended({value})"
     return head + value + ";" + statement[statement.rindex(";") + 1:]
 
 
@@ -112,7 +155,8 @@ def preview(source):
         if (match and match.start() < pos) or "\\" in line:
             yield pending + line
             pending = ""
-        elif pending or CALL.search(line) or "_extended(fp" in line:
+        elif (pending or CALL.search(line) or "_extended(fp" in line or "ivp_point_" in line
+              or "ivp_matrix_projection<" in line or VECTOR.fullmatch(line)):
             pending += line
             if ";" in line or pending.count("(") <= pending.count(")"):
                 yield migrate(pending)

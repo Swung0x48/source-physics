@@ -306,6 +306,20 @@ Review rounding changes by hand. Use truncate_int only for an in-range
 integer conversion toward zero. It rounds the extended operand before
 conversion and restores the context's rounding direction. Leave persistent
 mode changes and calls with range flags intact.
+
+Use `IVP_Evaluation::Vector` for three temporary register components.
+`fp.store_extended(value)` keeps the precision of the current evaluation
+and `fp(v[i])` reads a component. Keep persistent point types unchanged.
+The template arguments of `dot`, `square` and `project` specify the
+accumulation order. For projections the leading boolean selects the
+transpose. `cross` uses wide products, so retain native point methods
+where individual products must round to float.
+
+The migration tool recognizes simple three-component declarations, axis
+permutations and literal inverse square root resolutions from 0 through 3.
+Review indexed operands and their declarations together. A cast to double
+after a float store and a full-precision argument to `isqrt` need different
+input handling even when the iteration counts agree.
 It does not resolve C++ types or prove operand purity. Review aliases,
 volatile reads and evaluation order. Convert the context and temporaries,
 check comparisons including unordered results, and merge matching branches
