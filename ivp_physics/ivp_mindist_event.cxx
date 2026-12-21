@@ -34,6 +34,18 @@ static IVP_DOUBLE ivp_event_distance(IVP_FLOAT gap, IVP_FLOAT radius, IVP_FLOAT 
 #endif
 }
 
+static IVP_DOUBLE ivp_event_gradient(IVP_FLOAT inverse_diameter)
+{
+    // An early float rounding can change which edge supplies the friction basis.
+    const IVP_FLOAT distance = -ivp_mindist_settings.mindist_change_force_dist;
+#if IVP_ENABLE_X87_EMULATION
+    IVP_Evaluation fp;
+    return fp.store_double(fp(distance) * fp(inverse_diameter));
+#else
+    return distance * inverse_diameter;
+#endif
+}
+
 class IVP_3D_Solver_PF_COLL : public IVP_3D_Solver
 {
 public:
@@ -366,7 +378,7 @@ void IVP_Mindist_Event_Solver::calc_next_event_PF(const IVP_Compact_Edge *P, con
     {
         IVP_DOUBLE real_dist = P_MIN(mindist->get_coll_dist(), mindist->len_numerator);
         real_dist += mindist->sum_extra_radius * 0.1f; // lazy sector change for extra radius
-        sec_dist = -ivp_mindist_settings.mindist_change_force_dist * m_cache_F->get_core()->inv_object_diameter;
+        sec_dist = ivp_event_gradient(m_cache_F->get_core()->inv_object_diameter);
         sec_dist *= real_dist;
         sec_dist /= mindist->get_coll_dist();
     }
@@ -673,7 +685,7 @@ void IVP_Mindist_Event_Solver::calc_next_event_KK(const IVP_Compact_Edge *K,
 
         // when does point P 'collide' with plane F (no borders!) ?
         // consider extensions of edge
-        IVP_DOUBLE sec_dist = -ivp_mindist_settings.mindist_change_force_dist * cache_e->core->inv_object_diameter;
+        IVP_DOUBLE sec_dist = ivp_event_gradient(cache_e->core->inv_object_diameter);
         ivp_u_bool found = solver_KK_PF.find_first_t_for_value_max_dev(sec_dist,
                                                                        t_now,
                                                                        event_time_out,
