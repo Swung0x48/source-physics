@@ -209,6 +209,9 @@ inline void IVP_U_Float_Point::set(const IVP_U_Float_Point *p_source)
 inline void IVP_U_Float_Point::add_multiple(const IVP_U_Float_Point *v1, const IVP_U_Float_Point *v2, IVP_DOUBLE factor2)
 {
     // vector addition
+#if IVP_ENABLE_X87_EMULATION
+    ivp_point_add_multiple(k, v1->k, v2->k, factor2);
+#else
     IVP_IF_PREFETCH_ENABLED(IVP_TRUE)
     {
         IVP_DOUBLE a, b, c;
@@ -237,6 +240,7 @@ inline void IVP_U_Float_Point::add_multiple(const IVP_U_Float_Point *v1, const I
         k[1] = b;
         k[2] = c;
     }
+#endif
 }
 
 inline IVP_DOUBLE IVP_U_Float_Point::dot_product(const IVP_U_Float_Point *v2) const

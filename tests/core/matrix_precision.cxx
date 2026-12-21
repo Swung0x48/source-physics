@@ -236,6 +236,30 @@ int main()
         CHECK(out.k[2] == -37.985840999136435);
     }
     {
+        // Binary64 product cancels onto the float midpoint; extended stays below it.
+        const IVP_DOUBLE impulse = -0.14365405028701284;
+        IVP_U_Float_Point base, delta, out;
+        base.set(-0.047642745077610016f, 0.25f, -0.5f);
+        delta.set(-0.33164915442466736f, 1.0f, -2.0f);
+        reads = 0;
+        out.add_multiple(&base, &delta, impulse);
+        CHECK(reads == 1);
+        CHECK(out.k[0] == -7.702435911305372e-10f);
+        out.set(&base);
+        reads = 0;
+        out.add_multiple(&delta, impulse);
+        CHECK(reads == 1);
+        CHECK(out.k[0] == -7.702435911305372e-10f);
+        out.set(&base);
+        reads = 0;
+        out.add_multiple(&out, &delta, impulse);
+        CHECK(reads == 1);
+        CHECK(out.k[0] == -7.702435911305372e-10f);
+        IVP_FPU_Precision_Scope scope(53);
+        out.add_multiple(&base, &delta, impulse);
+        CHECK(out.k[0] == -7.70243535619386e-10f);
+    }
+    {
         IVP_U_Float_Point left, right;
         IVP_U_Point difference;
         left.set(16777216.0f, -16777216.0f, 1.0f);

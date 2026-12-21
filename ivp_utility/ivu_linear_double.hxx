@@ -135,17 +135,6 @@ inline void IVP_U_Point::mult(IVP_DOUBLE factor)
     k[2] = c;
 }
 
-#if IVP_ENABLE_X87_EMULATION
-template <class T>
-inline void ivp_point_add_multiple(IVP_DOUBLE *out, const IVP_DOUBLE *base, const T *delta, IVP_DOUBLE factor)
-{
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_U_Float80 scale = fp.load(factor);
-    for (int i = 0; i < 3; ++i)
-        out[i] = fp.store_double(fp.add(fp.multiply(fp.load(delta[i]), scale), fp.load(base[i])));
-}
-#endif
-
 inline void IVP_U_Point::add_multiple(const IVP_U_Point *v, IVP_DOUBLE factor)
 {
 #if IVP_ENABLE_X87_EMULATION

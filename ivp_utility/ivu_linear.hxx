@@ -88,6 +88,27 @@ inline void ivp_point_cross(IVP_X87_Arithmetic &fp, const T *a, const T *b,
     cross[1] = (az * bx - ax * bz).value;
     cross[2] = (ax * by - ay * bx).value;
 }
+
+inline void ivp_point_store(IVP_X87_Arithmetic &fp, const IVP_U_Float80 &value, IVP_FLOAT &out)
+{
+    out = fp.store_float(value);
+}
+
+#if !defined(IVP_NO_DOUBLE)
+inline void ivp_point_store(IVP_X87_Arithmetic &fp, const IVP_U_Float80 &value, IVP_DOUBLE &out)
+{
+    out = fp.store_double(value);
+}
+#endif
+
+template <class Out, class Base, class Delta>
+inline void ivp_point_add_multiple(Out *out, const Base *base, const Delta *delta, IVP_DOUBLE factor)
+{
+    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+    const IVP_U_Float80 scale = fp.load(factor);
+    for (int i = 0; i < 3; ++i)
+        ivp_point_store(fp, fp.add(fp.multiply(fp.load(delta[i]), scale), fp.load(base[i])), out[i]);
+}
 #endif
 
 template <class T>
