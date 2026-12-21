@@ -320,6 +320,20 @@ permutations and literal inverse square root resolutions from 0 through 3.
 Review indexed operands and their declarations together. A cast to double
 after a float store and a full-precision argument to `isqrt` need different
 input handling even when the iteration counts agree.
+
+For new internal helpers, pass the caller's evaluation by reference. A
+returned Value may only refer to that caller's environment. Never return
+a Value bound to a local evaluation. Existing extended ABI entry points
+keep their arithmetic reference and raw return type. Inside one of these
+functions use `IVP_Evaluation::Borrowed fp(context)` and finish with
+`fp.store_extended(result)`. The caller passes `fp.context()` and wraps
+the raw result with `fp(...)` before the next arithmetic operation.
+This preserves the caller's rounding mode and exception flags without
+reading the control word again.
+
+The tool recognizes simple register constructors and known extended mass
+and penetration calls. It skips raw register returns because choosing a
+storage or return boundary requires reviewing the enclosing signature.
 It does not resolve C++ types or prove operand purity. Review aliases,
 volatile reads and evaluation order. Convert the context and temporaries,
 check comparisons including unordered results, and merge matching branches

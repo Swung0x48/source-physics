@@ -25,6 +25,13 @@ ORDERED = re.compile(r"(ivp_point_dot|ivp_point_square|ivp_matrix_projection)<"
 ISQRT = re.compile(rf"IVP_Fast_Math::isqrt_extended\(fp, (?:double\(({ACCESS})\)|({ACCESS})), ([0-3])\)")
 CROSS = re.compile(rf"(\s*)ivp_point_cross\(fp, ({ACCESS}), ({ACCESS}), (\w+)\);(\s*)")
 VECTOR = re.compile(r"(\s*)IVP_U_Float80 (\w+\[3\](?:, \w+\[3\])*);(\s*)")
+VALUES = re.compile(r"(\s*(?:const )?)IVP_X87_Value (.+);(\s*)")
+INITIALIZER = re.compile(rf"(\w+)\(fp, ({ATOM.pattern})\)")
+# These ABI entry points consume an existing arithmetic context and return
+# a register, never a rounded float. Do not infer this from a suffix alone.
+EXTENDED = re.compile(rf"((?:{ACCESS}(?:->|\.))?calc_virt_mass_worst_case_extended|"
+                      rf"get_push_speed_penetration_extended|ivp_gravity_penetration_speed)"
+                      rf"\(fp, (&?{ACCESS}(?:, &?{ACCESS})?)\)")
 
 
 def ordered_call(match):
@@ -46,6 +53,11 @@ def ordered_call(match):
 def parse(line, start):
     call = CALL.match(line, start)
     if not call:
+        extended = EXTENDED.match(line, start)
+        if extended:
+            if (extended[1] == "get_push_speed_penetration_extended") != (", " in extended[2]):
+                raise ValueError
+            return f"fp({extended[1]}(fp.context(), {extended[2]}))", extended.end(), "wide"
         ordered = ORDERED.match(line, start)
         if ordered:
             return ordered_call(ordered)
@@ -112,6 +124,20 @@ def parse(line, start):
 
 def migrate(statement):
     # Match the entire RHS. Never translate part of a rejected expression.
+    values = VALUES.fullmatch(statement)
+    if values:
+        parts = []
+        pos = 0
+        while True:
+            item = INITIALIZER.match(values[2], pos)
+            if not item or ".value" in item[2]:
+                return statement
+            parts.append(f"{item[1]} = fp({item[2]})")
+            if item.end() == len(values[2]):
+                return values[1] + "IVP_Evaluation::Value " + ", ".join(parts) + ";" + values[3]
+            if not values[2].startswith(", ", item.end()):
+                return statement
+            pos = item.end() + 2
     vector = VECTOR.fullmatch(statement)
     if vector:
         names = vector[2].replace("[3]", "")
@@ -127,7 +153,7 @@ def migrate(statement):
         value, end, kind = parse(expr, 0)
     except ValueError:
         return statement
-    if kind == "atom" or expr[end:] != ";":
+    if kind == "atom" or expr[end:] != ";" or (kind == "wide" and prefix.group().strip() == "return"):
         return statement
     head = prefix.group()
     if "IVP_U_Float80" in head:
@@ -156,7 +182,7 @@ def preview(source):
             yield pending + line
             pending = ""
         elif (pending or CALL.search(line) or "_extended(fp" in line or "ivp_point_" in line
-              or "ivp_matrix_projection<" in line or VECTOR.fullmatch(line)):
+              or "ivp_matrix_projection<" in line or VECTOR.fullmatch(line) or "IVP_X87_Value " in line):
             pending += line
             if ";" in line or pending.count("(") <= pending.count(")"):
                 yield migrate(pending)

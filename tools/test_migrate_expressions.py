@@ -87,6 +87,29 @@ class ExpressionTest(unittest.TestCase):
                        "v = IVP_Fast_Math::isqrt_extended(fp, x, steps++);"):
             self.assertEqual("".join(preview(source)), source)
 
+    def test_preserve_context_and_writeback(self):
+        for source, expected in (
+            ("const IVP_X87_Value x(fp, a[i]), y(fp, 2.0);",
+             "const IVP_Evaluation::Value x = fp(a[i]), y = fp(2.0);"),
+            ("const IVP_U_Float80 mass = core[i]->calc_virt_mass_worst_case_extended(fp, point);",
+             "const IVP_Evaluation::Value mass = fp(core[i]->calc_virt_mass_worst_case_extended(fp.context(), point));"),
+            ("return fp.return_double(calc_virt_mass_worst_case_extended(fp, p));",
+             "return fp.return_double(fp(calc_virt_mass_worst_case_extended(fp.context(), p)));"),
+            ("x = fp.store_double(get_push_speed_penetration_extended(fp, a, b));",
+             "x = fp.store_double(fp(get_push_speed_penetration_extended(fp.context(), a, b)));"),
+        ):
+            self.assertEqual("".join(preview(source)), expected)
+
+    def test_leave_raw_returns_and_unknown_contexts_for_review(self):
+        for source in ("const IVP_X87_Value x(fp, a), y(other, b);",
+                       "const IVP_X87_Value x(fp, a), y(fp, b++);",
+                       "return fp.multiply(fp.load(x), y);",
+                       "return calc_virt_mass_worst_case_extended(fp, point);",
+                       "v = get_push_speed_penetration_extended(fp, a);",
+                       "v = calc_virt_mass_worst_case_extended(fp, a, b);",
+                       "v = user_extended(fp, a);", "v = core[i++]->calc_virt_mass_worst_case_extended(fp, p);"):
+            self.assertEqual("".join(preview(source)), source)
+
     def test_skip_non_code(self):
         stmt = "x = fp.load(a);\n"
         for prefix in ("/*\n" + stmt + "*/\n", '#define CALL \\\n' + stmt,
