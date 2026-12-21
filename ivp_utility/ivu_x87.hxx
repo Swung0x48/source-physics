@@ -86,6 +86,21 @@ public:
     {
         return x87_state_mul(&state, a.value, b.value);
     }
+    IVP_U_Float80 multiply_float(float a, float b)
+    {
+        return x87_state_mul_f32(&state, a, b);
+    }
+    IVP_U_Float80 square(const IVP_U_Float80 &v)
+    {
+        return x87_state_mul(&state, v.value, v.value);
+    }
+    IVP_U_Float80 twice(const IVP_U_Float80 &v)
+    {
+        if (!state.native_arithmetic && state.ctx.fast_64rn &&
+            x87_fast_is_normal(v.value) && (v.value.se & 0x7fffu) < 0x7ffeu)
+            return x87_from_bits((uint16_t)(v.value.se + 1u), v.value.sig);
+        return add(v, v);
+    }
     IVP_U_Float80 divide(const IVP_U_Float80 &a, const IVP_U_Float80 &b)
     {
         return x87_state_div(&state, a.value, b.value);

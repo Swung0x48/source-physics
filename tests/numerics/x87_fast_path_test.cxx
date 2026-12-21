@@ -188,6 +188,12 @@ int main(int argc, char **argv)
         check(same(fp.multiply(a, b), x87_state_mul_slow(&status, x, y)) && IVP_FLAGS_MATCH(fp, status), "multiply", a, b);
         status = reference_status();
         clear_flags(fp);
+        check(same(fp.square(a), x87_state_mul_slow(&status, x, x)) && IVP_FLAGS_MATCH(fp, status), "square", a, a);
+        status = reference_status();
+        clear_flags(fp);
+        check(same(fp.twice(a), x87_state_add_slow(&status, x, x, 0)) && IVP_FLAGS_MATCH(fp, status), "twice", a, a);
+        status = reference_status();
+        clear_flags(fp);
         check(same(fp.divide(a, b), x87_state_div_slow(&status, x, y)) && IVP_FLAGS_MATCH(fp, status), "divide", a, b);
         status = reference_status();
         clear_flags(fp);
@@ -236,6 +242,18 @@ int main(int argc, char **argv)
             "load(float)", a, a);
 
         const uint64_t double_bits = next();
+        const uint32_t other_bits = static_cast<uint32_t>(double_bits);
+        float other;
+        memcpy(&other, &other_bits, sizeof(other));
+        status = reference_status();
+        const x87_float80_t left = x87_state_load_f32_slow(&status, single);
+        const x87_float80_t right = x87_state_load_f32_slow(&status, other);
+        const x87_float80_t product = x87_state_mul_slow(&status, left, right);
+        clear_flags(fp);
+        check(same(fp.multiply_float(single, other), product) && IVP_FLAGS_MATCH(fp, status),
+            "multiply_float", IVP_U_Float80::from_bits(left.se, left.sig),
+            IVP_U_Float80::from_bits(right.se, right.sig));
+
         double value;
         memcpy(&value, &double_bits, sizeof(value));
         status = reference_status();
