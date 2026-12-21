@@ -547,6 +547,49 @@ static int test_slow_damping()
     return 0;
 }
 
+static int test_constraint_solve()
+{
+#if IVP_ENABLE_X87_EMULATION && IVP_VECFPU_SIZE == 1
+    IVP_FPU_Precision_Scope precision(64);
+    const IVP_DOUBLE small = 1.0 / 134217728.0;
+    IVP_DOUBLE a[4] = {1, 1 + small, 0, 1};
+    IVP_DOUBLE b[2] = {1, 1 - small}, x[2];
+    IVP_Great_Matrix_Many_Zero matrix;
+    matrix.columns = matrix.aligned_row_len = 2;
+    matrix.matrix_values = a;
+    matrix.desired_vector = b;
+    matrix.result_vector = x;
+    CHECK(matrix.solve_great_matrix_many_zero() == IVP_OK);
+    CHECK(x[0] == small * small && x[1] == 1 - small);
+
+    // A zero pivot permits a redundant equation but rejects an inconsistent one.
+    a[3] = 0;
+    b[1] = 1;
+    CHECK(matrix.solve_lower_null_matrix() == IVP_FAULT);
+    CHECK(x[0] == 0 && x[1] == 0);
+    b[1] = 0;
+    CHECK(matrix.solve_lower_null_matrix() == IVP_OK);
+
+    // Start with three active constraints. Removing the first two requires
+    // rescaling L before the next solve.
+    IVP_U_Memory memory;
+    memory.init_mem();
+    IVP_Linear_Constraint_Solver solver;
+    IVP_DOUBLE rows[16] = {7, 1, -2, 0, 1, 7, -1, 2, -2, -1, 7, -1, 0, 2, -1, 7};
+    IVP_DOUBLE desired[4] = {-2, 0, 3, 5}, result[4];
+    CHECK(solver.init_and_solve_lc(rows, desired, result, 4, 3, &memory) == IVP_OK);
+    CHECK(result[0] == 0 && result[1] == 0);
+    CHECK(result[2] == 0.5416666666666665 && result[3] == 0.7916666666666666);
+
+    // A limiting step whose x87 quotient rounds differently from direct binary64 division.
+    IVP_DOUBLE ring[16] = {7, -1, 0, -1, -1, 7, -1, 0, 0, -1, 7, -1, -1, 0, -1, 7};
+    IVP_DOUBLE load[4] = {-2, 1, 0, 0};
+    CHECK(solver.init_and_solve_lc(ring, load, result, 4, 2, &memory) == IVP_OK);
+    CHECK(result[2] == 0.021276595744680854 && result[3] == 0.0030395136778115506);
+#endif
+    return 0;
+}
+
 static int test_constraint_rows()
 {
 #if IVP_ENABLE_X87_EMULATION && IVP_VECFPU_SIZE == 1
@@ -741,6 +784,7 @@ int main(int argc, char **argv)
     if (std::strcmp(argv[1], "slow_damping") == 0) return test_slow_damping();
     if (std::strcmp(argv[1], "gyroscopic_step") == 0) return test_gyroscopic_step();
     if (std::strcmp(argv[1], "virtual_mass") == 0) return test_virtual_mass();
+    if (std::strcmp(argv[1], "constraint_solve") == 0) return test_constraint_solve();
     if (std::strcmp(argv[1], "constraint_rows") == 0) return test_constraint_rows();
     if (std::strcmp(argv[1], "contact_reaction") == 0) return test_contact_reaction();
     if (std::strcmp(argv[1], "zero_inertia") == 0) return test_zero_inertia();

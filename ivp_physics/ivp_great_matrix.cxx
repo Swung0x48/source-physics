@@ -22,6 +22,24 @@
 #define COMPLEX_EPS 10E-6f
 #define IVP_NUMERIC_TEST_EVERY_N 7
 
+#if IVP_ENABLE_X87_EMULATION && IVP_VECFPU_SIZE == 1
+static inline IVP_DOUBLE ivp_add_scaled(IVP_X87_Arithmetic &fp, IVP_DOUBLE target, IVP_DOUBLE source,
+                                        const IVP_U_Float80 &scale)
+{
+    return fp.store_double(fp.add(fp.multiply(fp.load(source), scale), fp.load(target)));
+}
+#endif
+
+static inline IVP_DOUBLE ivp_constraint_step(IVP_DOUBLE value, IVP_DOUBLE delta)
+{
+#if IVP_ENABLE_X87_EMULATION && IVP_VECFPU_SIZE == 1
+    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+    return fp.store_double(fp.divide(fp.load(-value), fp.load(delta)));
+#else
+    return -value / delta;
+#endif
+}
+
 inline void IVP_VecFPU::fpu_add_multiple_row(IVP_DOUBLE *target_adress, IVP_DOUBLE *source_adress, IVP_DOUBLE factor, int size, IVP_BOOL adress_aligned)
 {
 #if IVP_ENABLE_X87_EMULATION && IVP_VECFPU_SIZE == 1 && !defined(IVP_USE_PS2_VU0)
@@ -29,10 +47,7 @@ inline void IVP_VecFPU::fpu_add_multiple_row(IVP_DOUBLE *target_adress, IVP_DOUB
     IVP_X87_Arithmetic fp(IVP_X87_Control::current());
     const IVP_U_Float80 scale = fp.load(factor);
     for (int i = 0; i < size; ++i)
-    {
-        const IVP_U_Float80 product = fp.multiply(fp.load(source_adress[i]), scale);
-        target_adress[i] = fp.store_double(fp.add(product, fp.load(target_adress[i])));
-    }
+        target_adress[i] = ivp_add_scaled(fp, target_adress[i], source_adress[i], scale);
 #else
 	if (adress_aligned == IVP_FALSE)
 	{
@@ -109,13 +124,19 @@ inline void IVP_VecFPU::fpu_add_multiple_row(IVP_DOUBLE *target_adress, IVP_DOUB
 #endif
 }
 
-// Retail 0x35F40 and 0x34340 accumulate the software dot from the last element.
 #if IVP_ENABLE_X87_EMULATION && IVP_VECFPU_SIZE == 1
-static IVP_U_Float80 ivp_reverse_dot(IVP_X87_Arithmetic &fp, const IVP_DOUBLE *a, const IVP_DOUBLE *b, int size)
+// Retail 0x35F40 and 0x34340 start at the last column. Active rows instead
+// follow the solver's current permutation, with the ignored column added last.
+template <bool Reverse>
+static IVP_U_Float80 ivp_row_dot(IVP_X87_Arithmetic &fp, const IVP_DOUBLE *a, const IVP_DOUBLE *b,
+                                 int size, const int *indices = NULL)
 {
     IVP_U_Float80 sum = fp.load(0.0);
-    for (int i = size - 1; i >= 0; --i)
-        sum = fp.add(sum, fp.multiply(fp.load(a[i]), fp.load(b[i])));
+    for (int i = 0; i < size; ++i)
+    {
+        const int column = Reverse ? size - 1 - i : (indices ? indices[i] : i);
+        sum = fp.add(sum, fp.multiply(fp.load(a[column]), fp.load(b[column])));
+    }
     return sum;
 }
 #endif
@@ -124,7 +145,7 @@ inline IVP_DOUBLE IVP_VecFPU::fpu_large_dot_product(IVP_DOUBLE *base_a, IVP_DOUB
 {
 #if IVP_ENABLE_X87_EMULATION && IVP_VECFPU_SIZE == 1
     IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    return fp.return_double(ivp_reverse_dot(fp, base_a, base_b, size));
+    return fp.return_double(ivp_row_dot<true>(fp, base_a, base_b, size));
 #else
 	if (adress_aligned == IVP_FALSE)
 	{
@@ -397,6 +418,14 @@ inline void IVP_VecFPU::fpu_set_row_to_zero(IVP_DOUBLE *target_adress, int size,
 IVP_RETURN_TYPE IVP_Great_Matrix_Many_Zero::matrix_check_unequation_line(int linenum)
 {
 	IVP_DOUBLE *dline = &matrix_values[aligned_row_len * linenum];
+#if IVP_ENABLE_X87_EMULATION && IVP_VECFPU_SIZE == 1
+    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+    const IVP_U_Float80 left = ivp_row_dot<false>(fp, result_vector, dline, columns);
+    const IVP_U_Float80 desired = fp.load(desired_vector[linenum]);
+    const IVP_U_Float80 eps = fp.absolute(fp.multiply(desired, fp.load(IVP_STATIC_FRICTION_TEST_EPS)));
+    const IVP_X87_Arithmetic::Relation relation = fp.compare(fp.add(left, eps), desired);
+    if (relation == IVP_X87_Arithmetic::GREATER || relation == IVP_X87_Arithmetic::EQUAL)
+#else
 	IVP_DOUBLE left_side = 0.0f;
 	for (int i = 0; i < columns; i++)
 	{
@@ -404,6 +433,7 @@ IVP_RETURN_TYPE IVP_Great_Matrix_Many_Zero::matrix_check_unequation_line(int lin
 	}
 	IVP_DOUBLE eps = IVP_Inline_Math::fabsd(desired_vector[linenum] * IVP_STATIC_FRICTION_TEST_EPS);
 	if (left_side + eps >= desired_vector[linenum])
+#endif
 	{
 		return IVP_OK;
 	}
@@ -450,7 +480,12 @@ void IVP_Great_Matrix_Many_Zero::add_multiple_line(int first, int second, IVP_DO
 	IVP_DOUBLE *second_line = &matrix_values[second * this->aligned_row_len + first];
 
 	IVP_VecFPU::fpu_add_multiple_row(second_line, first_line, factor, columns - first, IVP_FALSE);
+#if IVP_ENABLE_X87_EMULATION && IVP_VECFPU_SIZE == 1
+    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+    desired_vector[second] = ivp_add_scaled(fp, desired_vector[second], desired_vector[first], fp.load(factor));
+#else
 	desired_vector[second] += desired_vector[first] * factor;
+#endif
 }
 
 void IVP_Great_Matrix_Many_Zero::debug_fill_zero()
@@ -571,6 +606,9 @@ void IVP_Great_Matrix_Many_Zero::exchange_rows(int a, int b)
 // solve with Gauss-Algo. : upper triangle matrix with nulls in lower part
 void IVP_Great_Matrix_Many_Zero::transform_to_lower_null_triangle()
 {
+#if IVP_ENABLE_X87_EMULATION && IVP_VECFPU_SIZE == 1
+    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+#endif
 	// matrix_out_before_gauss();
 	int i, j;
 
@@ -601,14 +639,22 @@ void IVP_Great_Matrix_Many_Zero::transform_to_lower_null_triangle()
 			goto column_done;
 		}
 
+#if IVP_ENABLE_X87_EMULATION && IVP_VECFPU_SIZE == 1
+        negativ_inv_diagonal = fp.store_double(fp.divide(fp.load(-1.0), fp.load(diagonal_elem)));
+#else
 		negativ_inv_diagonal = -1.0f / diagonal_elem;
+#endif
 		// walk through lines
 		for (i = j + 1; i < columns; i++)
 		{
 			IVP_DOUBLE col_down_elem = matrix_values[i * aligned_row_len + j];
 			if (IVP_Inline_Math::fabsd(col_down_elem) > MATRIX_EPS)
 			{
+#if IVP_ENABLE_X87_EMULATION && IVP_VECFPU_SIZE == 1
+                add_multiple_line(j, i, fp.store_double(fp.multiply(fp.load(col_down_elem), fp.load(negativ_inv_diagonal))));
+#else
 				add_multiple_line(j, i, col_down_elem * negativ_inv_diagonal);
+#endif
 			}
 		}
 	column_done:;
@@ -658,21 +704,35 @@ void IVP_Great_Matrix_Many_Zero::plausible_input_check()
 // matrix values are in upper triangle form, solve from bottom to top
 IVP_RETURN_TYPE IVP_Great_Matrix_Many_Zero::solve_lower_null_matrix()
 {
+#if IVP_ENABLE_X87_EMULATION && IVP_VECFPU_SIZE == 1
+    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+#endif
 	int i;
 	for (i = columns - 1; i >= 0; i--)
 	{
 		IVP_DOUBLE *pointer_in_line = &matrix_values[i * aligned_row_len + columns - 1];
 
+#if IVP_ENABLE_X87_EMULATION && IVP_VECFPU_SIZE == 1
+        IVP_U_Float80 right_side = fp.load(desired_vector[i]);
+        for (int j = columns - 1; j > i; --j)
+            right_side = fp.subtract(right_side, fp.multiply(fp.load(desired_vector[j]), fp.load(*pointer_in_line--)));
+#else
 		IVP_DOUBLE right_side = desired_vector[i];
 		for (int j = columns - 1; j > i; j--)
 		{
 			right_side -= desired_vector[j] * *pointer_in_line;
 			pointer_in_line--;
 		}
+#endif
 		IVP_DOUBLE left_side = *pointer_in_line;
 		if (IVP_Inline_Math::fabsd(left_side) < MATRIX_EPS)
 		{
+#if IVP_ENABLE_X87_EMULATION && IVP_VECFPU_SIZE == 1
+            const IVP_U_Float80 tolerance = fp.multiply(fp.load(MATRIX_EPS), fp.load(1000.0f));
+            if (fp.compare(fp.absolute(right_side), tolerance) == IVP_X87_Arithmetic::LESS)
+#else
 			if (IVP_Inline_Math::fabsd(right_side) < MATRIX_EPS * 1000.0f)
+#endif
 			{
 				// rang(matrix) is not maximal and result space is greater 1
 				// choose an arbitrary result element (0.0f)
@@ -700,7 +760,11 @@ IVP_RETURN_TYPE IVP_Great_Matrix_Many_Zero::solve_lower_null_matrix()
 		}
 		else
 		{
+#if IVP_ENABLE_X87_EMULATION && IVP_VECFPU_SIZE == 1
+            desired_vector[i] = fp.store_double(fp.divide(right_side, fp.load(left_side)));
+#else
 			desired_vector[i] = right_side / left_side; // division left_side is not needed, it was done already above (make a vector of inverses)
+#endif
 			if (desired_vector[i] > 10E11f)
 			{
 				IVP_IF(1) { printf("\ngauss_failure\n\n"); }
@@ -887,6 +951,11 @@ int IVP_Great_Matrix_Many_Zero::print_great_matrix(const char *comment) const
 // #+# use vector FPU
 void IVP_Great_Matrix_Many_Zero::mult_aligned()
 {
+#if IVP_ENABLE_X87_EMULATION && IVP_VECFPU_SIZE == 1
+    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+    for (int j = 0; j < columns; ++j)
+        result_vector[j] = fp.store_double(ivp_row_dot<false>(fp, &matrix_values[j * aligned_row_len], desired_vector, columns));
+#else
 	// can be optimized -> usage of vector FPU
 
 	int j; // row
@@ -903,6 +972,7 @@ void IVP_Great_Matrix_Many_Zero::mult_aligned()
 		}
 		result_vector[j] = left_side;
 	}
+#endif
 }
 
 void IVP_Great_Matrix_Many_Zero::mult()
@@ -929,6 +999,17 @@ void IVP_Great_Matrix_Many_Zero::mult()
 // can not be vector optimized because of indexed access
 void IVP_Linear_Constraint_Solver::mult_active_x_for_accel()
 {
+#if IVP_ENABLE_X87_EMULATION && IVP_VECFPU_SIZE == 1
+    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+    for (int i = r_actives; i < n_variables; ++i)
+    {
+        const int row = actives_inactives_ignored[i];
+        const IVP_DOUBLE *values = &full_solver_mat.matrix_values[row * aligned_size];
+        const IVP_U_Float80 sum = ivp_row_dot<false>(fp, delta_f, values, r_actives, actives_inactives_ignored);
+        const int ignored = actives_inactives_ignored[ignored_pos];
+        delta_accel[row] = fp.store_double(fp.add(sum, fp.load(values[ignored])));
+    }
+#else
 	int i, j;
 	for (i = r_actives; i < n_variables; i++)
 	{
@@ -945,6 +1026,7 @@ void IVP_Linear_Constraint_Solver::mult_active_x_for_accel()
 		sum += row_vals[real_pos] * 1.0f;
 		delta_accel[row_of_A] = sum;
 	}
+#endif
 }
 
 void IVP_Linear_Constraint_Solver::mult_x_with_full_A_minus_b()
@@ -956,7 +1038,7 @@ void IVP_Linear_Constraint_Solver::mult_x_with_full_A_minus_b()
 	{
 		IVP_DOUBLE *base_a = &full_A[i * aligned_size];
 #if IVP_ENABLE_X87_EMULATION && IVP_VECFPU_SIZE == 1
-        const IVP_U_Float80 sum = ivp_reverse_dot(fp, base_a, full_x, n_variables);
+        const IVP_U_Float80 sum = ivp_row_dot<true>(fp, base_a, full_x, n_variables);
         temp[i] = fp.store_double(fp.subtract(sum, fp.load(full_b[i])));
 #else
 		IVP_DOUBLE sum = IVP_VecFPU::fpu_large_dot_product(base_a, full_x, n_variables, IVP_TRUE);
@@ -1517,7 +1599,7 @@ IVP_RETURN_TYPE IVP_Linear_Constraint_Solver::solve_lc()
 			}
 			if (-accel[ignored_full_index] < delta_accel[ignored_full_index] * MAX_STEP_LEN)
 			{
-				smallest_step = -accel[ignored_full_index] / delta_accel[ignored_full_index];
+                smallest_step = ivp_constraint_step(accel[ignored_full_index], delta_accel[ignored_full_index]);
 				IVP_ASSERT(smallest_step > 0.0f);
 				limiting_var = ignored_pos;
 			}
@@ -1544,7 +1626,7 @@ IVP_RETURN_TYPE IVP_Linear_Constraint_Solver::solve_lc()
 				IVP_DOUBLE del_f = delta_f[index];
 				if (del_f < -solver_eps)
 				{
-					IVP_DOUBLE local_step = -full_x[index] / del_f;
+                    IVP_DOUBLE local_step = ivp_constraint_step(full_x[index], del_f);
 					if ((IVP_Inline_Math::fabsd(local_step) < solver_eps) && (full_x[index] < solver_eps))
 					{
 						limiting_var = i;
@@ -1566,7 +1648,7 @@ IVP_RETURN_TYPE IVP_Linear_Constraint_Solver::solve_lc()
 				IVP_DOUBLE del_a = delta_accel[index];
 				if (del_a < -SOLVER_EPS)
 				{
-					IVP_DOUBLE local_step = -accel[index] / del_a;
+                    IVP_DOUBLE local_step = ivp_constraint_step(accel[index], del_a);
 					if (local_step < smallest_step - solver_eps)
 					{ // make it harder to move from inactive to active
 						IVP_IF(debug_lcs)
@@ -1780,6 +1862,10 @@ void IVP_Linear_Constraint_Solver::update_step_vars(IVP_DOUBLE step_size)
 	// Preserve the binary64 call argument even when the method is inlined.
 	const volatile IVP_DOUBLE stored_step = step_size;
 	step_size = stored_step;
+#if IVP_ENABLE_X87_EMULATION && IVP_VECFPU_SIZE == 1
+    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+    const IVP_U_Float80 step = fp.load(step_size);
+#endif
 	int i;
 	IVP_IF(debug_lcs)
 	{
@@ -1791,8 +1877,13 @@ void IVP_Linear_Constraint_Solver::update_step_vars(IVP_DOUBLE step_size)
 		{
 			printf("%f ", delta_accel[i]);
 		}
+#if IVP_ENABLE_X87_EMULATION && IVP_VECFPU_SIZE == 1
+        accel[i] = ivp_add_scaled(fp, accel[i], delta_accel[i], step);
+        full_x[i] = ivp_add_scaled(fp, full_x[i], delta_f[i], step);
+#else
 		accel[i] = accel[i] + step_size * delta_accel[i]; // Vector Optimization possible
 		full_x[i] = full_x[i] + step_size * delta_f[i];	  // dito
+#endif
 	}
 	IVP_IF(debug_lcs)
 	{
@@ -2586,6 +2677,14 @@ IVP_RETURN_TYPE IVP_Great_Matrix_Many_Zero::invert(IVP_Great_Matrix_Many_Zero *d
 
 #endif
 
+#if IVP_ENABLE_X87_EMULATION
+static inline void ivp_scale_row(IVP_X87_Arithmetic &fp, IVP_DOUBLE *row, int size, const IVP_U_Float80 &scale)
+{
+    for (int i = 0; i < size; ++i)
+        row[i] = fp.store_double(fp.multiply(scale, fp.load(row[i])));
+}
+#endif
+
 IVP_RETURN_TYPE IVP_Incr_L_U_Matrix::normize_row_L(int row_nr)
 {
 	IVP_DOUBLE *base = &L_matrix[row_nr * aligned_row_len];
@@ -2594,9 +2693,14 @@ IVP_RETURN_TYPE IVP_Incr_L_U_Matrix::normize_row_L(int row_nr)
 	{
 		return IVP_FAULT;
 	}
+#if IVP_ENABLE_X87_EMULATION
+    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+    ivp_scale_row(fp, base, n_sub, fp.divide(fp.load(1.0), fp.load(val)));
+#else
 	IVP_DOUBLE inv_val = 1.0f / val;
 
 	IVP_VecFPU::fpu_multiply_row(&base[0], inv_val, n_sub, IVP_FALSE); // should be TRUE
+#endif
 
 	base[row_nr] = 1.0f;
 	return IVP_OK;
@@ -2613,10 +2717,8 @@ IVP_RETURN_TYPE IVP_Incr_L_U_Matrix::normize_row(int row_nr)
 #if IVP_ENABLE_X87_EMULATION
     IVP_X87_Arithmetic fp(IVP_X87_Control::current());
     const IVP_U_Float80 reciprocal = fp.divide(fp.load(1.0), fp.load(val));
-    for (int i = 0; i < n_sub; ++i)
-        L_matrix[row_base + i] = fp.store_double(fp.multiply(reciprocal, fp.load(L_matrix[row_base + i])));
-    for (int i = row_nr + 1; i < n_sub; ++i)
-        U_matrix[row_base + i] = fp.store_double(fp.multiply(reciprocal, fp.load(U_matrix[row_base + i])));
+    ivp_scale_row(fp, L_matrix + row_base, n_sub, reciprocal);
+    ivp_scale_row(fp, U_matrix + row_base + row_nr + 1, n_sub - row_nr - 1, reciprocal);
 #else
 	IVP_DOUBLE inv_val = 1.0f / val;
 	IVP_VecFPU::fpu_multiply_row(&L_matrix[row_base], inv_val, n_sub, IVP_FALSE);
@@ -2946,7 +3048,7 @@ void IVP_Incr_L_U_Matrix::solve_vec_with_U()
 	for (i = n_sub - 1; i >= 0; i--)
 	{
 #if IVP_ENABLE_X87_EMULATION && IVP_VECFPU_SIZE == 1
-        const IVP_U_Float80 leftsum = ivp_reverse_dot(fp, U_matrix + i * aligned_row_len + i + 1,
+        const IVP_U_Float80 leftsum = ivp_row_dot<true>(fp, U_matrix + i * aligned_row_len + i + 1,
                                                      temp_vec + i + 1, n_sub - i - 1);
         const IVP_DOUBLE res = fp.store_double(fp.subtract(fp.load(temp_vec[i]), leftsum));
 #else
