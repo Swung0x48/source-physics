@@ -98,10 +98,9 @@ void IVP_Core::get_surface_speed_on_test(const IVP_U_Float_Point *point_cs,
     ivp_core_cross_extended(fp, rot_speed_cs, point_cs, cross);
     for (int axis = 0; axis < 3; ++axis)
     {
-        world[axis] = fp.add(fp.add(
-            fp.multiply(cross[2], fp.load(m_world_f_core_last_psi.get_elem(axis, 2))),
-            fp.multiply(cross[1], fp.load(m_world_f_core_last_psi.get_elem(axis, 1)))),
-            fp.multiply(cross[0], fp.load(m_world_f_core_last_psi.get_elem(axis, 0))));
+        const IVP_DOUBLE row[3] = { m_world_f_core_last_psi.get_elem(axis, 0),
+            m_world_f_core_last_psi.get_elem(axis, 1), m_world_f_core_last_psi.get_elem(axis, 2) };
+        world[axis] = ivp_point_dot<2, 1, 0>(fp, cross, row);
         if (axis != 2) world[axis] = fp.load(fp.store_float(world[axis]));
         world[axis] = fp.add(world[axis], fp.load(center_speed_ws->k[axis]));
         if (axis == 2) world[axis] = fp.load(fp.store_double(world[axis]));
@@ -603,8 +602,7 @@ void IVP_Core::damp_object(IVP_DOUBLE delta_time_, const IVP_U_Float_Point *rota
     IVP_FLOAT factors[3];
     for (int axis = 0; axis < 3; ++axis)
         scaled[axis] = fp.multiply(fp.load(rotation_factor->k[axis]), fp.load(delta_time_));
-    const IVP_U_Float80 square = fp.add(fp.add(fp.multiply(scaled[2], scaled[2]),
-        fp.multiply(scaled[1], scaled[1])), fp.multiply(scaled[0], scaled[0]));
+    const IVP_U_Float80 square = ivp_point_square<2, 1, 0>(fp, scaled);
     scaled[1] = fp.load(fp.store_float(scaled[1]));
     scaled[2] = fp.load(fp.store_float(scaled[2]));
     const IVP_X87_Arithmetic::Relation relation = fp.compare(square, fp.load(0.5));
@@ -739,10 +737,7 @@ void IVP_Core::async_push_core_ws(const IVP_U_Point *world_point,
     IVP_U_Float80 projected[3];
     for (int axis = 0; axis < 3; ++axis)
     {
-        projected[axis] = fp.add(fp.add(
-            fp.multiply(fp.load(matrix->get_elem(2, axis)), fp.load(cross.k[2])),
-            fp.multiply(fp.load(matrix->get_elem(1, axis)), fp.load(cross.k[1]))),
-            fp.multiply(fp.load(matrix->get_elem(0, axis)), fp.load(cross.k[0])));
+        projected[axis] = ivp_matrix_projection<true, 2, 1, 0>(fp, matrix, cross.k, axis);
         projected[axis] = axis == 2 ? fp.load(fp.store_double(projected[axis])) : fp.load(fp.store_float(projected[axis]));
         projected[axis] = fp.multiply(projected[axis], fp.load(inverse->k[axis]));
         if (axis != 2) projected[axis] = fp.load(fp.store_float(projected[axis]));

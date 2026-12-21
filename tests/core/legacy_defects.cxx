@@ -42,7 +42,8 @@ static IVP_Ball *make_ball(IVP_Environment *environment,
                            IVP_DOUBLE x,
                            IVP_DOUBLE y,
                            IVP_DOUBLE z,
-                           IVP_BOOL simulated)
+                           IVP_BOOL simulated,
+                           const IVP_U_Float_Point *rot_inertia = 0)
 {
     IVP_Template_Ball ball_template;
     ball_template.radius = 0.5f;
@@ -51,7 +52,10 @@ static IVP_Ball *make_ball(IVP_Environment *environment,
     object_template.material = material;
     object_template.mass = 1.0;
     object_template.rot_inertia_is_factor = IVP_FALSE;
-    object_template.rot_inertia.set(0.1f, 0.1f, 0.1f);
+    if (rot_inertia)
+        object_template.rot_inertia.set(rot_inertia);
+    else
+        object_template.rot_inertia.set(0.1f, 0.1f, 0.1f);
 
     IVP_U_Quat rotation;
     rotation.init();
@@ -443,6 +447,26 @@ static int test_collision_speed()
     return 0;
 }
 
+static int test_gyroscopic_step()
+{
+    IVP_Environment *environment = make_environment("gyroscopic-step-test");
+    IVP_U_Point gravity(0, 0, 0);
+    environment->set_gravity(&gravity);
+    IVP_Material_Simple material(0.5, 0.0);
+    IVP_U_Float_Point inertia;
+    inertia.set(0.08f, 0.11f, 0.145f);
+    IVP_Core *core = make_ball(environment, &material, 0, 0, 0, IVP_TRUE, &inertia)->get_core();
+    CHECK(!core->rot_inertias_are_equal);
+    core->rot_speed.set(12.73f, -8.153f, 15.19f);
+    environment->simulate_dtime(1.0 / 66.0);
+    // The third substep loses one ULP in Y if the inertia products are float.
+    CHECK(core->rot_speed.k[1] == -6.366503238678f);
+    CHECK(std::fabs(core->q_world_f_core_next_psi.y + 0.05660331308179824) < 1e-14);
+    CHECK(core->abs_omega == 21.4585781097f);
+    delete environment;
+    return 0;
+}
+
 static int test_slow_damping()
 {
     IVP_Environment *environment = make_environment("slow-damping-test");
@@ -613,6 +637,7 @@ int main(int argc, char **argv)
     if (std::strcmp(argv[1], "surface_deviation") == 0) return test_surface_deviation();
     if (std::strcmp(argv[1], "collision_speed") == 0) return test_collision_speed();
     if (std::strcmp(argv[1], "slow_damping") == 0) return test_slow_damping();
+    if (std::strcmp(argv[1], "gyroscopic_step") == 0) return test_gyroscopic_step();
     if (std::strcmp(argv[1], "virtual_mass") == 0) return test_virtual_mass();
     if (std::strcmp(argv[1], "contact_reaction") == 0) return test_contact_reaction();
     if (std::strcmp(argv[1], "zero_inertia") == 0) return test_zero_inertia();

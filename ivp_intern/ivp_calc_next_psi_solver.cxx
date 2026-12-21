@@ -75,27 +75,43 @@ inline void IVP_Calc_Next_PSI_Solver::calc_rotation_matrix(IVP_DOUBLE delta_sim_
     const IVP_U_Float_Point *ri = pc->get_rot_inertia();
     const IVP_U_Float_Point *iri = pc->get_inv_rot_inertia();
 
+#if IVP_ENABLE_X87_EMULATION
+    // Win32 rounds the inertia coefficient to double and the angular acceleration
+    // to float. Keep the input products wide until those writes.
+    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+    const IVP_U_Float80 step = fp.load(dt);
+    IVP_U_Point diff_other_rot_inertia_div_this;
+    for (int axis = 0; axis < 3; ++axis)
+    {
+        const int y = (axis + 1) % 3, z = (axis + 2) % 3;
+        const IVP_X87_Value iy(fp, ri->k[y]), iz(fp, ri->k[z]), inverse(fp, iri->k[axis]);
+        diff_other_rot_inertia_div_this.k[axis] = fp.store_double(((iy - iz) * inverse).value);
+    }
+#else
     IVP_U_Point diff_other_rot_inertia_div_this((ri->k[1] - ri->k[2]) * iri->k[0],
                                                 (ri->k[2] - ri->k[0]) * iri->k[1],
                                                 (ri->k[0] - ri->k[1]) * iri->k[2]);
+#endif
     for (int i = 1;; i++)
     {
-        IVP_U_Float_Point hp;
-        hp.set(pc->rot_speed.k[1] * pc->rot_speed.k[2] * diff_other_rot_inertia_div_this.k[0],
-               pc->rot_speed.k[2] * pc->rot_speed.k[0] * diff_other_rot_inertia_div_this.k[1],
-               pc->rot_speed.k[0] * pc->rot_speed.k[1] * diff_other_rot_inertia_div_this.k[2]);
-
 #if IVP_ENABLE_X87_EMULATION
-        IVP_X87_Arithmetic fp(IVP_X87_Control::current());
         IVP_U_Float80 angular[3];
         for (int axis = 0; axis < 3; ++axis)
         {
-            angular[axis] = fp.add(fp.multiply(fp.load(hp.k[axis]), fp.load(dt)), fp.load(pc->rot_speed.k[axis]));
+            const int y = (axis + 1) % 3, z = (axis + 2) % 3;
+            const IVP_X87_Value wy(fp, pc->rot_speed.k[y]), wz(fp, pc->rot_speed.k[z]);
+            const IVP_X87_Value factor(fp, diff_other_rot_inertia_div_this.k[axis]);
+            const IVP_FLOAT hp = fp.store_float((wy * wz * factor).value);
+            angular[axis] = fp.add(fp.multiply(fp.load(hp), step), fp.load(pc->rot_speed.k[axis]));
             if (axis == 2) angular[axis] = fp.load(fp.store_double(angular[axis]));
         }
         for (int axis = 0; axis < 3; ++axis)
             pc->rot_speed.k[axis] = fp.store_float(angular[axis]);
 #else
+        IVP_U_Float_Point hp;
+        hp.set(pc->rot_speed.k[1] * pc->rot_speed.k[2] * diff_other_rot_inertia_div_this.k[0],
+               pc->rot_speed.k[2] * pc->rot_speed.k[0] * diff_other_rot_inertia_div_this.k[1],
+               pc->rot_speed.k[0] * pc->rot_speed.k[1] * diff_other_rot_inertia_div_this.k[2]);
         pc->rot_speed.add_multiple(&hp, dt);
 #endif
         if (i >= steps)
@@ -230,8 +246,7 @@ void IVP_Calc_Next_PSI_Solver::calc_psi_rotation_axis(const IVP_U_Quat *q_core_f
 #if IVP_ENABLE_X87_EMULATION && !defined(IVP_NO_DOUBLE)
     IVP_X87_Arithmetic fp(IVP_X87_Control::current());
     const IVP_U_Float80 components[3] = { fp.load(q_core_f_core->x), fp.load(q_core_f_core->y), fp.load(q_core_f_core->z) };
-    const IVP_U_Float80 square = fp.add(fp.add(fp.multiply(components[0], components[0]),
-        fp.multiply(components[1], components[1])), fp.multiply(components[2], components[2]));
+    const IVP_U_Float80 square = ivp_point_square<0, 1, 2>(fp, components);
     const IVP_DOUBLE stored_square = fp.store_double(square);
     if (fp.compare(square, fp.load(P_DOUBLE_EPS)) == IVP_X87_Arithmetic::GREATER)
     {
@@ -246,15 +261,9 @@ void IVP_Calc_Next_PSI_Solver::calc_psi_rotation_axis(const IVP_U_Quat *q_core_f
         core->abs_omega = fp.store_float(fp.add(omega, omega));
         const IVP_U_Matrix *matrix = &core->m_world_f_core_last_psi;
         IVP_U_Float80 world[3];
-        world[0] = fp.add(fp.add(
-            fp.multiply(fp.load(matrix->get_elem(0, 2)), components[2]),
-            fp.multiply(fp.load(matrix->get_elem(0, 1)), components[1])),
-            fp.multiply(fp.load(matrix->get_elem(0, 0)), components[0]));
+        world[0] = ivp_matrix_projection<false, 2, 1, 0>(fp, matrix, components, 0);
         for (int axis = 1; axis < 3; ++axis)
-            world[axis] = fp.load(fp.store_double(fp.add(fp.add(
-                fp.multiply(fp.load(matrix->get_elem(axis, 0)), components[0]),
-                fp.multiply(fp.load(matrix->get_elem(axis, 2)), components[2])),
-                fp.multiply(fp.load(matrix->get_elem(axis, 1)), components[1]))));
+            world[axis] = fp.load(fp.store_double(ivp_matrix_projection<false, 0, 2, 1>(fp, matrix, components, axis)));
         for (int axis = 0; axis < 3; ++axis)
             core->rotation_axis_world_space.k[axis] = fp.store_float(fp.multiply(world[axis], inverse));
     }

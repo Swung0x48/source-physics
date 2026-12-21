@@ -71,6 +71,7 @@ if(IVP_ENABLE_X87_EMULATION)
     add_test(NAME ivp_legacy_surface_deviation COMMAND ivp_legacy_defects_test surface_deviation)
     add_test(NAME ivp_legacy_collision_speed COMMAND ivp_legacy_defects_test collision_speed)
     add_test(NAME ivp_legacy_slow_damping COMMAND ivp_legacy_defects_test slow_damping)
+    add_test(NAME ivp_legacy_gyroscopic_step COMMAND ivp_legacy_defects_test gyroscopic_step)
     add_test(NAME ivp_legacy_virtual_mass COMMAND ivp_legacy_defects_test virtual_mass)
 endif()
 
