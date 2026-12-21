@@ -109,13 +109,13 @@ public:
     IVP_DOUBLE store_double(const Value &x) { return fp.store_double(x.value); }
     IVP_DOUBLE return_double(const Value &x) { return fp.return_double(x.value); }
 };
-class IVP_Evaluation : public IVP_X87_Evaluation<IVP_X87_Arithmetic>
+class IVP_Eval : public IVP_X87_Evaluation<IVP_X87_Arithmetic>
 {
 public:
     typedef IVP_X87_Evaluation<IVP_X87_Arithmetic &> Borrowed;
 };
 #else
-typedef IVP_Native_Evaluation IVP_Evaluation;
+typedef IVP_Native_Evaluation IVP_Eval;
 #endif
 
 #endif

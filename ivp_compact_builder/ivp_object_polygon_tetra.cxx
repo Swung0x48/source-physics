@@ -2541,8 +2541,8 @@ void IVP_Object_Polygon_Tetra::insert_pierce_info()
                 // @@@ we could stop earlier to avoid full quadratic runtime
                 const IVP_DOUBLE *a = tri->tmp.gen.hesse.k, *b = tri2->tmp.gen.hesse.k;
 #if IVP_ENABLE_X87_EMULATION
-                IVP_Evaluation fp;
-                const IVP_Evaluation::Value score = fp.dot<2, 1, 0>(a, b);
+                IVP_Eval fp;
+                const IVP_Eval::Value score = fp.dot<2, 1, 0>(a, b);
                 if (!(score >= fp(min_scal_val)))
                 {
                     min_scal_val = fp.store_double(score);

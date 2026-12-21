@@ -340,13 +340,13 @@ static bool qh_larger_simplex(pointT *point, setT *simplex, int dim, boolT *near
 #if IVP_ENABLE_X87_EMULATION
   if (dim == 2 || dim == 3) {
     coordT **r = qh_simplex_rows(point, simplex, dim);
-    IVP_Evaluation fp;
-    const IVP_Evaluation::Value det = dim == 2
+    IVP_Eval fp;
+    const IVP_Eval::Value det = dim == 2
         ? det2_(fp(r[0][0]), fp(r[0][1]), fp(r[1][0]), fp(r[1][1]))
         : det3_(fp(r[0][0]), fp(r[0][1]), fp(r[0][2]),
                 fp(r[1][0]), fp(r[1][1]), fp(r[1][2]),
                 fp(r[2][0]), fp(r[2][1]), fp(r[2][2]));
-    const IVP_Evaluation::Value magnitude = fp.absolute(det);
+    const IVP_Eval::Value magnitude = fp.absolute(det);
     if (!(magnitude > fp(*best)))
       return false;
     *nearzero = magnitude < fp(qh NEARzero[dim - 1]);

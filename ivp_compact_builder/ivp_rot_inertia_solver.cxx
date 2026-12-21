@@ -48,8 +48,8 @@ static void inertia_edge_integral(IVP_FLOAT p0_x, IVP_FLOAT p0_y, IVP_FLOAT p0_z
     IVP_FLOAT p1_x, IVP_DOUBLE vector_x, IVP_DOUBLE vector_y, IVP_DOUBLE vector_z,
     IVP_BOOL triangle_area, IVP_DOUBLE fzdy, IVP_DOUBLE fydz, IVP_DOUBLE *area)
 {
-    IVP_Evaluation fp;
-    typedef IVP_Evaluation::Value Value;
+    IVP_Eval fp;
+    typedef IVP_Eval::Value Value;
     const Value x0 = fp(p0_x), x1 = fp(p1_x);
     const Value slope_y = fp.spill_double(fp(vector_y) / fp(vector_x));
     const Value offset_y = fp(p0_y) - (x0 * slope_y);
@@ -194,8 +194,8 @@ void IVP_Compact_Ledge_Find_Mass_Center::integrate_triangle(const IVP_Compact_Le
     const IVP_U_Float_Point *p2 = IVP_CLS.give_object_coords(edge->get_prev(), ledge);
 
 #if IVP_ENABLE_X87_EMULATION
-    IVP_Evaluation fp;
-    typedef IVP_Evaluation::Value Value;
+    IVP_Eval fp;
+    typedef IVP_Eval::Value Value;
     IVP_DOUBLE a[3], b[3];
     for (int i = 0; i < 3; ++i)
     {

@@ -185,8 +185,8 @@ IVP_Environment::IVP_Environment(IVP_Environment_Manager *manager, IVP_Applicati
     set_delta_PSI_time(1.0 / 66.0);
     // Retail computes this once and respects the caller's precision word.
 #if IVP_ENABLE_X87_EMULATION
-    IVP_Evaluation fp;
-    const IVP_Evaluation::Value logarithm = fp.logarithm(fp(0.9f));
+    IVP_Eval fp;
+    const IVP_Eval::Value logarithm = fp.logarithm(fp(0.9f));
     integrated_energy_damp = fp.store_double(fp.exponential(logarithm * fp(delta_PSI_time)));
 #else
     // Keep the native log(float) overload before multiplying by the time step.

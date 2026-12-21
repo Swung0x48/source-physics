@@ -17,7 +17,7 @@ class ExpressionTest(unittest.TestCase):
         source = ("const IVP_U_Float80 v = fp.multiply(\n"
                   "    fp.load(p->speed.k[i]), fp.load(fp.store_float(x)));\n")
         self.assertEqual("".join(preview(source)),
-                         "const IVP_Evaluation::Value v = fp(p->speed.k[i]) * fp.spill_float(x);\n")
+                         "const IVP_Eval::Value v = fp(p->speed.k[i]) * fp.spill_float(x);\n")
 
     def test_point_and_transcendental_calls(self):
         for source, expected in (
@@ -58,7 +58,7 @@ class ExpressionTest(unittest.TestCase):
             ("return fp.store_float(ivp_point_dot<1, 2, 0>(fp, a, normal->k));",
              "return fp.store_float(fp.dot<1, 2, 0>(a, normal->k));"),
             ("const IVP_U_Float80 s = ivp_point_square<0, 2, 1>(fp, components);",
-             "const IVP_Evaluation::Value s = fp.square<0, 2, 1>(components);"),
+             "const IVP_Eval::Value s = fp.square<0, 2, 1>(components);"),
             ("v = fp.load(fp.store_double(ivp_matrix_projection<true, 2, 1, 0>(fp, m, p.k, axis)));",
              "v = fp.spill_double(fp.project<true, 2, 1, 0>(m, p.k, axis));"),
             ("v = IVP_Fast_Math::isqrt_extended(fp, square, 3);", "v = fp.isqrt(square, 3);"),
@@ -72,7 +72,7 @@ class ExpressionTest(unittest.TestCase):
                   "    v[2] = fp.load(fp.store_float(v[2]));\n"
                   "    out->k[i] = fp.store_float(v[i]);\n")
         self.assertEqual("".join(preview(source)),
-                         "    IVP_Evaluation::Vector v, w;\n"
+                         "    IVP_Eval::Vector v, w;\n"
                          "    v[i] = fp.store_extended(fp(p->k[i]) * fp(w[i]));\n"
                          "    v[2] = fp.store_extended(fp.spill_float(fp(v[2])));\n"
                          "    out->k[i] = fp.store_float(fp(v[i]));\n")
@@ -90,9 +90,9 @@ class ExpressionTest(unittest.TestCase):
     def test_preserve_context_and_writeback(self):
         for source, expected in (
             ("const IVP_X87_Value x(fp, a[i]), y(fp, 2.0);",
-             "const IVP_Evaluation::Value x = fp(a[i]), y = fp(2.0);"),
+             "const IVP_Eval::Value x = fp(a[i]), y = fp(2.0);"),
             ("const IVP_U_Float80 mass = core[i]->calc_virt_mass_worst_case_extended(fp, point);",
-             "const IVP_Evaluation::Value mass = fp(core[i]->calc_virt_mass_worst_case_extended(fp.context(), point));"),
+             "const IVP_Eval::Value mass = fp(core[i]->calc_virt_mass_worst_case_extended(fp.context(), point));"),
             ("return fp.return_double(calc_virt_mass_worst_case_extended(fp, p));",
              "return fp.return_double(fp(calc_virt_mass_worst_case_extended(fp.context(), p)));"),
             ("x = fp.store_double(get_push_speed_penetration_extended(fp, a, b));",

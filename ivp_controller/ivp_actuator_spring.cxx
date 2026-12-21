@@ -210,15 +210,15 @@ static void spring_force_vector(const IVP_U_Float_Point *direction,
     IVP_DOUBLE time_step, IVP_U_Float_Point *output)
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_Evaluation fp;
+    IVP_Eval fp;
     const IVP_DOUBLE force = fp.store_double((fp(spring_length) - fp(rest_length)) * fp(constant));
-    const IVP_Evaluation::Value axial_speed = fp.dot<2, 1, 0>(direction->k, relative->k);
-    const IVP_Evaluation::Value axial = (fp(force) - axial_speed * fp(damping)) * fp(time_step);
-    const IVP_Evaluation::Value lateral = -(fp(lateral_damping) * fp(time_step));
+    const IVP_Eval::Value axial_speed = fp.dot<2, 1, 0>(direction->k, relative->k);
+    const IVP_Eval::Value axial = (fp(force) - axial_speed * fp(damping)) * fp(time_step);
+    const IVP_Eval::Value lateral = -(fp(lateral_damping) * fp(time_step));
     IVP_FLOAT components[3];
     for (int i = 0; i < 3; ++i)
     {
-        IVP_Evaluation::Value value = fp(direction->k[i]) * axial;
+        IVP_Eval::Value value = fp(direction->k[i]) * axial;
         if (i != 2) value = fp.spill_float(value);
         value = fp(relative->k[i]) * lateral + value;
         if (i != 0) value = fp.spill_double(value);

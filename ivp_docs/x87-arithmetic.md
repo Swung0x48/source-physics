@@ -269,14 +269,14 @@ Do not add such architecture overrides to native validation builds.
 
 ## Migrating scalar expressions
 
-Include `ivu_evaluation.hxx` and keep one `IVP_Evaluation fp;` in the
+Include `ivu_evaluation.hxx` and keep one `IVP_Eval fp;` in the
 enclosing operation. Pass it by reference to helpers. A temporary of type
-`IVP_Evaluation::Value` borrows the arithmetic context and must stay within
+`IVP_Eval::Value` borrows the arithmetic context and must stay within
 its lifetime. Keep stored fields and public signatures unchanged.
 
 ```cpp
-IVP_Evaluation fp;
-const IVP_Evaluation::Value scale = fp(factor);
+IVP_Eval fp;
+const IVP_Eval::Value scale = fp(factor);
 target = fp.store_double(fp(source) * scale + fp(target));
 ```
 
@@ -307,7 +307,7 @@ integer conversion toward zero. It rounds the extended operand before
 conversion and restores the context's rounding direction. Leave persistent
 mode changes and calls with range flags intact.
 
-Use `IVP_Evaluation::Vector` for three temporary register components.
+Use `IVP_Eval::Vector` for three temporary register components.
 `fp.store_extended(value)` keeps the precision of the current evaluation
 and `fp(v[i])` reads a component. Keep persistent point types unchanged.
 The template arguments of `dot`, `square` and `project` specify the
@@ -325,7 +325,7 @@ For new internal helpers, pass the caller's evaluation by reference. A
 returned Value may only refer to that caller's environment. Never return
 a Value bound to a local evaluation. Existing extended ABI entry points
 keep their arithmetic reference and raw return type. Inside one of these
-functions use `IVP_Evaluation::Borrowed fp(context)` and finish with
+functions use `IVP_Eval::Borrowed fp(context)` and finish with
 `fp.store_extended(result)`. The caller passes `fp.context()` and wraps
 the raw result with `fp(...)` before the next arithmetic operation.
 This preserves the caller's rounding mode and exception flags without

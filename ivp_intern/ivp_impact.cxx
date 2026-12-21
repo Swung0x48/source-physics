@@ -169,10 +169,10 @@ void IVP_Impact_Solver::get_world_push_direction_two_friction(IVP_DOUBLE part_di
 	IVP_FLOAT axis_first_friction = IVP_Inline_Math::approx5_cos(angle_2d);
 	IVP_FLOAT axis_second_friction = abs_second_part; // equals to sin(angle_2d)
 #if IVP_ENABLE_X87_EMULATION
-    IVP_Evaluation fp;
-    const IVP_Evaluation::Value x = fp(axis_first_friction), y = fp(axis_second_friction);
-    const IVP_Evaluation::Value first = fp(sin_friction), second = fp(sin_second_friction);
-    const IVP_Evaluation::Value length = fp(length_direction_surf);
+    IVP_Eval fp;
+    const IVP_Eval::Value x = fp(axis_first_friction), y = fp(axis_second_friction);
+    const IVP_Eval::Value first = fp(sin_friction), second = fp(sin_second_friction);
+    const IVP_Eval::Value length = fp(length_direction_surf);
     // Only the ellipse limit is stored as float before the strict comparison.
     const IVP_FLOAT quad_len_allowed = fp.store_float(x * x * first * first + y * y * second * second);
     if (length * length > fp(quad_len_allowed))
@@ -275,8 +275,8 @@ void IVP_Impact_Solver::do_rescue_push(IVP_U_Float_Point *push_dir_norm, IVP_BOO
 	translation.set(&trans_speed[1]);
 	core[1]->get_surface_speed_on_test(obj_point[1], &translation, &rotation, &world_speed1);
 
-    IVP_Evaluation fp;
-    IVP_Evaluation::Value velocity =
+    IVP_Eval fp;
+    IVP_Eval::Value velocity =
         (fp(world_speed1.k[2]) - fp(world_speed0.k[2])) * fp(diff_vec_world.k[2])
         + (fp(world_speed1.k[1]) - fp(world_speed0.k[1])) * fp(diff_vec_world.k[1])
         + (fp(world_speed1.k[0]) - fp(world_speed0.k[0])) * fp(diff_vec_world.k[0]);
@@ -436,10 +436,10 @@ void IVP_Impact_Solver::do_impact(IVP_Core *pushed_cores[2], IVP_BOOL allow_dela
 
 #if IVP_ENABLE_X87_EMULATION
     // Win32 keeps the energy loss extended until the final subtraction.
-    IVP_Evaluation fp;
-    const IVP_Evaluation::Value one = fp(1.0f);
-    const IVP_Evaluation::Value steps = (fp(pushes_while_system) * fp(IVP_INV_HALF_CONSERVATION_STEPS)) + one;
-    const IVP_Evaluation::Value loss = one - fp(percent_energy_conservation);
+    IVP_Eval fp;
+    const IVP_Eval::Value one = fp(1.0f);
+    const IVP_Eval::Value steps = (fp(pushes_while_system) * fp(IVP_INV_HALF_CONSERVATION_STEPS)) + one;
+    const IVP_Eval::Value loss = one - fp(percent_energy_conservation);
     used_conservation = fp.store_double(one - (one / steps) * loss);
 #else
 	used_conservation = 1.0f - (1.0f / (pushes_while_system * IVP_INV_HALF_CONSERVATION_STEPS + 1.0f)) * (1.0f - percent_energy_conservation);
@@ -1039,12 +1039,12 @@ void IVP_Contact_Point::recompute_friction()
 void IVP_Impact_Solver::get_cos_sin_for_impact(IVP_FLOAT friction_val, IVP_FLOAT percent_energy_conservation, IVP_FLOAT *cos_val, IVP_FLOAT *sin_val)
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_Evaluation fp;
-    const IVP_Evaluation::Value one = fp(1.0f);
-    const IVP_Evaluation::Value friction = (fp.square_root(fp(percent_energy_conservation)) + one) * fp(friction_val);
-    const IVP_Evaluation::Value angle = fp.arctangent(friction, one);
-    const IVP_Evaluation::Value square = angle * angle;
-    const IVP_Evaluation::Value cosine = one - square * fp(0.5f) + square * square * fp(1.0f / 24.0f);
+    IVP_Eval fp;
+    const IVP_Eval::Value one = fp(1.0f);
+    const IVP_Eval::Value friction = (fp.square_root(fp(percent_energy_conservation)) + one) * fp(friction_val);
+    const IVP_Eval::Value angle = fp.arctangent(friction, one);
+    const IVP_Eval::Value square = angle * angle;
+    const IVP_Eval::Value cosine = one - square * fp(0.5f) + square * square * fp(1.0f / 24.0f);
     *cos_val = fp.store_float(cosine);
     *sin_val = fp.store_float(cosine * friction);
 #else
@@ -1639,15 +1639,15 @@ void IVP_Impact_Solver::get_world_direction_second_friction(IVP_Contact_Point *c
 
 IVP_DOUBLE IVP_Contact_Point::get_rot_speed_uncertainty()
 {
-    IVP_Evaluation fp;
-    IVP_Evaluation::Value result = fp(0.0);
+    IVP_Eval fp;
+    IVP_Eval::Value result = fp(0.0);
     for (int i = 0; i < 2; ++i)
     {
         IVP_Core *core = tmp_contact_info->contact_core[i];
         if (!core || get_synapse(i)->get_status() == IVP_ST_BALL) continue;
-        IVP_Evaluation::Value square = fp.quad_length(&core->rot_speed) * fp(0.000025);
+        IVP_Eval::Value square = fp.quad_length(&core->rot_speed) * fp(0.000025);
         if (square > fp(0.25)) square = fp(0.25);
-        const IVP_Evaluation::Value uncertainty = fp(1.0) - fp.cosine(fp.square_root(square));
+        const IVP_Eval::Value uncertainty = fp(1.0) - fp.cosine(fp.square_root(square));
         result = result + uncertainty * fp(core->upper_limit_radius) * fp(core->environment->get_inv_delta_PSI_time());
     }
     return fp.return_double(result);

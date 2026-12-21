@@ -22,9 +22,9 @@ int IVP_U_Matrix_Cache::misses = 0;
 static int ivp_event_steps(IVP_DOUBLE v0, IVP_DOUBLE value, IVP_DOUBLE inv_max_dev,
                            IVP_Time t0, IVP_Time t_max, bool first_crossing)
 {
-    IVP_Evaluation fp;
-    const IVP_Evaluation::Value remaining = fp(t_max.get_seconds()) - fp(t0.get_seconds());
-    IVP_Evaluation::Value step = (fp(v0) - fp(value)) * fp(inv_max_dev);
+    IVP_Eval fp;
+    const IVP_Eval::Value remaining = fp(t_max.get_seconds()) - fp(t0.get_seconds());
+    IVP_Eval::Value step = (fp(v0) - fp(value)) * fp(inv_max_dev);
     if (first_crossing)
     {
         if (step > remaining)
@@ -59,8 +59,8 @@ IVP_Time IVP_3D_Solver::calc_nullstelle(IVP_Time t0, IVP_Time t1, IVP_DOUBLE val
 #if IVP_ENABLE_X87_EMULATION
         if ((counter & 3) == 3 && counter > 64)
             return t0;
-        IVP_Evaluation fp;
-        const IVP_Evaluation::Value first = fp(t0.get_seconds()), last = fp(t1.get_seconds());
+        IVP_Eval fp;
+        const IVP_Eval::Value first = fp(t0.get_seconds()), last = fp(t1.get_seconds());
         IVP_DOUBLE selected = fp.store_double((last - first) * (fp(value) - fp(v0)) / (fp(v1) - fp(v0)) + first);
         if ((counter & 3) == 3)
             selected = fp.store_double(((first - fp(selected)) + (last - fp(selected))) * fp(0.375) + fp(selected));

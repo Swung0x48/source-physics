@@ -37,15 +37,15 @@ void IVP_Range_Manager::get_coll_range_intra_objects(const IVP_Real_Object *obj0
     IVP_Core *core1 = obj1->get_core();
 
 #if IVP_ENABLE_X87_EMULATION
-    IVP_Evaluation fp;
-    const IVP_Evaluation::Value initial0 = fp(core0->max_surface_rot_speed) + fp(core0->current_speed) + fp(P_DOUBLE_EPS);
-    const IVP_Evaluation::Value initial1 = fp(core1->max_surface_rot_speed) + fp(core1->current_speed) + fp(P_DOUBLE_EPS);
+    IVP_Eval fp;
+    const IVP_Eval::Value initial0 = fp(core0->max_surface_rot_speed) + fp(core0->current_speed) + fp(P_DOUBLE_EPS);
+    const IVP_Eval::Value initial1 = fp(core1->max_surface_rot_speed) + fp(core1->current_speed) + fp(P_DOUBLE_EPS);
     IVP_DOUBLE speed0 = fp.store_double(initial0), speed1 = fp.store_double(initial1);
-    const IVP_Evaluation::Value sum = initial0 + initial1;
+    const IVP_Eval::Value sum = initial0 + initial1;
     const IVP_DOUBLE stored_sum = fp.store_double(sum);
-    IVP_Evaluation::Value distance = sum * fp(look_ahead_time_intra);
+    IVP_Eval::Value distance = sum * fp(look_ahead_time_intra);
     const IVP_DOUBLE radius = core0->upper_limit_radius < core1->upper_limit_radius ? core0->upper_limit_radius : core1->upper_limit_radius;
-    const IVP_Evaluation::Value radius_limit = fp(radius) * fp(look_ahead_max_radius_intra);
+    const IVP_Eval::Value radius_limit = fp(radius) * fp(look_ahead_max_radius_intra);
     const IVP_DOUBLE stored_radius = fp.store_double(radius_limit);
     if (!(radius_limit >= distance)) distance = fp(stored_radius);
     if (!(distance >= fp(look_ahead_min_distance_intra))) distance = fp(look_ahead_min_distance_intra);
@@ -53,11 +53,11 @@ void IVP_Range_Manager::get_coll_range_intra_objects(const IVP_Real_Object *obj0
     distance = distance - sum * fp(environment->get_delta_PSI_time());
     const IVP_DOUBLE minimum = fp.store_double(fp(stored_sum) * fp(look_ahead_min_seconds_intra));
     if (!(distance >= fp(minimum))) distance = fp(minimum);
-    const IVP_Evaluation::Value adjusted0 = fp(speed1) * fp(0.2f) + fp(speed0);
+    const IVP_Eval::Value adjusted0 = fp(speed1) * fp(0.2f) + fp(speed0);
     speed0 = fp.store_double(adjusted0);
-    const IVP_Evaluation::Value adjusted1 = adjusted0 * fp(0.18f) + fp(speed1);
+    const IVP_Eval::Value adjusted1 = adjusted0 * fp(0.18f) + fp(speed1);
     speed1 = fp.store_double(adjusted1);
-    const IVP_Evaluation::Value factor = distance * (fp(1.0) / (adjusted0 + adjusted1));
+    const IVP_Eval::Value factor = distance * (fp(1.0) / (adjusted0 + adjusted1));
     *range0 = fp.store_double(factor * fp(speed0));
     *range1 = fp.store_double(factor * fp(speed1));
 #else

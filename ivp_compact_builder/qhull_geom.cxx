@@ -124,7 +124,7 @@ void qh_distplane (pointT *point, facetT *facet, realT *dist) {
     // Near-coplanar merge choices depend on the cancellation at this boundary.
 #if IVP_ENABLE_X87_EMULATION
     {
-        IVP_Evaluation fp;
+        IVP_Eval fp;
         *dist = fp.store_double(fp.dot<2, 1, 0>(point, normal) + fp(facet->offset));
     }
 #else
@@ -545,7 +545,7 @@ LABELreturn_bestnew:
 */
 void qh_gausselim(realT **rows, int numrow, int numcol, boolT *sign, boolT *nearzero) {
   realT *ai, *ak, *rowp, *pivotrow;
-  IVP_Evaluation fp;
+  IVP_Eval fp;
   realT pivot, pivot_abs= 0.0, temp;
   int i, j, k, pivoti, flip=0;
   
@@ -583,7 +583,7 @@ void qh_gausselim(realT **rows, int numrow, int numcol, boolT *sign, boolT *near
     for(i= k+1; i < numrow; i++) {
       ai= rows[i] + k;
       ak= pivotrow;
-      const IVP_Evaluation::Value factor = fp(*ai++) / fp(pivot);
+      const IVP_Eval::Value factor = fp(*ai++) / fp(pivot);
       for (j = numcol - (k + 1); j--; ) {
         *ai = fp.store_double(fp(*ai) - factor * fp(*ak++));
         ++ai;
@@ -777,8 +777,8 @@ void qh_normalize2 (coordT *normal, int dim, boolT toporient,
 
 #if IVP_ENABLE_X87_EMULATION
   if (dim == 3) {
-    IVP_Evaluation fp;
-    IVP_Evaluation::Value length = fp.square_root(fp.square<2, 1, 0>(normal));
+    IVP_Eval fp;
+    IVP_Eval::Value length = fp.square_root(fp.square<2, 1, 0>(normal));
     norm = fp.store_double(length);
     if (minnorm) *ismin = !(length >= fp(*minnorm));
     if (length > fp(qh MINdenom)) {
@@ -1104,8 +1104,8 @@ void qh_sethyperplane_det (int dim, coordT **rows, coordT *point0,
     qh_normalize2 (normal, dim, toporient, NULL, NULL);
 #if IVP_ENABLE_X87_EMULATION
     // Keep the vertex residual wide when deciding whether to retry with Gaussian elimination.
-    IVP_Evaluation fp;
-    const IVP_Evaluation::Value plane_offset = -fp.dot<0, 1, 2>(point0, normal);
+    IVP_Eval fp;
+    const IVP_Eval::Value plane_offset = -fp.dot<0, 1, 2>(point0, normal);
     *offset = fp.store_double(plane_offset);
 #else
     *offset= -(point0[0]*normal[0] + point0[1]*normal[1]
@@ -1216,7 +1216,7 @@ void qh_sethyperplane_gauss (int dim, coordT **rows, pointT *point0,
   qh_normalize2(normal, dim, True, NULL, NULL);
   // RVA 0x50630 writes each offset subtraction to binary64.
 #if IVP_ENABLE_X87_EMULATION
-  IVP_Evaluation fp;
+  IVP_Eval fp;
   *offset = fp.store_double(-(fp(point0[0]) * fp(normal[0])));
   for (k = 1; k < dim; ++k)
     *offset = fp.store_double(fp(*offset) - fp(point0[k]) * fp(normal[k]));

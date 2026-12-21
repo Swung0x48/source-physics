@@ -253,11 +253,11 @@ void IVP_Compact_Ledge_Solver::calc_radius_to_given_center(const IVP_Compact_Sur
 static void ivp_transform_collision_point(const IVP_U_Float_Point *point,
     const IVP_U_Matrix *forward, const IVP_U_Matrix *inverse, IVP_U_Point *output)
 {
-    IVP_Evaluation fp;
-    IVP_Evaluation::Vector translated;
+    IVP_Eval fp;
+    IVP_Eval::Vector translated;
     for (int axis = 0; axis < 3; ++axis)
     {
-        IVP_Evaluation::Value sum = fp(forward->get_elem(axis, 0)) * fp(point->k[0]);
+        IVP_Eval::Value sum = fp(forward->get_elem(axis, 0)) * fp(point->k[0]);
         if (axis != 2) sum = fp.spill_double(sum);
         sum = fp(forward->get_elem(axis, 1)) * fp(point->k[1]) + sum;
         if (axis != 2) sum = fp.spill_double(sum);

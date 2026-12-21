@@ -126,8 +126,8 @@ void IVP_Friction_Solver::async_apply_impulse(const IVP_Impact_Solver_Long_Term 
         IVP_U_Float_Point hp;
         hp.set_pairwise_mult(&info->contact_cross_nomal_cs[1], c1->get_inv_rot_inertia());
         // RVA 0x364C0 retains the second core's X inertia product in x87.
-        IVP_Evaluation fp;
-        const IVP_Evaluation::Value x = fp(info->contact_cross_nomal_cs[1].k[0]) * fp(c1->get_inv_rot_inertia()->k[0]);
+        IVP_Eval fp;
+        const IVP_Eval::Value x = fp(info->contact_cross_nomal_cs[1].k[0]) * fp(c1->get_inv_rot_inertia()->k[0]);
         c1->rot_speed_change.k[0] = fp.store_float(fp(c1->rot_speed_change.k[0]) + x * fp(impulse));
         c1->rot_speed_change.k[1] = fp.store_float(fp(c1->rot_speed_change.k[1]) + fp(hp.k[1]) * fp(impulse));
         c1->rot_speed_change.k[2] = fp.store_float(fp(c1->rot_speed_change.k[2]) + fp(hp.k[2]) * fp(impulse));

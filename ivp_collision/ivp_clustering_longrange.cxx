@@ -661,11 +661,11 @@ void IVP_OV_Tree_Manager::expand_tree(const IVP_OV_Node *new_node)
 static inline bool ivp_ov_separated(const IVP_OV_Element *a, const IVP_OV_Element *b)
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_Evaluation fp;
-    IVP_Evaluation::Vector delta;
+    IVP_Eval fp;
+    IVP_Eval::Vector delta;
     for (int axis = 0; axis < 3; ++axis)
         delta[axis] = fp.store_extended(fp(a->center.k[axis]) - fp(b->center.k[axis]));
-    const IVP_Evaluation::Value radius = fp(b->radius) + fp(a->radius);
+    const IVP_Eval::Value radius = fp(b->radius) + fp(a->radius);
     return fp.square<0, 1, 2>(delta) > (radius * radius);
 #else
     const IVP_DOUBLE distance = a->center.quad_distance_to(&b->center);

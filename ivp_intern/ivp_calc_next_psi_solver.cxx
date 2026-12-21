@@ -76,8 +76,8 @@ inline void IVP_Calc_Next_PSI_Solver::calc_rotation_matrix(IVP_DOUBLE delta_sim_
 #if IVP_ENABLE_X87_EMULATION
     // Win32 rounds the inertia coefficient to double and the angular acceleration
     // to float. Keep the input products wide until those writes.
-    IVP_Evaluation fp;
-    const IVP_Evaluation::Value step = fp(dt);
+    IVP_Eval fp;
+    const IVP_Eval::Value step = fp(dt);
     IVP_U_Point diff_other_rot_inertia_div_this;
     for (int axis = 0; axis < 3; ++axis)
     {
@@ -98,7 +98,7 @@ inline void IVP_Calc_Next_PSI_Solver::calc_rotation_matrix(IVP_DOUBLE delta_sim_
             const int y = (axis + 1) % 3, z = (axis + 2) % 3;
             const IVP_FLOAT hp = fp.store_float(fp(pc->rot_speed.k[y]) * fp(pc->rot_speed.k[z]) *
                                                 fp(diff_other_rot_inertia_div_this.k[axis]));
-            IVP_Evaluation::Value speed = fp(hp) * step + fp(pc->rot_speed.k[axis]);
+            IVP_Eval::Value speed = fp(hp) * step + fp(pc->rot_speed.k[axis]);
             if (axis == 2) speed = fp.spill_double(speed);
             angular[axis] = fp.store_float(speed);
         }
@@ -188,7 +188,7 @@ void IVP_Calc_Next_PSI_Solver::calc_next_PSI_matrix(IVP_Event_Sim *event_sim, IV
         core->clip_velocity(&core->speed, &core->rot_speed);
     }
 
-    IVP_Evaluation speed_fp;
+    IVP_Eval speed_fp;
     core->current_speed = speed_fp.store_float(speed_fp.real_length(&core->speed));
     // RVA 0x1E300 keeps the event's binary64 step through rotation integration.
     IVP_DOUBLE simulation_delta_time = event_sim->delta_time;
@@ -237,23 +237,23 @@ void IVP_Calc_Next_PSI_Solver::calc_next_PSI_matrix(IVP_Event_Sim *event_sim, IV
 void IVP_Calc_Next_PSI_Solver::calc_psi_rotation_axis(const IVP_U_Quat *q_core_f_core)
 {
 #if IVP_ENABLE_X87_EMULATION && !defined(IVP_NO_DOUBLE)
-    IVP_Evaluation fp;
+    IVP_Eval fp;
     const IVP_DOUBLE components[3] = { q_core_f_core->x, q_core_f_core->y, q_core_f_core->z };
-    const IVP_Evaluation::Value square = fp.square<0, 1, 2>(components);
+    const IVP_Eval::Value square = fp.square<0, 1, 2>(components);
     const IVP_DOUBLE stored_square = fp.store_double(square);
     if (square > fp(P_DOUBLE_EPS))
     {
-        const IVP_Evaluation::Value inverse = fp.isqrt(square, 3);
-        const IVP_Evaluation::Value angle = inverse * fp(stored_square);
-        const IVP_Evaluation::Value angle2 = angle * angle;
-        const IVP_Evaluation::Value angle3 = angle2 * angle;
-        const IVP_Evaluation::Value polynomial = angle3 * angle2 * fp(0.40414f) + angle3 * fp(1.0f / 6.0f) + angle;
-        const IVP_Evaluation::Value omega = polynomial * fp(core->i_delta_time);
+        const IVP_Eval::Value inverse = fp.isqrt(square, 3);
+        const IVP_Eval::Value angle = inverse * fp(stored_square);
+        const IVP_Eval::Value angle2 = angle * angle;
+        const IVP_Eval::Value angle3 = angle2 * angle;
+        const IVP_Eval::Value polynomial = angle3 * angle2 * fp(0.40414f) + angle3 * fp(1.0f / 6.0f) + angle;
+        const IVP_Eval::Value omega = polynomial * fp(core->i_delta_time);
         core->abs_omega = fp.store_float(omega + omega);
         const IVP_U_Matrix *matrix = &core->m_world_f_core_last_psi;
         for (int axis = 0; axis < 3; ++axis)
         {
-            const IVP_Evaluation::Value world = axis == 0 ?
+            const IVP_Eval::Value world = axis == 0 ?
                 fp.project<false, 2, 1, 0>(matrix, components, axis) :
                 fp.spill_double(fp.project<false, 0, 2, 1>(matrix, components, axis));
             core->rotation_axis_world_space.k[axis] = fp.store_float(world * inverse);

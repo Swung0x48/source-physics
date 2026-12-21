@@ -508,7 +508,7 @@ public:
 // Inverse mass of one contact contribution, including an existing core.
 inline IVP_FLOAT ivp_contact_inverse_mass(const IVP_U_Float_Point *cross,
     const IVP_FLOAT *masses, IVP_FLOAT previous=0.0f) {
-    IVP_Evaluation fp;
+    IVP_Eval fp;
     return fp.store_float(fp(masses[2]) * fp(cross->k[2]) * fp(cross->k[2])
         + fp(cross->k[1]) * fp(masses[1]) * fp(cross->k[1])
         + fp(masses[0]) * fp(cross->k[0]) * fp(cross->k[0]) + fp(masses[3]) + fp(previous));

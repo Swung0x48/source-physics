@@ -52,8 +52,8 @@ IVP_Mindist_Settings ivp_mindist_settings;
 void IVP_Mindist_Event_Solver::calculate_speed_bounds(const IVP_Core *core0, const IVP_Core *core1)
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_Evaluation fp;
-    const IVP_Evaluation::Value surface = fp(core0->max_surface_rot_speed) + fp(core1->max_surface_rot_speed);
+    IVP_Eval fp;
+    const IVP_Eval::Value surface = fp(core0->max_surface_rot_speed) + fp(core1->max_surface_rot_speed);
     sum_max_surface_rot_speed = fp.store_double(surface);
     worst_case_speed = fp.store_double(fp(core1->current_speed) + fp(core0->current_speed) + surface);
 #else
@@ -67,16 +67,16 @@ void IVP_Mindist_Event_Solver::calculate_projected_speed(const IVP_U_Float_Point
                                                         IVP_U_Float80 *maximum_extended)
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_Evaluation fp;
-    const IVP_Evaluation::Value speed1 = fp.dot_product(plane, &core1->speed);
-    const IVP_Evaluation::Value speed0 = fp.dot_product(plane, &core0->speed);
-    const IVP_Evaluation::Value axis0 = fp.dot_product(plane, &core0->rotation_axis_world_space);
-    const IVP_Evaluation::Value axis1 = fp.dot_product(plane, &core1->rotation_axis_world_space);
-    const IVP_Evaluation::Value projected = speed1 - speed0;
+    IVP_Eval fp;
+    const IVP_Eval::Value speed1 = fp.dot_product(plane, &core1->speed);
+    const IVP_Eval::Value speed0 = fp.dot_product(plane, &core0->speed);
+    const IVP_Eval::Value axis0 = fp.dot_product(plane, &core0->rotation_axis_world_space);
+    const IVP_Eval::Value axis1 = fp.dot_product(plane, &core1->rotation_axis_world_space);
+    const IVP_Eval::Value projected = speed1 - speed0;
     projected_center_speed = fp.store_double(projected);
-    const IVP_Evaluation::Value rotation0 = fp.square_root(fp(1.001f) - axis0 * axis0) * fp(core0->max_surface_rot_speed);
-    const IVP_Evaluation::Value rotation1 = fp.square_root(fp(1.001f) - axis1 * axis1) * fp(core1->max_surface_rot_speed);
-    const IVP_Evaluation::Value maximum = projected + (rotation0 + rotation1);
+    const IVP_Eval::Value rotation0 = fp.square_root(fp(1.001f) - axis0 * axis0) * fp(core0->max_surface_rot_speed);
+    const IVP_Eval::Value rotation1 = fp.square_root(fp(1.001f) - axis1 * axis1) * fp(core1->max_surface_rot_speed);
+    const IVP_Eval::Value maximum = projected + (rotation0 + rotation1);
     max_coll_speed = fp.store_double(maximum);
     if (maximum_extended) *maximum_extended = fp.store_extended(maximum);
 #else
@@ -94,12 +94,12 @@ void IVP_Mindist_Event_Solver::calculate_projected_speed(const IVP_U_Float_Point
 bool IVP_Mindist_Event_Solver::collision_is_possible(const IVP_U_Float80 *maximum_extended, IVP_DOUBLE now, IVP_DOUBLE next, IVP_FLOAT current_length, IVP_FLOAT collision_distance) const
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_Evaluation fp;
-    const IVP_Evaluation::Value speed = fp(*maximum_extended);
+    IVP_Eval fp;
+    const IVP_Eval::Value speed = fp(*maximum_extended);
     // An unordered speed fails the threshold test, but an unordered bound admits the candidate.
     if (!(speed >= fp(ivp_mindist_settings.speed_after_keeper_dist)) && !(speed >= fp(P_DOUBLE_EPS)))
         return false;
-    const IVP_Evaluation::Value bound = (fp(next) - fp(now)) * speed + fp(collision_distance);
+    const IVP_Eval::Value bound = (fp(next) - fp(now)) * speed + fp(collision_distance);
     return !(fp(current_length) >= bound);
 #else
     if(max_coll_speed<ivp_mindist_settings.speed_after_keeper_dist && max_coll_speed<P_DOUBLE_EPS) return false;
@@ -1200,7 +1200,7 @@ void IVP_Mindist::update_exact_mindist_events(IVP_BOOL allow_hull_conversion, IV
         else
         {
 #if IVP_ENABLE_X87_EMULATION
-            IVP_Evaluation fp;
+            IVP_Eval fp;
             const IVP_FLOAT event_time = fp.store_float(fp(next_event.get_time()) - fp(tm->base_time.get_time()));
 #else
             IVP_FLOAT event_time = next_event - tm->base_time;

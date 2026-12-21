@@ -23,7 +23,7 @@ static void write_control_word(unsigned short word)
 #if IVP_ENABLE_X87_EMULATION
 static IVP_U_Float80 extended_difference(IVP_X87_Arithmetic &context, double a, double b)
 {
-    IVP_Evaluation::Borrowed fp(context);
+    IVP_Eval::Borrowed fp(context);
     return fp.store_extended(fp(1.0) - fp(a) * fp(b));
 }
 #endif
@@ -43,7 +43,7 @@ static int check_point()
     CHECK(p.normize() == IVP_FAULT);
     CHECK(p.real_length_plus_normize() == 0);
     p.set(3, 4, 0);
-    IVP_Evaluation eval;
+    IVP_Eval eval;
     reads = 0;
     CHECK(eval.store_double(eval.dot_product(&p, &q)) == 32);
     CHECK(eval.store_double(eval.quad_length(&p)) == 25);
@@ -59,8 +59,8 @@ static int check_point()
     const float small = 1.0f / (1 << 28);
     p.set(small, 0, 0.5f);
     q.set(small, 0, 1);
-    const IVP_Evaluation::Value delta = eval.dot_product(&p, &q);
-    const IVP_Evaluation::Value initial = eval(0.5f + 0.5f * FLT_EPSILON);
+    const IVP_Eval::Value delta = eval.dot_product(&p, &q);
+    const IVP_Eval::Value initial = eval(0.5f + 0.5f * FLT_EPSILON);
     CHECK(eval.store_float(initial + delta) == 1.0f + FLT_EPSILON);
     CHECK(eval.store_float(initial + eval.spill_double(delta)) == 1.0f);
 
@@ -85,12 +85,12 @@ int main()
     ivp_set_fpu_control_word_callbacks(read_control_word, write_control_word);
     {
         reads = 0;
-        IVP_Evaluation eval;
-        IVP_Evaluation::Value sum = eval(3.0);
+        IVP_Eval eval;
+        IVP_Eval::Value sum = eval(3.0);
         sum = sum + eval(2.0) * eval(-4.0);
         CHECK(sum < eval(0.0) && eval.absolute(sum) >= eval(5.0));
         CHECK(eval.store_double(sum / eval(2.0)) == -2.5);
-        const IVP_Evaluation::Value wide = eval(16777216.0) + eval(1.0);
+        const IVP_Eval::Value wide = eval(16777216.0) + eval(1.0);
         CHECK(eval.store_float(wide) == 16777216.0f);
         CHECK(eval.return_float(sum) == -5.0f);
         CHECK(eval(0.0) > sum && !(sum > sum));
@@ -107,7 +107,7 @@ int main()
         CHECK(eval.store_double(eval.exponential(eval.logarithm(eval(1.0)))) == 1.0);
 #if IVP_ENABLE_X87_EMULATION
         CHECK(reads == 1);
-        const IVP_Evaluation::Value below = eval(1.0) - eval(1.0 / 18014398509481984.0);
+        const IVP_Eval::Value below = eval(1.0) - eval(1.0 / 18014398509481984.0);
         CHECK(eval.truncate_int(below) == 0);
         CHECK(eval.truncate_int(eval.spill_double(below)) == 1);
         CHECK(eval.store_float(eval(16777219.0)) == 16777220.0f);
@@ -144,8 +144,8 @@ int main()
         matrix.init3();
         matrix.set_elem(0, 1, 2);
         const IVP_FLOAT a[3] = { 1, 2, 3 }, b[3] = { 4, 5, 6 };
-        IVP_Evaluation eval;
-        IVP_Evaluation::Vector cross;
+        IVP_Eval eval;
+        IVP_Eval::Vector cross;
         reads = 0;
         eval.cross(a, b, cross);
         CHECK(eval.store_double(eval(cross[0])) == -3);
@@ -161,7 +161,7 @@ int main()
         CHECK(eval.store_double(eval.dot<1, 2, 0>(terms, ones)) == 0);
         for (int steps = 0; steps <= 3; ++steps)
         {
-            const IVP_Evaluation::Value x = eval(1.0) + eval(0.125);
+            const IVP_Eval::Value x = eval(1.0) + eval(0.125);
             cross[0] = eval.store_extended(eval.isqrt(x, steps));
 #if IVP_ENABLE_X87_EMULATION
             IVP_X87_Arithmetic reference;

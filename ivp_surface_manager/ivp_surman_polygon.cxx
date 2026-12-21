@@ -221,8 +221,8 @@ void IVP_SurfaceManager_Polygon::get_radius_and_radius_dev_to_given_center(
     mass_center.set(compact_surface->mass_center.k);
 
 #if IVP_ENABLE_X87_EMULATION
-    IVP_Evaluation fp;
-    IVP_Evaluation::Vector delta;
+    IVP_Eval fp;
+    IVP_Eval::Vector delta;
     for (int axis = 0; axis < 3; ++axis)
         delta[axis] = fp.store_extended(fp(mass_center.k[axis]) - fp(center->k[axis]));
     const IVP_DOUBLE center_shift = fp.store_double(fp.square_root(fp.square<0, 1, 2>(delta)));

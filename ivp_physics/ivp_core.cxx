@@ -56,21 +56,21 @@
 #define MAX_PLAUSIBLE_LEN 100000.0f // slower than meter/sec  //XXX 0 added by chris!
 
 #if IVP_ENABLE_X87_EMULATION
-static void ivp_core_cross_extended(IVP_Evaluation &fp, const IVP_U_Float_Point *first,
-    const IVP_U_Float_Point *second, IVP_Evaluation::Vector &cross)
+static void ivp_core_cross_extended(IVP_Eval &fp, const IVP_U_Float_Point *first,
+    const IVP_U_Float_Point *second, IVP_Eval::Vector &cross)
 {
     fp.cross(first->k, second->k, cross);
     cross[2] = fp.store_extended(fp.spill_float(fp(cross[2])));
 }
 
-static void ivp_core_linear_impulse(IVP_Evaluation &fp,
+static void ivp_core_linear_impulse(IVP_Eval &fp,
     const IVP_U_Float_Point *impulse, IVP_FLOAT inverse_mass,
     const IVP_U_Float_Point *previous, IVP_U_Float_Point *output)
 {
     IVP_FLOAT values[3];
     for (int axis = 0; axis < 3; ++axis)
     {
-        IVP_Evaluation::Value value = fp(impulse->k[axis]) * fp(inverse_mass);
+        IVP_Eval::Value value = fp(impulse->k[axis]) * fp(inverse_mass);
         if (previous) value = value + fp(previous->k[axis]);
         if (axis != 0) value = fp.spill_double(value);
         values[axis] = fp.store_float(value);
@@ -86,13 +86,13 @@ void IVP_Core::get_surface_speed_on_test(const IVP_U_Float_Point *point_cs,
                                          IVP_U_Float_Point *speed_out_ws) const
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_Evaluation fp;
-    IVP_Evaluation::Vector cross;
+    IVP_Eval fp;
+    IVP_Eval::Vector cross;
     ivp_core_cross_extended(fp, rot_speed_cs, point_cs, cross);
     IVP_FLOAT world[3];
     for (int axis = 0; axis < 3; ++axis)
     {
-        IVP_Evaluation::Value value = fp.project<false, 2, 1, 0>(&m_world_f_core_last_psi, cross, axis);
+        IVP_Eval::Value value = fp.project<false, 2, 1, 0>(&m_world_f_core_last_psi, cross, axis);
         if (axis != 2) value = fp.spill_float(value);
         value = value + fp(center_speed_ws->k[axis]);
         if (axis == 2) value = fp.spill_double(value);
@@ -170,17 +170,17 @@ void IVP_Core::get_diff_surface_speed_of_two_cores_on_test(const IVP_Core *this_
 IVP_U_Float80 IVP_Core::calc_virt_mass_worst_case_extended(IVP_X87_Arithmetic &context,
     const IVP_U_Float_Point *core_point) const
 {
-    IVP_Evaluation::Borrowed fp(context);
+    IVP_Eval::Borrowed fp(context);
     const IVP_U_Float_Point *inverse = get_inv_rot_inertia();
-    const IVP_Evaluation::Value x = fp(core_point->k[0]), y = fp(core_point->k[1]), z = fp(core_point->k[2]);
-    const IVP_Evaluation::Value xx = fp.spill_float(x * x), yy = fp.spill_float(y * y), zz = z * z;
+    const IVP_Eval::Value x = fp(core_point->k[0]), y = fp(core_point->k[1]), z = fp(core_point->k[2]);
+    const IVP_Eval::Value xx = fp.spill_float(x * x), yy = fp.spill_float(y * y), zz = z * z;
 
     // X and Y spill before inertia scaling. All three products spill before comparison.
-    const IVP_Evaluation::Value sums[3] = { fp.spill_float(yy + zz), fp.spill_float(xx + zz), xx + yy };
-    IVP_Evaluation::Value maximum = fp.spill_float(sums[0] * fp(inverse->k[0]));
+    const IVP_Eval::Value sums[3] = { fp.spill_float(yy + zz), fp.spill_float(xx + zz), xx + yy };
+    IVP_Eval::Value maximum = fp.spill_float(sums[0] * fp(inverse->k[0]));
     for (int axis = 1; axis < 3; ++axis)
     {
-        const IVP_Evaluation::Value value = fp.spill_float(sums[axis] * fp(inverse->k[axis]));
+        const IVP_Eval::Value value = fp.spill_float(sums[axis] * fp(inverse->k[axis]));
         if (value > maximum) maximum = value;
     }
     return fp.store_extended(fp(1.0) / (maximum + fp(pinned ? 1.0f : get_inv_mass())));
@@ -190,7 +190,7 @@ IVP_U_Float80 IVP_Core::calc_virt_mass_worst_case_extended(IVP_X87_Arithmetic &c
 IVP_DOUBLE IVP_Core::calc_virt_mass_worst_case(const IVP_U_Float_Point *core_point) const
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_Evaluation fp;
+    IVP_Eval fp;
     return fp.return_double(fp(calc_virt_mass_worst_case_extended(fp.context(), core_point)));
 #else
     IVP_U_Float_Point worst_direction;
@@ -392,7 +392,7 @@ IVP_DOUBLE IVP_Core::calc_correct_virt_mass(const IVP_U_Float_Point *core_point,
 
         IVP_U_Float_Point ret_world_speed;
         this->get_surface_speed_on_test(core_point, &ret_center_speed, &ret_rot_speed, &ret_world_speed);
-        IVP_Evaluation fp;
+        IVP_Eval fp;
         return fp.return_double(fp(1.0f) / fp.real_length(&ret_world_speed));
     }
     else
@@ -585,9 +585,9 @@ void IVP_Core::async_center_push_core_multiple_ws(const IVP_U_Float_Point *delta
 void IVP_Core::damp_object(IVP_DOUBLE delta_time_, const IVP_U_Float_Point *rotation_factor, IVP_DOUBLE speed_factor)
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_Evaluation fp;
-    const IVP_Evaluation::Value dt = fp(delta_time_);
-    IVP_Evaluation::Value scaled[3] = {
+    IVP_Eval fp;
+    const IVP_Eval::Value dt = fp(delta_time_);
+    IVP_Eval::Value scaled[3] = {
         fp(rotation_factor->k[0]) * dt, fp(rotation_factor->k[1]) * dt, fp(rotation_factor->k[2]) * dt
     };
     // Unordered comparisons take the linear path. Only Y and Z spill before damping.
@@ -597,12 +597,12 @@ void IVP_Core::damp_object(IVP_DOUBLE delta_time_, const IVP_U_Float_Point *rota
     IVP_FLOAT factors[3];
     for (int axis = 0; axis < 3; ++axis)
         factors[axis] = fp.store_float(linear ? fp(1.0) - scaled[axis] : fp.exponential(-scaled[axis]));
-    const IVP_Evaluation::Value translation = dt * fp(speed_factor);
-    const IVP_Evaluation::Value speed_scale = translation >= fp(0.25) ?
+    const IVP_Eval::Value translation = dt * fp(speed_factor);
+    const IVP_Eval::Value speed_scale = translation >= fp(0.25) ?
         fp.exponential(-translation) : fp(1.0) - translation;
     for (int axis = 0; axis < 3; ++axis)
     {
-        IVP_Evaluation::Value angular = fp(factors[axis]) * fp(rot_speed.k[axis]);
+        IVP_Eval::Value angular = fp(factors[axis]) * fp(rot_speed.k[axis]);
         if (axis == 2) angular = fp.spill_double(angular);
         rot_speed.k[axis] = fp.store_float(angular);
         speed.k[axis] = fp.store_float(fp(speed.k[axis]) * speed_scale);
@@ -715,7 +715,7 @@ void IVP_Core::async_push_core_ws(const IVP_U_Point *world_point,
                                   const IVP_U_Float_Point *impulse_in_world)
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_Evaluation fp;
+    IVP_Eval fp;
     const IVP_U_Matrix *matrix = get_m_world_f_core_PSI();
     IVP_U_Float_Point offset, cross;
     offset.subtract(world_point, matrix->get_position());
@@ -723,7 +723,7 @@ void IVP_Core::async_push_core_ws(const IVP_U_Point *world_point,
     const IVP_U_Float_Point *inverse = get_inv_rot_inertia();
     for (int axis = 0; axis < 3; ++axis)
     {
-        IVP_Evaluation::Value projected = fp.project<true, 2, 1, 0>(matrix, cross.k, axis);
+        IVP_Eval::Value projected = fp.project<true, 2, 1, 0>(matrix, cross.k, axis);
         projected = axis == 2 ? fp.spill_double(projected) : fp.spill_float(projected);
         projected = projected * fp(inverse->k[axis]);
         if (axis != 2) projected = fp.spill_float(projected);
@@ -772,13 +772,13 @@ void IVP_Core::test_push_core(const IVP_U_Float_Point *point_cs,
                               IVP_U_Float_Point *speed_out, IVP_U_Float_Point *rot_out) const
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_Evaluation fp;
-    IVP_Evaluation::Vector cross;
+    IVP_Eval fp;
+    IVP_Eval::Vector cross;
     ivp_core_cross_extended(fp, point_cs, impulse_in_core, cross);
     const IVP_U_Float_Point *inverse = get_inv_rot_inertia();
     for (int axis = 0; axis < 3; ++axis)
     {
-        IVP_Evaluation::Value scaled = fp(cross[axis]) * fp(inverse->k[axis]);
+        IVP_Eval::Value scaled = fp(cross[axis]) * fp(inverse->k[axis]);
         if (axis == 2) scaled = fp.spill_double(scaled);
         rot_out->k[axis] = fp.store_float(scaled);
     }

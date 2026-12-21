@@ -134,14 +134,14 @@ def migrate(statement):
                 return statement
             parts.append(f"{item[1]} = fp({item[2]})")
             if item.end() == len(values[2]):
-                return values[1] + "IVP_Evaluation::Value " + ", ".join(parts) + ";" + values[3]
+                return values[1] + "IVP_Eval::Value " + ", ".join(parts) + ";" + values[3]
             if not values[2].startswith(", ", item.end()):
                 return statement
             pos = item.end() + 2
     vector = VECTOR.fullmatch(statement)
     if vector:
         names = vector[2].replace("[3]", "")
-        return f"{vector[1]}IVP_Evaluation::Vector {names};{vector[3]}"
+        return f"{vector[1]}IVP_Eval::Vector {names};{vector[3]}"
     cross = CROSS.fullmatch(statement)
     if cross:
         return f"{cross[1]}fp.cross({cross[2]}, {cross[3]}, {cross[4]});{cross[5]}"
@@ -159,7 +159,7 @@ def migrate(statement):
     if "IVP_U_Float80" in head:
         if kind != "wide":
             return statement
-        head = head.replace("IVP_U_Float80", "IVP_Evaluation::Value")
+        head = head.replace("IVP_U_Float80", "IVP_Eval::Value")
     if value.startswith("(") and value.endswith(")") and kind == "wide":
         value = value[1:-1]
     if kind == "wide" and re.search(r"\]\s*=\s*$", head):

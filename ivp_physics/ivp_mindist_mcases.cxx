@@ -16,8 +16,8 @@ IVP_FLOAT IVP_Mindist_Minimize_Solver::calc_contact_center_projection(const IVP_
     const IVP_U_Point *b, const IVP_U_Float_Point *normal)
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_Evaluation fp;
-    IVP_Evaluation::Vector differences;
+    IVP_Eval fp;
+    IVP_Eval::Vector differences;
     for (int i = 0; i < 3; ++i)
         differences[i] = fp.store_extended(fp(a->k[i]) - fp(b->k[i]));
     return fp.store_float(fp.dot<1, 2, 0>(differences, normal->k));
@@ -153,9 +153,9 @@ static IVP_FLOAT ivp_pf_signed_distance(const IVP_U_Point *normal,
                                         const IVP_U_Float_Point *face_point)
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_Evaluation fp;
-    const IVP_Evaluation::Value projection = fp.dot<2, 0, 1>(normal->k, point->k);
-    const IVP_Evaluation::Value face = fp.dot<1, 2, 0>(face_point->k, normal->k);
+    IVP_Eval fp;
+    const IVP_Eval::Value projection = fp.dot<2, 0, 1>(normal->k, point->k);
+    const IVP_Eval::Value face = fp.dot<1, 2, 0>(face_point->k, normal->k);
     return fp.store_float(projection - face);
 #else
     return normal->dot_product(point)-normal->dot_product(face_point);
@@ -453,14 +453,14 @@ static bool ivp_kk_better_gradient(const IVP_U_Point *edge, const IVP_U_Point *h
                                    IVP_DOUBLE minimum, IVP_DOUBLE *gradient)
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_Evaluation fp;
-    const IVP_Evaluation::Value delta = fp.dot<1, 2, 0>(edge->k, hesse->k);
+    IVP_Eval fp;
+    const IVP_Eval::Value delta = fp.dot<1, 2, 0>(edge->k, hesse->k);
     const IVP_DOUBLE stored_delta = fp.store_double(delta);
     if (delta >= fp(0.0)) return false;
     const IVP_FLOAT hesse_square = fp.store_float(fp.square<0, 2, 1>(hesse->k));
     const IVP_DOUBLE inverse_hesse = fp.store_double(fp.isqrt(fp(double(hesse_square)), 2));
     const IVP_FLOAT edge_square = fp.store_float(fp.square<2, 1, 0>(edge->k));
-    const IVP_Evaluation::Value value = (fp.isqrt(fp(double(edge_square)), 2) * fp(stored_delta)) * fp(inverse_hesse);
+    const IVP_Eval::Value value = (fp.isqrt(fp(double(edge_square)), 2) * fp(stored_delta)) * fp(inverse_hesse);
     const IVP_DOUBLE stored_gradient = fp.store_double(value);
     if (value >= fp(minimum)) return false;
     *gradient = stored_gradient;

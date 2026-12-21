@@ -21,7 +21,7 @@
 #define IVP_NUMERIC_TEST_EVERY_N 7
 
 #if IVP_VECFPU_SIZE == 1
-typedef IVP_Evaluation IVP_Row_Evaluation;
+typedef IVP_Eval IVP_Row_Evaluation;
 #else
 typedef IVP_Native_Evaluation IVP_Row_Evaluation;
 #endif
@@ -2593,7 +2593,7 @@ IVP_RETURN_TYPE IVP_Great_Matrix_Many_Zero::invert(IVP_Great_Matrix_Many_Zero *d
 #endif
 
 #if IVP_ENABLE_X87_EMULATION
-static inline void ivp_scale_row(IVP_Evaluation &fp, IVP_DOUBLE *row, int size, const IVP_Evaluation::Value &scale)
+static inline void ivp_scale_row(IVP_Eval &fp, IVP_DOUBLE *row, int size, const IVP_Eval::Value &scale)
 {
     for (int i = 0; i < size; ++i)
         row[i] = fp.store_double(scale * fp(row[i]));
@@ -2609,7 +2609,7 @@ IVP_RETURN_TYPE IVP_Incr_L_U_Matrix::normize_row_L(int row_nr)
 		return IVP_FAULT;
 	}
 #if IVP_ENABLE_X87_EMULATION
-    IVP_Evaluation fp;
+    IVP_Eval fp;
     ivp_scale_row(fp, base, n_sub, fp(1.0) / fp(val));
 #else
 	IVP_DOUBLE inv_val = 1.0f / val;
@@ -2630,8 +2630,8 @@ IVP_RETURN_TYPE IVP_Incr_L_U_Matrix::normize_row(int row_nr)
 		return IVP_FAULT;
 	}
 #if IVP_ENABLE_X87_EMULATION
-    IVP_Evaluation fp;
-    const IVP_Evaluation::Value reciprocal = fp(1.0) / fp(val);
+    IVP_Eval fp;
+    const IVP_Eval::Value reciprocal = fp(1.0) / fp(val);
     ivp_scale_row(fp, L_matrix + row_base, n_sub, reciprocal);
     ivp_scale_row(fp, U_matrix + row_base + row_nr + 1, n_sub - row_nr - 1, reciprocal);
 #else

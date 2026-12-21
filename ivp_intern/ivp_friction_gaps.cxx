@@ -32,8 +32,8 @@ IVP_RETURN_TYPE IVP_Friction_Solver::test_gauss_solution_suggestion(IVP_DOUBLE *
 
     int gauss_failed = 0;
 #if IVP_ENABLE_X87_EMULATION
-    IVP_Evaluation fp;
-    const IVP_Evaluation::Value adhesion = fp(IVP_MAX_ADHESION_GAUSS) * fp(l_environment->gravity_scalar);
+    IVP_Eval fp;
+    const IVP_Eval::Value adhesion = fp(IVP_MAX_ADHESION_GAUSS) * fp(l_environment->gravity_scalar);
 #endif
     {
         for (int i = 0; i < total_actives; i++)
@@ -106,8 +106,8 @@ void IVP_Friction_Solver::normize_constraint_equ()
         const IVP_DOUBLE diagonal = dist_change_mat.matrix_values[i * dist_change_mat.aligned_row_len + i];
         if (diagonal > max_diagonal) max_diagonal = diagonal;
     }
-    IVP_Evaluation fp;
-    const IVP_Evaluation::Value matrix_scale = max_diagonal > P_DOUBLE_EPS ? fp(1.0) / fp(max_diagonal) : fp(1.0);
+    IVP_Eval fp;
+    const IVP_Eval::Value matrix_scale = max_diagonal > P_DOUBLE_EPS ? fp(1.0) / fp(max_diagonal) : fp(1.0);
     IVP_DOUBLE max_desired = 0.0;
     for (int i = dist_change_mat.columns - 1; i >= 0; --i)
     {
@@ -301,11 +301,11 @@ IVP_FLOAT IVP_Friction_Solver::do_penalty_step(IVP_FLOAT *impulses,
     // Sweep in opposite directions. Pretension is updated in descending
     // contact order after each sweep, using the new core velocities.
     const int count = contact_info_vector.len();
-    IVP_Evaluation fp;
+    IVP_Eval fp;
 #if IVP_ENABLE_X87_EMULATION
-    const IVP_Evaluation::Value damp = fp(damp_factor), force = fp(force_factor);
+    const IVP_Eval::Value damp = fp(damp_factor), force = fp(force_factor);
 #endif
-    IVP_Evaluation::Value sum_quad_pretension = fp(0.0);
+    IVP_Eval::Value sum_quad_pretension = fp(0.0);
     for (int pass = 0; pass < 2; ++pass)
     {
         const int start = pass ? 0 : count - 1;
@@ -316,9 +316,9 @@ IVP_FLOAT IVP_Friction_Solver::do_penalty_step(IVP_FLOAT *impulses,
             IVP_Impact_Solver_Long_Term *info = contact_info_vector.element_at(i);
             const IVP_DOUBLE delta_velocity = info->get_closing_speed();
 #if IVP_ENABLE_X87_EMULATION
-            const IVP_Evaluation::Value impulse =
+            const IVP_Eval::Value impulse =
                 (fp(delta_velocity) * damp + fp(pretension[i]) * force) * fp(info->virtual_mass);
-            const IVP_Evaluation::Value total = fp(impulses[i]) + impulse;
+            const IVP_Eval::Value total = fp(impulses[i]) + impulse;
             const bool clamped = total < fp(0.0);
             const IVP_DOUBLE applied = clamped ? -impulses[i] : fp.store_double(impulse);
             impulses[i] = clamped ? 0.0f : fp.store_float(total);
@@ -339,7 +339,7 @@ IVP_FLOAT IVP_Friction_Solver::do_penalty_step(IVP_FLOAT *impulses,
         for (int i = count - 1; i >= 0; --i)
         {
             const IVP_DOUBLE delta_velocity = contact_info_vector.element_at(i)->get_closing_speed();
-            const IVP_Evaluation::Value tension = fp(pretension[i]) + fp(delta_velocity);
+            const IVP_Eval::Value tension = fp(pretension[i]) + fp(delta_velocity);
             if (pass && impulses[i])
                 sum_quad_pretension = sum_quad_pretension + (tension * tension);
             pretension[i] = fp.store_float(tension);
@@ -958,11 +958,11 @@ void IVP_Friction_Solver::calc_distance_matrix_column(int current_contact_point_
         if (info->contact_core[which_obj])
         {
 #if IVP_ENABLE_X87_EMULATION
-            IVP_Evaluation fp;
-            IVP_Evaluation::Value rotation = fp.dot_product(rotation_vec, &info->contact_cross_nomal_cs[which_obj]);
+            IVP_Eval fp;
+            IVP_Eval::Value rotation = fp.dot_product(rotation_vec, &info->contact_cross_nomal_cs[which_obj]);
             if (spill_rotation_dot) rotation = fp.spill_double(rotation);
-            const IVP_Evaluation::Value translation = fp.dot_product(translation_vec, &info->surf_normal);
-            const IVP_Evaluation::Value speed_change = fp(factor) * (translation + rotation);
+            const IVP_Eval::Value translation = fp.dot_product(translation_vec, &info->surf_normal);
+            const IVP_Eval::Value speed_change = fp(factor) * (translation + rotation);
             IVP_DOUBLE &element = dist_change_mat.matrix_values[line_num * dist_change_mat.aligned_row_len + current_contact_point_index];
             element = fp.store_double(fp(element) + speed_change);
 #else
@@ -1004,14 +1004,14 @@ int IVP_Friction_Solver::calc_solver_PSI(IVP_Friction_System *fs, int *active_is
         IVP_Impact_Solver_Long_Term *info = contact_info_vector.element_at(i);
         // get closing speed
 #if IVP_ENABLE_X87_EMULATION
-        IVP_Evaluation fp;
+        IVP_Eval fp;
         IVP_DOUBLE dist_velocity = 0.0;
         for (int body = 0; body < 2; ++body)
         {
             const IVP_Core *core = info->contact_core[body];
             if (!core) continue;
             const IVP_DOUBLE rotation = fp.store_double(fp.dot_product(&core->rot_speed, &info->contact_cross_nomal_cs[body]));
-            const IVP_Evaluation::Value closing = fp.dot_product(&core->speed, &info->surf_normal) + fp(rotation);
+            const IVP_Eval::Value closing = fp.dot_product(&core->speed, &info->surf_normal) + fp(rotation);
             dist_velocity = fp.store_double(body == 0 ? closing : fp(dist_velocity) - closing);
         }
         const IVP_DOUBLE distance_off = fp.store_double(fp(ivp_mindist_settings.friction_dist) - fp(info->friction.dist_len));
