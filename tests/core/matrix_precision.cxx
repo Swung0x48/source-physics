@@ -105,6 +105,40 @@ int main()
     }
     CHECK(check_point<IVP_U_Float_Point>() == 0);
     CHECK(check_point<IVP_U_Point>() == 0);
+    {
+        IVP_U_Matrix3 matrix;
+        matrix.init3();
+        matrix.set_elem(0, 1, 2);
+        const IVP_FLOAT a[3] = { 1, 2, 3 }, b[3] = { 4, 5, 6 };
+        IVP_Evaluation eval;
+        IVP_Evaluation::Vector cross;
+        reads = 0;
+        eval.cross(a, b, cross);
+        CHECK(eval.store_double(eval(cross[0])) == -3);
+        CHECK(eval.store_double(eval(cross[1])) == 6);
+        CHECK(eval.store_double(eval(cross[2])) == -3);
+        CHECK(eval.store_double(eval.dot<2, 0, 1>(cross, a)) == 0);
+        CHECK(eval.store_double(eval.square<1, 0, 2>(cross)) == 54);
+        CHECK(eval.store_double(eval.project<false, 0, 2, 1>(&matrix, cross, 0)) == 9);
+        CHECK(eval.store_double(eval.project<true, 2, 1, 0>(&matrix, b, 1)) == 13);
+        const IVP_DOUBLE large = 1.0e30;
+        const IVP_DOUBLE terms[3] = {large, 1, -large}, ones[3] = {1, 1, 1};
+        CHECK(eval.store_double(eval.dot<2, 0, 1>(terms, ones)) == 1);
+        CHECK(eval.store_double(eval.dot<1, 2, 0>(terms, ones)) == 0);
+        for (int steps = 0; steps <= 3; ++steps)
+        {
+            const IVP_Evaluation::Value x = eval(1.0) + eval(0.125);
+            cross[0] = eval.store_extended(eval.isqrt(x, steps));
+#if IVP_ENABLE_X87_EMULATION
+            IVP_X87_Arithmetic reference;
+            const IVP_U_Float80 expected = IVP_Fast_Math::isqrt_extended(reference, 1.125, steps);
+            CHECK(reference.compare(cross[0], expected) == IVP_X87_Arithmetic::EQUAL);
+#else
+            CHECK(cross[0] == IVP_Fast_Math::isqrt(1.125, steps));
+#endif
+        }
+        CHECK(reads == 0);
+    }
 #if IVP_ENABLE_X87_EMULATION
     {
         IVP_X87_Arithmetic fp(IVP_X87_Control::current());
