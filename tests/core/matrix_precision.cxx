@@ -55,6 +55,15 @@ static int check_point()
     CHECK(IVP_Inline_Math::fabsd(p.quad_length() - 1.0) < 1e-6);
 
 #if IVP_ENABLE_X87_EMULATION
+    // A small tangential component breaks the halfway tie in friction easing.
+    const float small = 1.0f / (1 << 28);
+    p.set(small, 0, 0.5f);
+    q.set(small, 0, 1);
+    const IVP_Evaluation::Value delta = eval.dot_product(&p, &q);
+    const IVP_Evaluation::Value initial = eval(0.5f + 0.5f * FLT_EPSILON);
+    CHECK(eval.store_float(initial + delta) == 1.0f + FLT_EPSILON);
+    CHECK(eval.store_float(initial + eval.spill_double(delta)) == 1.0f);
+
     // Z and Y must cancel before the unit X component is accumulated.
     const float large = 1.0e30f;
     p.set(1, -large, large);

@@ -587,8 +587,12 @@ void IVP_Friction_Info_For_Core::set_all_dists_of_obj_neutral()
 void IVP_Contact_Point::ease_the_friction_force(IVP_U_Float_Point *ease_diff_vec)
 {
 	IVP_Impact_Solver_Long_Term *info = tmp_contact_info;
-	this->span_friction_s[0] += ease_diff_vec->dot_product(&info->span_friction_v[0]);
-	this->span_friction_s[1] += ease_diff_vec->dot_product(&info->span_friction_v[1]);
+    IVP_Evaluation fp;
+    for (int i = 0; i < 2; ++i)
+    {
+        const IVP_Evaluation::Value delta = fp.dot_product(ease_diff_vec, &info->span_friction_v[i]);
+        span_friction_s[i] = fp.store_float(fp(span_friction_s[i]) + delta);
+    }
 	return;
 }
 
