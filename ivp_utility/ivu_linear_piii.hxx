@@ -138,14 +138,12 @@ inline void IVP_U_Float_Point::subtract(const IVP_U_Float_Point *v1, const IVP_U
 
 inline IVP_DOUBLE IVP_U_Float_Point::quad_length() const
 {
-    IVP_IF_PREFETCH_ENABLED(IVP_TRUE)
-    {
-        return (k[0] * k[0] + k[1] * k[1] + k[2] * k[2]);
-    }
-    else
-    {
-        return (k[0] * k[0] + k[1] * k[1] + k[2] * k[2]);
-    }
+#if IVP_ENABLE_X87_EMULATION
+    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+    return fp.return_double(ivp_point_square<0, 1, 2>(fp, k));
+#else
+    return ivp_square3<IVP_DOUBLE>(k[0], k[1], k[2]);
+#endif
 }
 
 inline IVP_DOUBLE IVP_U_Float_Point::quad_distance_to(const IVP_U_Float_Point *p) const

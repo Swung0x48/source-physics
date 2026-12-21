@@ -357,6 +357,17 @@ int main()
     CHECK(reads == IVP_ENABLE_X87_EMULATION);
     CHECK(rotation.w == 0.0 && rotation.z == 1.0);
 
+    IVP_U_Float_Point inertia;
+    inertia.set(130.03935241699219f, 130.036865234375f, 0.82603561878204346f);
+    reads = 0;
+    const IVP_DOUBLE quad_inertia = inertia.quad_length();
+    CHECK(reads == IVP_ENABLE_X87_EMULATION);
+    CHECK(quad_inertia > 33820.501 && quad_inertia < 33820.502);
+    reads = 0;
+    const IVP_FLOAT clamped_inertia = (IVP_FLOAT)(inertia.real_length() * 0.03f);
+    CHECK(reads == IVP_ENABLE_X87_EMULATION);
+    CHECK(clamped_inertia == 5.5171051025390625f);
+
     IVP_U_Float_Point angles;
     angles.set(0, 0, 1);
     rotation.set_very_fast_multiple(&angles, 1.0);
@@ -442,6 +453,18 @@ int main()
             basis_col53.init_normized3_col(&axis, IVP_INDEX_Z);
             CHECK(basis_col53.get_elem(1, 0) != basis_col.get_elem(1, 0));
         }
+
+        IVP_U_Quat q1, q2, q_ref, q_inline;
+        IVP_U_Float_Quat qf;
+        q1.x = 0.25; q1.y = -0.5; q1.z = 0.125; q1.w = 1.0 + d;
+        qf.x = 0.125f; qf.y = 0.25f; qf.z = -0.5f; qf.w = 1.0f;
+        q2.x = qf.x; q2.y = qf.y; q2.z = qf.z; q2.w = qf.w;
+        q_ref.set_mult_quat(&q1, &q2);
+        reads = 0;
+        q_inline.inline_set_mult_quat(&q1, &qf);
+        CHECK(reads == 1);
+        CHECK(q_inline.x == q_ref.x && q_inline.y == q_ref.y &&
+              q_inline.z == q_ref.z && q_inline.w == q_ref.w);
     }
     {
         IVP_FPU_Precision_Scope scope(53);

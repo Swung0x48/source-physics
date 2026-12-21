@@ -133,7 +133,12 @@ inline void IVP_U_Float_Point::inline_subtract_and_mult(const IVP_U_Float_Point 
 
 inline IVP_DOUBLE IVP_U_Float_Point::quad_length() const
 {
-    return ivp_square3(k[0], k[1], k[2]);
+#if IVP_ENABLE_X87_EMULATION
+    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+    return fp.return_double(ivp_point_square<0, 1, 2>(fp, k));
+#else
+    return ivp_square3<IVP_DOUBLE>(k[0], k[1], k[2]);
+#endif
 }
 
 inline IVP_DOUBLE IVP_U_Float_Point::quad_distance_to(const IVP_U_Float_Point *p) const
@@ -313,31 +318,27 @@ inline void IVP_U_Quat::inline_set_mult_quat(const IVP_U_Quat *q1, const IVP_U_Q
 #if IVP_ENABLE_X87_EMULATION
     set_mult_quat(q1, q2);
 #else
-    IVP_U_Quat *res = this;
-    IVP_DOUBLE xx, yy, zz, ww;
-    xx = q1->w * q2->x + q1->x * q2->w + q1->y * q2->z - q1->z * q2->y;
-    yy = q1->w * q2->y + q1->y * q2->w + q1->z * q2->x - q1->x * q2->z;
-    zz = q1->w * q2->z + q1->z * q2->w + q1->x * q2->y - q1->y * q2->x;
-    ww = q1->w * q2->w - q1->x * q2->x - q1->y * q2->y - q1->z * q2->z;
-    res->x = xx;
-    res->y = yy;
-    res->z = zz;
-    res->w = ww;
+    // Preserve the accumulation order and alias safety of RVA 0x1E7C0.
+    const IVP_DOUBLE yy = q1->w * q2->y + q2->w * q1->y + q1->z * q2->x - q2->z * q1->x;
+    const IVP_DOUBLE ww = q1->w * q2->w - q1->x * q2->x - q1->y * q2->y - q1->z * q2->z;
+    const IVP_DOUBLE xx = q1->x * q2->w + q2->z * q1->y + q1->w * q2->x - q1->z * q2->y;
+    const IVP_DOUBLE zz = q1->w * q2->z + q1->x * q2->y + q1->z * q2->w - q2->x * q1->y;
+    x = xx;
+    y = yy;
+    z = zz;
+    w = ww;
 #endif
 }
 
 inline void IVP_U_Quat::inline_set_mult_quat(const IVP_U_Quat *q1, const IVP_U_Float_Quat *q2)
 {
-    IVP_U_Quat *res = this;
-    IVP_DOUBLE xx, yy, zz, ww;
-    xx = q1->w * q2->x + q1->x * q2->w + q1->y * q2->z - q1->z * q2->y;
-    yy = q1->w * q2->y + q1->y * q2->w + q1->z * q2->x - q1->x * q2->z;
-    zz = q1->w * q2->z + q1->z * q2->w + q1->x * q2->y - q1->y * q2->x;
-    ww = q1->w * q2->w - q1->x * q2->x - q1->y * q2->y - q1->z * q2->z;
-    res->x = xx;
-    res->y = yy;
-    res->z = zz;
-    res->w = ww;
+    // Fix UB on cast IVP_U_Float_Quat -> IVP_U_Quat
+    IVP_U_Quat q3;
+    q3.x = q2->x;
+    q3.y = q2->y;
+    q3.z = q2->z;
+    q3.w = q2->w;
+    this->inline_set_mult_quat(q1, &q3);
 }
 
 void IVP_U_Quat::normize_correct_step(int steps)
