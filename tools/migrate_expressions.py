@@ -10,52 +10,72 @@ import re
 import sys
 
 OPS = {"add": "+", "subtract": "-", "multiply": "*", "divide": "/"}
-CALL = re.compile(r"\bfp\.(load|add|subtract|multiply|divide|absolute)\(")
-ATOM = re.compile(r"(?:\*?\w+(?:\[\w+\])+|-?(?:\d+(?:\.\d*)?f?|\w+))")
+CALL = re.compile(r"\bfp\.(load|add|subtract|multiply|divide|absolute|compare|"
+                  r"store_float|store_double|return_float|return_double)\(")
+ACCESS = r"[A-Za-z_]\w*(?:(?:->|\.)\w+|\[\w+(?: [+-] \d+)?\])*"
+ATOM = re.compile(rf"-?(?:{ACCESS}|\d+(?:\.\d*)?(?:[eE][+-]?\d+)?f?)")
+PREFIX = re.compile(rf"\s*(?:return\s+|(?:(?:const\s+)?(?:IVP_U_Float80|IVP_DOUBLE|IVP_FLOAT|bool)\s+)?"
+                    rf"{ACCESS}\s*=\s*)")
+RELATION = re.compile(r"\s*==\s*IVP_X87_Arithmetic::(LESS|GREATER)\b")
 
 
 def parse(line, start):
     call = CALL.match(line, start)
     if not call:
         leaf = ATOM.match(line, start)
-        if not leaf:
+        if not leaf or ".value" in leaf.group():
             raise ValueError
-        return leaf.group(), leaf.end()
+        return leaf.group(), leaf.end(), "atom"
     name = call[1]
-    left, pos = parse(line, call.end())
-    if name in OPS:
-        if line[pos:pos + 2] != ", ":
+    left, pos, kind = parse(line, call.end())
+    if kind == "comparison":
+        raise ValueError
+    if name in OPS or name == "compare":
+        if line[pos:pos + 2] != ", " or kind == "scalar":
             raise ValueError
-        right, pos = parse(line, pos + 2)
-        value = f"({left} {OPS[name]} {right})"
-    else:
-        value = f"fp({left})" if name == "load" else f"fp.absolute({left})"
+        right, pos, right_kind = parse(line, pos + 2)
+        if right_kind not in ("atom", "wide"):
+            raise ValueError
     if line[pos:pos + 1] != ")":
         raise ValueError
-    return value, pos + 1
+    pos += 1
+    if name == "compare":
+        relation = RELATION.match(line, pos)
+        if not relation:
+            raise ValueError
+        op = "<" if relation[1] == "LESS" else ">"
+        return f"{left} {op} {right}", relation.end(), "comparison"
+    if name in OPS:
+        return f"({left} {OPS[name]} {right})", pos, "wide"
+    if name == "load":
+        if kind not in ("atom", "scalar"):
+            raise ValueError
+        return f"fp({left})", pos, "wide"
+    if kind == "scalar":
+        raise ValueError
+    return f"fp.{name}({left})", pos, "wide" if name == "absolute" else "scalar"
 
 
-def migrate(line):
-    # Never rewrite part of a rejected expression or reorder side effects.
-    if not CALL.search(line) or re.search(r"\+\+|--|\\|\.value\b|[.>]\s*fp\.", line):
-        return line
-    if not line.rstrip().endswith(";") or line.count(";") != 1:
-        return line
-    if re.search(r"\bfp\.(?!(?:load|add|subtract|multiply|divide|absolute|store_double|return_double)\()", line):
-        return line
-    parts = []
-    pos = 0
+def migrate(statement):
+    # Match the entire RHS. Never translate part of a rejected expression.
+    prefix = PREFIX.match(statement)
+    if not prefix or not CALL.match(statement, prefix.end()):
+        return statement
+    expr = re.sub(r"\s+", " ", statement[prefix.end():].rstrip()).replace("( ", "(")
     try:
-        while True:
-            call = CALL.search(line, pos)
-            if not call:
-                break
-            parts.append(line[pos:call.start()])
-            value, pos = parse(line, call.start())
-            parts.append(value)
+        value, end, kind = parse(expr, 0)
     except ValueError:
-        return line
-    return "".join(parts) + line[pos:]
+        return statement
+    if expr[end:] != ";":
+        return statement
+    head = prefix.group()
+    if "IVP_U_Float80" in head:
+        if kind != "wide":
+            return statement
+        head = head.replace("IVP_U_Float80", "IVP_Evaluation::Value")
+    if value.startswith("(") and value.endswith(")") and kind == "wide":
+        value = value[1:-1]
+    return head + value + ";" + statement[statement.rindex(";") + 1:]
 
 
 def preview(source):
@@ -66,11 +86,22 @@ def preview(source):
     spans = blocked.finditer(source)
     match = next(spans, None)
     pos = 0
+    pending = ""
     for line in source.splitlines(True):
         pos += len(line)
-        yield line if match and match.start() < pos else migrate(line)
+        if (match and match.start() < pos) or "\\" in line:
+            yield pending + line
+            pending = ""
+        elif pending or CALL.search(line):
+            pending += line
+            if ";" in line or pending.count("(") <= pending.count(")"):
+                yield migrate(pending)
+                pending = ""
+        else:
+            yield line
         while match and match.end() <= pos:
             match = next(spans, None)
+    yield pending
 
 
 def main():

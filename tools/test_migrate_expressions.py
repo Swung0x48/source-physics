@@ -13,6 +13,22 @@ class ExpressionTest(unittest.TestCase):
             source = f"sum = fp.add(fp.load(x), {operand});\n"
             self.assertEqual("".join(preview(source)), source)
 
+    def test_multiline_spill_and_member_load(self):
+        source = ("const IVP_U_Float80 v = fp.multiply(\n"
+                  "    fp.load(p->speed.k[i]), fp.load(fp.store_float(x)));\n")
+        self.assertEqual("".join(preview(source)),
+                         "const IVP_Evaluation::Value v = fp(p->speed.k[i]) * fp(fp.store_float(x));\n")
+
+    def test_only_ordered_strict_comparisons(self):
+        for relation, op in (("GREATER", ">"), ("LESS", "<")):
+            source = f"return fp.compare(x, fp.load(0.0)) == IVP_X87_Arithmetic::{relation};"
+            self.assertEqual("".join(preview(source)), f"return x {op} fp(0.0);")
+        for source in ("return fp.compare(x, y) != IVP_X87_Arithmetic::LESS;",
+                       "return fp.compare(x, y) == IVP_X87_Arithmetic::UNORDERED;",
+                       "x = fp.multiply(fp.store_float(y), z);",
+                       "x = fp.load(fp.add(a, b));", "x = fp.add(fp.load(a),\n    p->next());"):
+            self.assertEqual("".join(preview(source)), source)
+
     def test_skip_non_code(self):
         stmt = "x = fp.load(a);\n"
         for prefix in ("/*\n" + stmt + "*/\n", '#define CALL \\\n' + stmt,

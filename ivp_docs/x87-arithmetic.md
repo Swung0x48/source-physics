@@ -292,7 +292,11 @@ python tools/test_migrate_expressions.py
 python tools/migrate_expressions.py --patch rows.patch ivp_physics/ivp_great_matrix.cxx
 ```
 
-The tool translates simple single-line nested arithmetic calls on `fp`.
+The tool translates complete assignment and return expressions, including
+multiline arithmetic, member loads, float and double spills, and explicit
+LESS or GREATER equality checks. It preserves unordered and negated tests
+for manual review. It changes local wide declarations with matching
+initializers but leaves the context and platform guards to the caller.
 It does not resolve C++ types or prove operand purity. Review aliases,
 volatile reads and evaluation order. Convert the context and temporaries,
 check comparisons including unordered results, and merge matching branches
