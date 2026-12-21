@@ -174,6 +174,20 @@ int main()
 #endif
 #if IVP_ENABLE_X87_EMULATION && !defined(IVP_NO_DOUBLE)
     {
+        IVP_U_Float_Point left, right;
+        IVP_U_Point difference;
+        left.set(16777216.0f, -16777216.0f, 1.0f);
+        right.set(-1.0f, 1.0f, 0.25f);
+        reads = 0;
+        difference.subtract(&left, &right);
+        CHECK(reads == 1);
+        CHECK(difference.k[0] == 16777217.0 && difference.k[1] == -16777217.0);
+        CHECK(difference.k[2] == 0.75);
+        IVP_FPU_Precision_Scope scope(24);
+        difference.subtract(&left, &right);
+        CHECK(difference.k[0] == 16777216.0 && difference.k[1] == -16777216.0);
+    }
+    {
         IVP_FPU_Precision_Scope scope(24);
         IVP_U_Quat q;
         q.w = 0.9995005f;

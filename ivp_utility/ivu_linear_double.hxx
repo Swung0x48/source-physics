@@ -314,7 +314,12 @@ inline void IVP_U_Point::subtract(const IVP_U_Point *v1, const IVP_U_Point *v2)
 
 inline void IVP_U_Point::subtract(const IVP_U_Float_Point *v1, const IVP_U_Float_Point *v2)
 {
-    // special conversion vector subtraction: (doubleP) = (floatP) - (floatP)
+    // x87 subtracts the loaded components before the double write-back.
+#if IVP_ENABLE_X87_EMULATION
+    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+    for (int i = 0; i < 3; ++i)
+        k[i] = fp.store_double(fp.subtract(fp.load(v1->k[i]), fp.load(v2->k[i])));
+#else
     IVP_DOUBLE a, b, c;
     a = v1->k[0] - v2->k[0];
     b = v1->k[1] - v2->k[1];
@@ -323,6 +328,7 @@ inline void IVP_U_Point::subtract(const IVP_U_Float_Point *v1, const IVP_U_Float
     k[0] = a;
     k[1] = b;
     k[2] = c;
+#endif
 }
 
 inline void IVP_U_Point::subtract(const IVP_U_Point *v1, const IVP_U_Float_Point *v2)
