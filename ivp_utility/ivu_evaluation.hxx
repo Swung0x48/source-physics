@@ -54,16 +54,21 @@ public:
 };
 
 #if IVP_ENABLE_X87_EMULATION
-class IVP_Evaluation
+// A legacy extended entry point already has a caller-owned environment.
+// Binding Storage by reference keeps its precision, rounding and exception flags.
+template <class Storage>
+class IVP_X87_Evaluation
 {
-    IVP_X87_Arithmetic fp;
+    Storage fp;
 
 public:
     typedef IVP_X87_Value Value;
     // Arrays retain register precision without a context pointer per component.
     typedef IVP_U_Float80 Vector[3];
 
-    IVP_Evaluation() : fp(IVP_X87_Control::current()) {}
+    IVP_X87_Evaluation() : fp(IVP_X87_Control::current()) {}
+    explicit IVP_X87_Evaluation(IVP_X87_Arithmetic &context) : fp(context) {}
+    IVP_X87_Arithmetic &context() { return fp; }
     template <class T> Value operator()(T x) { return Value(fp, x); }
     Value absolute(const Value &x) { return Value(fp, fp.absolute(x.value)); }
     Value square_root(const Value &x) { return Value(fp, fp.square_root(x.value)); }
@@ -103,6 +108,11 @@ public:
     IVP_FLOAT return_float(const Value &x) { return fp.return_float(x.value); }
     IVP_DOUBLE store_double(const Value &x) { return fp.store_double(x.value); }
     IVP_DOUBLE return_double(const Value &x) { return fp.return_double(x.value); }
+};
+class IVP_Evaluation : public IVP_X87_Evaluation<IVP_X87_Arithmetic>
+{
+public:
+    typedef IVP_X87_Evaluation<IVP_X87_Arithmetic &> Borrowed;
 };
 #else
 typedef IVP_Native_Evaluation IVP_Evaluation;

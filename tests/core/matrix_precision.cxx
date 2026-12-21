@@ -20,6 +20,14 @@ static void write_control_word(unsigned short word)
 
 #define CHECK(condition) do { if (!(condition)) { printf("Failed at line %d: %s\n", __LINE__, #condition); return 1; } } while (0)
 
+#if IVP_ENABLE_X87_EMULATION
+static IVP_U_Float80 extended_difference(IVP_X87_Arithmetic &context, double a, double b)
+{
+    IVP_Evaluation::Borrowed fp(context);
+    return fp.store_extended(fp(1.0) - fp(a) * fp(b));
+}
+#endif
+
 template <class Point>
 static int check_point()
 {
@@ -101,6 +109,11 @@ int main()
         const double d = 1.0 / 134217728.0;
         sum = eval(1.0) - eval(1.0 + d) * eval(1.0 - d);
         CHECK(eval.store_double(sum) == d * d);
+        CHECK(eval.store_double(eval(extended_difference(eval.context(), 1.0 + d, 1.0 - d))) == d * d);
+        IVP_X87_Arithmetic narrow(IVP_X87_Arithmetic::PRECISION_53);
+        CHECK(narrow.store_double(extended_difference(narrow, 1.0 + d, 1.0 - d)) == 0.0);
+        CHECK(narrow.get_exception_flags() & IVP_X87_Arithmetic::EXCEPTION_INEXACT_RESULT);
+        CHECK(reads == 1);
 #endif
     }
     CHECK(check_point<IVP_U_Float_Point>() == 0);
