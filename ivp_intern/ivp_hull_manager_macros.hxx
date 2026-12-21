@@ -35,14 +35,14 @@ void IVP_Hull_Manager::check_hull_synapses(IVP_Environment *pEnv)
 void IVP_Hull_Manager::increase_hull_by_x(IVP_Time t_now, IVP_FLOAT delta_time, IVP_FLOAT gradient_, IVP_FLOAT center_gradient_)
 {
     IVP_FLOAT dt = t_now - last_vpsi_time;
-    hull_value_last_vpsi += gradient * dt;
-    hull_center_value_last_vpsi += center_gradient * dt;
+    IVP_Eval fp;
+    hull_value_last_vpsi = fp.store_float(fp(hull_value_last_vpsi) + fp(gradient) * fp(dt));
+    hull_center_value_last_vpsi = fp.store_float(fp(hull_center_value_last_vpsi) + fp(center_gradient) * fp(dt));
     last_vpsi_time = t_now;
-    gradient = gradient_ * IVP_HULL_MANAGER_GRADIENT_FACTOR;
+    gradient = fp.store_float(fp(gradient_) * fp(IVP_HULL_MANAGER_GRADIENT_FACTOR));
     center_gradient = center_gradient_;
 
-    IVP_FLOAT delta = delta_time * gradient;
-    hull_value_next_psi = hull_value_last_vpsi + delta;
+    hull_value_next_psi = fp.store_float(fp(hull_value_last_vpsi) + fp(delta_time) * fp(gradient));
     IVP_ASSERT(hull_value_next_psi >= 0.0f);
 }
 

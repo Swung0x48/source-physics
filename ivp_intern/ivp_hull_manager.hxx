@@ -7,6 +7,7 @@ class IVP_Real_Object;
 class IVP_Listener_Hull;
 
 #include <ivu_min_list.hxx>
+#include <ivu_evaluation.hxx>
 #include <ivp_listener_hull.hxx>
 
 #define IVP_MAX_TIME_WITHOUT_RESET 10.0f          /* seconds */
@@ -47,15 +48,18 @@ public:
 
     IVP_FLOAT get_angular_hull_time(IVP_Time current_time)
     {
-        return (current_time - last_vpsi_time) * (gradient - center_gradient) + (hull_value_last_vpsi - hull_center_value_last_vpsi);
+        IVP_Eval fp;
+        return fp.return_float(fp(current_time - last_vpsi_time) * (fp(gradient) - fp(center_gradient)) + (fp(hull_value_last_vpsi) - fp(hull_center_value_last_vpsi)));
     }
 
     void init_hull_for_simulation() {}
     void reset_time(IVP_Time offset);
     void exit_hull_for_simulation(IVP_Time t_now)
     {
-        hull_value_last_vpsi += gradient * (t_now - last_vpsi_time);
-        hull_center_value_last_vpsi += center_gradient * (t_now - last_vpsi_time);
+        IVP_Eval fp;
+        const IVP_Eval::Value dt = fp(t_now - last_vpsi_time);
+        hull_value_last_vpsi = fp.store_float(fp(hull_value_last_vpsi) + fp(gradient) * dt);
+        hull_center_value_last_vpsi = fp.store_float(fp(hull_center_value_last_vpsi) + fp(center_gradient) * dt);
         gradient = 0.0f;
         center_gradient = 0.0f;
         reset_times();
@@ -82,11 +86,12 @@ public:
 IVP_FLOAT IVP_Hull_Manager::insert_synapse(IVP_Listener_Hull *syn, IVP_Time t_now, IVP_DOUBLE delta_valid_hull_time)
 {
     IVP_FLOAT dt = t_now - last_vpsi_time;
-    IVP_FLOAT val = hull_value_last_vpsi + gradient * dt;
-    syn->minlist_index = sorted_synapses.add((void *)syn, val + delta_valid_hull_time);
+    IVP_Eval fp;
+    IVP_FLOAT val = fp.store_float(fp(hull_value_last_vpsi) + fp(gradient) * fp(dt));
+    syn->minlist_index = sorted_synapses.add((void *)syn, fp.store_float(fp(val) + fp(delta_valid_hull_time)));
 
     // sorted_synapses.check();
-    return (hull_value_last_vpsi - hull_center_value_last_vpsi) + (gradient - center_gradient) * dt;
+    return fp.return_float((fp(hull_value_last_vpsi) - fp(hull_center_value_last_vpsi)) + (fp(gradient) - fp(center_gradient)) * fp(dt));
 }
 
 IVP_FLOAT IVP_Hull_Manager::insert_lazy_synapse(IVP_Listener_Hull *syn, IVP_Time /*t_now*/, IVP_DOUBLE delta_valid_hull_time)
@@ -126,8 +131,9 @@ void IVP_Hull_Manager::update_synapse(IVP_Listener_Hull *syn, IVP_Time t_now, IV
 {
     sorted_synapses.remove_minlist_elem(syn->minlist_index);
     IVP_FLOAT dt = t_now - this->last_vpsi_time;
-    IVP_FLOAT val = hull_value_last_vpsi + gradient * dt;
-    syn->minlist_index = sorted_synapses.add((void *)syn, val + delta_valid_hull_time);
+    IVP_Eval fp;
+    IVP_FLOAT val = fp.store_float(fp(hull_value_last_vpsi) + fp(gradient) * fp(dt));
+    syn->minlist_index = sorted_synapses.add((void *)syn, fp.store_float(fp(val) + fp(delta_valid_hull_time)));
 }
 
 void IVP_Hull_Manager::update_lazy_synapse(IVP_Listener_Hull *syn, IVP_Time /*t_now*/, IVP_DOUBLE delta_valid_hull_time)

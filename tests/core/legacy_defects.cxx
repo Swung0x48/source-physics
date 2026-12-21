@@ -165,6 +165,40 @@ static int test_hull_check_budget()
         CHECK(queue_empty);
         CHECK(deferred_events_fired);
     }
+#if IVP_ENABLE_X87_EMULATION
+    {
+        // Keep gradient * dt unrounded before accumulating into hull_value_last_vpsi.
+        const IVP_FLOAT base_hull = 3.36657453f;
+        const IVP_FLOAT dt = 0.0151515156f;
+        const IVP_FLOAT grad_in = 3.3984127044677734f;
+        const IVP_FLOAT center_grad = 3.398446798324585f;
+        for (int pass = 0; pass < 2; ++pass)
+        {
+            IVP_Environment *environment = make_environment("hull-precision-test");
+            IVP_Material_Simple material(0.5, 0.0);
+            IVP_Hull_Manager *manager =
+                make_ball(environment, &material, 0.0, 0.0, 0.0, IVP_FALSE)->get_hull_manager();
+            const IVP_Time now = environment->get_current_time();
+            manager->jump_add_hull(base_hull, base_hull);
+            manager->increase_hull_by_x(now, dt, grad_in, center_grad);
+            if (pass == 0)
+            {
+                manager->increase_hull_by_x(now + dt, dt, 0.0f, 0.0f);
+            }
+            else
+            {
+                IVP_FPU_Precision_Scope scope(24);
+                manager->increase_hull_by_x(now + dt, dt, 0.0f, 0.0f);
+            }
+            const IVP_FLOAT hull = manager->get_current_hull_time();
+            const IVP_FLOAT center = manager->get_current_center_hull_time();
+            delete environment;
+            const IVP_FLOAT expected = pass == 0 ? 3.4180662631988525f : 3.4180660247802734f;
+            CHECK(hull == expected);
+            CHECK(center == expected);
+        }
+    }
+#endif
     return 0;
 }
 
