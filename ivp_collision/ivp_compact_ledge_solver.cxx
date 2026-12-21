@@ -7,9 +7,7 @@
 
 #include <ivp_physics.hxx>
 #include <ivu_float.hxx>
-#if IVP_ENABLE_X87_EMULATION
-#include <ivu_x87.hxx>
-#endif
+#include <ivu_evaluation.hxx>
 #include <ivu_hash.hxx>
 
 #include <ivp_cache_ledge_point.hxx>
@@ -255,23 +253,20 @@ void IVP_Compact_Ledge_Solver::calc_radius_to_given_center(const IVP_Compact_Sur
 static void ivp_transform_collision_point(const IVP_U_Float_Point *point,
     const IVP_U_Matrix *forward, const IVP_U_Matrix *inverse, IVP_U_Point *output)
 {
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    IVP_U_Float80 translated[3];
+    IVP_Evaluation fp;
+    IVP_Evaluation::Vector translated;
     for (int axis = 0; axis < 3; ++axis)
     {
-        IVP_U_Float80 sum = fp.multiply(fp.load(forward->get_elem(axis, 0)), fp.load(point->k[0]));
-        if (axis != 2) sum = fp.load(fp.store_double(sum));
-        sum = fp.add(fp.multiply(fp.load(forward->get_elem(axis, 1)), fp.load(point->k[1])), sum);
-        if (axis != 2) sum = fp.load(fp.store_double(sum));
-        sum = fp.add(fp.multiply(fp.load(forward->get_elem(axis, 2)), fp.load(point->k[2])), sum);
-        const IVP_DOUBLE world = fp.store_double(fp.add(sum, fp.load(forward->vv.k[axis])));
-        translated[axis] = fp.subtract(fp.load(world), fp.load(inverse->vv.k[axis]));
+        IVP_Evaluation::Value sum = fp(forward->get_elem(axis, 0)) * fp(point->k[0]);
+        if (axis != 2) sum = fp.spill_double(sum);
+        sum = fp(forward->get_elem(axis, 1)) * fp(point->k[1]) + sum;
+        if (axis != 2) sum = fp.spill_double(sum);
+        sum = fp(forward->get_elem(axis, 2)) * fp(point->k[2]) + sum;
+        const IVP_DOUBLE world = fp.store_double(sum + fp(forward->vv.k[axis]));
+        translated[axis] = fp.store_extended(fp(world) - fp(inverse->vv.k[axis]));
     }
     for (int axis = 0; axis < 3; ++axis)
-    {
-        const IVP_U_Float80 projection = ivp_matrix_projection<true, 2, 1, 0>(fp, inverse, translated, axis);
-        output->k[axis] = fp.store_double(projection);
-    }
+        output->k[axis] = fp.store_double(fp.project<true, 2, 1, 0>(inverse, translated, axis));
 }
 #endif
 

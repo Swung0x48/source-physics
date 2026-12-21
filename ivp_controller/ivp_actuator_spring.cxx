@@ -5,9 +5,7 @@
 #endif
 
 #include <ivp_physics.hxx>
-#if IVP_ENABLE_X87_EMULATION
-#include <ivu_x87.hxx>
-#endif
+#include <ivu_evaluation.hxx>
 #include <ivp_solver_core_reaction.hxx>
 
 #include <ivu_active_value.hxx>
@@ -212,26 +210,21 @@ static void spring_force_vector(const IVP_U_Float_Point *direction,
     IVP_DOUBLE time_step, IVP_U_Float_Point *output)
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_DOUBLE force = fp.store_double(fp.multiply(
-        fp.subtract(fp.load(spring_length), fp.load(rest_length)), fp.load(constant)));
-    const IVP_U_Float80 axial_speed = fp.add(fp.add(
-        fp.multiply(fp.load(direction->k[2]), fp.load(relative->k[2])),
-        fp.multiply(fp.load(direction->k[1]), fp.load(relative->k[1]))),
-        fp.multiply(fp.load(direction->k[0]), fp.load(relative->k[0])));
-    const IVP_U_Float80 axial = fp.multiply(fp.subtract(fp.load(force),
-        fp.multiply(axial_speed, fp.load(damping))), fp.load(time_step));
-    const IVP_U_Float80 lateral = fp.negate(fp.multiply(fp.load(lateral_damping), fp.load(time_step)));
-    IVP_U_Float80 components[3];
+    IVP_Evaluation fp;
+    const IVP_DOUBLE force = fp.store_double((fp(spring_length) - fp(rest_length)) * fp(constant));
+    const IVP_Evaluation::Value axial_speed = fp.dot<2, 1, 0>(direction->k, relative->k);
+    const IVP_Evaluation::Value axial = (fp(force) - axial_speed * fp(damping)) * fp(time_step);
+    const IVP_Evaluation::Value lateral = -(fp(lateral_damping) * fp(time_step));
+    IVP_FLOAT components[3];
     for (int i = 0; i < 3; ++i)
     {
-        components[i] = fp.multiply(fp.load(direction->k[i]), axial);
-        if (i != 2) components[i] = fp.load(fp.store_float(components[i]));
-        components[i] = fp.add(fp.multiply(fp.load(relative->k[i]), lateral), components[i]);
-        if (i != 0) components[i] = fp.load(fp.store_double(components[i]));
+        IVP_Evaluation::Value value = fp(direction->k[i]) * axial;
+        if (i != 2) value = fp.spill_float(value);
+        value = fp(relative->k[i]) * lateral + value;
+        if (i != 0) value = fp.spill_double(value);
+        components[i] = fp.store_float(value);
     }
-    for (int i = 0; i < 3; ++i)
-        output->k[i] = fp.store_float(components[i]);
+    output->set(components[0], components[1], components[2]);
 #else
     IVP_DOUBLE force=(spring_length-rest_length)*constant;
     force-=damping*direction->dot_product(relative);

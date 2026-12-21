@@ -12,7 +12,7 @@
 
 #define DEBUG_IF if (ctr > 0)
 
-#include <ivu_float.hxx>
+#include <ivu_evaluation.hxx>
 
 #include <ivp_clustering_longrange.hxx>
 #include <ivp_clustering_lrange_hash.hxx>
@@ -661,12 +661,12 @@ void IVP_OV_Tree_Manager::expand_tree(const IVP_OV_Node *new_node)
 static inline bool ivp_ov_separated(const IVP_OV_Element *a, const IVP_OV_Element *b)
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    IVP_U_Float80 delta[3];
+    IVP_Evaluation fp;
+    IVP_Evaluation::Vector delta;
     for (int axis = 0; axis < 3; ++axis)
-        delta[axis] = fp.subtract(fp.load(a->center.k[axis]), fp.load(b->center.k[axis]));
-    const IVP_U_Float80 radius = fp.add(fp.load(b->radius), fp.load(a->radius));
-    return fp.compare(ivp_point_square<0, 1, 2>(fp, delta), fp.multiply(radius, radius)) == IVP_X87_Arithmetic::GREATER;
+        delta[axis] = fp.store_extended(fp(a->center.k[axis]) - fp(b->center.k[axis]));
+    const IVP_Evaluation::Value radius = fp(b->radius) + fp(a->radius);
+    return fp.square<0, 1, 2>(delta) > (radius * radius);
 #else
     const IVP_DOUBLE distance = a->center.quad_distance_to(&b->center);
     const IVP_DOUBLE radius = b->radius + a->radius;
