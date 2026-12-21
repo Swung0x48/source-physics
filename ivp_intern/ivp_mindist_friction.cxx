@@ -522,13 +522,13 @@ void IVP_Contact_Point::recalc_friction_s_vals()
         {                                        // && !core0->pinned){ //@@CBPIN
 
             const IVP_U_Matrix *m_world_f_core = core0->get_m_world_f_core_PSI();
-            const IVP_DOUBLE px=info->contact_point_ws.k[0]-m_world_f_core->vv.k[0];
-            const IVP_DOUBLE py=info->contact_point_ws.k[1]-m_world_f_core->vv.k[1];
-            const IVP_DOUBLE pz=info->contact_point_ws.k[2]-m_world_f_core->vv.k[2];
-            info->contact_point_cs[0].set(
-                m_world_f_core->get_elem(1,0)*py+m_world_f_core->get_elem(2,0)*pz+m_world_f_core->get_elem(0,0)*px,
-                m_world_f_core->get_elem(1,1)*py+m_world_f_core->get_elem(2,1)*pz+m_world_f_core->get_elem(0,1)*px,
-                m_world_f_core->get_elem(1,2)*py+m_world_f_core->get_elem(2,2)*pz+m_world_f_core->get_elem(0,2)*px);
+            IVP_Evaluation fp;
+            IVP_Evaluation::Vector translated;
+            for (int axis = 0; axis < 3; ++axis)
+                translated[axis] = fp.store_extended(fp(info->contact_point_ws.k[axis]) - fp(m_world_f_core->vv.k[axis]));
+            // Preserve the contact projection's Y, Z, X accumulation order.
+            for (int axis = 0; axis < 3; ++axis)
+                info->contact_point_cs[0].k[axis] = fp.store_float(fp.project<true, 1, 2, 0>(m_world_f_core, translated, axis));
 
             // RVA 0x1F860 keeps the transformed normal's x component in x87;
             // y/z are float spills. Rounding x first cancels the small torque
