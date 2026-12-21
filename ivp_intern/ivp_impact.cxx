@@ -275,23 +275,14 @@ void IVP_Impact_Solver::do_rescue_push(IVP_U_Float_Point *push_dir_norm, IVP_BOO
 	translation.set(&trans_speed[1]);
 	core[1]->get_surface_speed_on_test(obj_point[1], &translation, &rotation, &world_speed1);
 
-#if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    IVP_U_Float80 relative[3];
-    for (int axis = 0; axis < 3; ++axis)
-        relative[axis] = fp.subtract(fp.load(world_speed1.k[axis]), fp.load(world_speed0.k[axis]));
-    IVP_U_Float80 velocity = ivp_point_dot<2, 1, 0>(fp, relative, diff_vec_world.k);
-    if (panic_mode == IVP_TRUE && fp.compare(velocity, fp.load(0.0)) == IVP_X87_Arithmetic::GREATER)
-        velocity = fp.load(0.0);
-    IVP_DOUBLE desired_velo_change = fp.store_double(fp.subtract(fp.load(rescue_speed_impact_solver), velocity));
-#else
-    IVP_DOUBLE dist_velocity=
-        (IVP_DOUBLE(world_speed1.k[2])-world_speed0.k[2])*diff_vec_world.k[2]
-        +(IVP_DOUBLE(world_speed1.k[1])-world_speed0.k[1])*diff_vec_world.k[1]
-        +(IVP_DOUBLE(world_speed1.k[0])-world_speed0.k[0])*diff_vec_world.k[0];
-    if(panic_mode==IVP_TRUE && dist_velocity>0.0) dist_velocity=0.0;
-    IVP_DOUBLE desired_velo_change=rescue_speed_impact_solver-dist_velocity;
-#endif
+    IVP_Evaluation fp;
+    IVP_Evaluation::Value velocity =
+        (fp(world_speed1.k[2]) - fp(world_speed0.k[2])) * fp(diff_vec_world.k[2])
+        + (fp(world_speed1.k[1]) - fp(world_speed0.k[1])) * fp(diff_vec_world.k[1])
+        + (fp(world_speed1.k[0]) - fp(world_speed0.k[0])) * fp(diff_vec_world.k[0]);
+    if (panic_mode == IVP_TRUE && velocity > fp(0.0))
+        velocity = fp(0.0);
+    IVP_DOUBLE desired_velo_change = fp.store_double(fp(rescue_speed_impact_solver) - velocity);
 
 	if (desired_velo_change < 0.0f)
 	{

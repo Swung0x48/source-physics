@@ -24,11 +24,11 @@
 static IVP_DOUBLE ivp_event_distance(IVP_FLOAT gap, IVP_FLOAT radius, IVP_FLOAT scale = 1.0f)
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    IVP_U_Float80 offset = fp.load(radius);
+    IVP_Evaluation fp;
+    IVP_Evaluation::Value offset = fp(radius);
     if (scale != 1.0f)
-        offset = fp.multiply(offset, fp.load(scale));
-    return fp.store_double(fp.add(fp.load(gap), offset));
+        offset = offset * fp(scale);
+    return fp.store_double(fp(gap) + offset);
 #else
     return gap + radius * scale;
 #endif
@@ -54,25 +54,25 @@ IVP_DOUBLE IVP_3D_Solver_PF_COLL::get_value(IVP_U_Matrix *A_w_f_c, IVP_U_Matrix 
     A_w_f_c->vmult4(&t->point_object, &point_world);
 
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    IVP_U_Float80 plane[3], normal[3], difference[3];
+    IVP_Evaluation fp;
+    IVP_Evaluation::Vector normal, difference;
     for (int axis = 0; axis < 3; ++axis)
     {
-        IVP_U_Float80 sum = fp.multiply(fp.load(B_w_f_c->get_elem(axis, 0)), fp.load(point_of_area_object.k[0]));
-        if (axis != 2) sum = fp.load(fp.store_double(sum));
-        sum = fp.add(fp.multiply(fp.load(B_w_f_c->get_elem(axis, 1)), fp.load(point_of_area_object.k[1])), sum);
-        if (axis != 2) sum = fp.load(fp.store_double(sum));
-        sum = fp.add(fp.multiply(fp.load(B_w_f_c->get_elem(axis, 2)), fp.load(point_of_area_object.k[2])), sum);
-        plane[axis] = fp.add(sum, fp.load(B_w_f_c->vv.k[axis]));
-        if (axis != 2) plane[axis] = fp.load(fp.store_double(plane[axis]));
-        const IVP_U_Float80 component = axis == 2 ?
-            ivp_matrix_projection<false, 1, 0, 2>(fp, B_w_f_c, hesse_of_area_object.k, axis) :
-            ivp_matrix_projection<false, 0, 2, 1>(fp, B_w_f_c, hesse_of_area_object.k, axis);
-        normal[axis] = fp.load(fp.store_double(component));
-        difference[axis] = fp.subtract(fp.load(point_world.k[axis]), plane[axis]);
-        if (axis != 2) difference[axis] = fp.load(fp.store_double(difference[axis]));
+        IVP_Evaluation::Value sum = fp(B_w_f_c->get_elem(axis, 0)) * fp(point_of_area_object.k[0]);
+        if (axis != 2) sum = fp.spill_double(sum);
+        sum = fp(B_w_f_c->get_elem(axis, 1)) * fp(point_of_area_object.k[1]) + sum;
+        if (axis != 2) sum = fp.spill_double(sum);
+        sum = fp(B_w_f_c->get_elem(axis, 2)) * fp(point_of_area_object.k[2]) + sum;
+        IVP_Evaluation::Value plane = sum + fp(B_w_f_c->vv.k[axis]);
+        if (axis != 2) plane = fp.spill_double(plane);
+        const IVP_Evaluation::Value component = axis == 2 ?
+            fp.project<false, 1, 0, 2>(B_w_f_c, hesse_of_area_object.k, axis) :
+            fp.project<false, 0, 2, 1>(B_w_f_c, hesse_of_area_object.k, axis);
+        normal[axis] = fp.store_extended(fp.spill_double(component));
+        const IVP_Evaluation::Value delta = fp(point_world.k[axis]) - plane;
+        difference[axis] = fp.store_extended(axis == 2 ? delta : fp.spill_double(delta));
     }
-    return fp.return_double(ivp_point_dot<2, 1, 0>(fp, difference, normal));
+    return fp.return_double(fp.dot<2, 1, 0>(difference, normal));
 #else
     IVP_U_Point hesse_of_area_world, point_of_area_world;
     B_w_f_c->inline_vmult4(&t->point_of_area_object, &point_of_area_world);
@@ -130,16 +130,14 @@ IVP_DOUBLE IVP_3D_Solver_DISTANCE_OF_TWO_POINTS::get_value(IVP_U_Matrix *A_w_f_c
     B_w_f_c->vmult4(&t->B_object, &B_world);
 
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    IVP_U_Float80 difference[3];
+    IVP_Evaluation fp;
+    IVP_Evaluation::Vector difference;
     for (int axis = 0; axis < 3; ++axis)
-        difference[axis] = fp.subtract(fp.load(B_world.k[axis]), fp.load(A_world.k[axis]));
-    const IVP_DOUBLE square = fp.store_double(ivp_point_square<1, 2, 0>(fp, difference));
-    const IVP_U_Float80 projected = fp.multiply(
-        ivp_point_dot<1, 2, 0>(fp, difference, normized_direction_world_at_t0.k), fp.load(1.2f));
-    const IVP_X87_Arithmetic::Relation relation = fp.compare(fp.multiply(fp.absolute(projected), projected), fp.load(square));
-    return fp.return_double(relation == IVP_X87_Arithmetic::LESS || relation == IVP_X87_Arithmetic::UNORDERED ?
-        projected : fp.square_root(fp.load(square)));
+        difference[axis] = fp.store_extended(fp(B_world.k[axis]) - fp(A_world.k[axis]));
+    const IVP_DOUBLE square = fp.store_double(fp.square<1, 2, 0>(difference));
+    const IVP_Evaluation::Value projected = fp.dot<1, 2, 0>(difference, normized_direction_world_at_t0.k) * fp(1.2f);
+    return fp.return_double(fp.absolute(projected) * projected >= fp(square) ?
+        fp.square_root(fp(square)) : projected);
 #else
     IVP_U_Point dir_world;
     dir_world.subtract(&B_world, &A_world);
@@ -218,22 +216,22 @@ IVP_DOUBLE IVP_3D_Solver_PK_KK::get_value(IVP_U_Matrix *A_w_f_c, IVP_U_Matrix *B
 
     IVP_U_Point Lot;
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    IVP_U_Float80 relative[3];
-    for (int axis = 0; axis < 3; ++axis)
-        relative[axis] = fp.subtract(fp.load(P_world.k[axis]), fp.load(K_world.k[axis]));
-    const IVP_U_Float80 x = fp.load(fp.store_double(relative[0])), y = fp.load(fp.store_double(relative[1]));
-    const IVP_U_Float80 z = fp.load(fp.store_double(relative[2]));
-    const IVP_U_Float80 vx = fp.load(K_vec_world.k[0]), vy = fp.load(K_vec_world.k[1]), vz = fp.load(K_vec_world.k[2]);
-    const IVP_U_Float80 cross_x = fp.subtract(fp.multiply(relative[2], vy), fp.multiply(vz, y));
-    const IVP_U_Float80 cross_y = fp.load(fp.store_double(fp.subtract(fp.multiply(vz, x), fp.multiply(z, vx))));
-    const IVP_U_Float80 cross_z = fp.load(fp.store_double(fp.subtract(fp.multiply(y, vx), fp.multiply(vy, x))));
-    const IVP_U_Float80 x_times_z = fp.load(fp.store_double(fp.multiply(vz, cross_x)));
-    Lot.k[0] = fp.store_double(fp.subtract(fp.multiply(cross_y, vz), fp.multiply(cross_z, vy)));
-    Lot.k[1] = fp.store_double(fp.subtract(fp.multiply(cross_z, vx), x_times_z));
-    Lot.k[2] = fp.store_double(fp.subtract(fp.multiply(cross_x, vy), fp.multiply(cross_y, vx)));
+    IVP_Evaluation fp;
+    const IVP_Evaluation::Value x = fp.spill_double(fp(P_world.k[0]) - fp(K_world.k[0]));
+    const IVP_Evaluation::Value y = fp.spill_double(fp(P_world.k[1]) - fp(K_world.k[1]));
+    const IVP_Evaluation::Value relative_z = fp(P_world.k[2]) - fp(K_world.k[2]);
+    const IVP_Evaluation::Value z = fp.spill_double(relative_z);
+    const IVP_Evaluation::Value vx = fp(K_vec_world.k[0]), vy = fp(K_vec_world.k[1]), vz = fp(K_vec_world.k[2]);
+    // Only the first cross component uses the unrounded Z difference.
+    const IVP_Evaluation::Value cross_x = relative_z * vy - vz * y;
+    const IVP_Evaluation::Value cross_y = fp.spill_double(vz * x - z * vx);
+    const IVP_Evaluation::Value cross_z = fp.spill_double(y * vx - vy * x);
+    const IVP_Evaluation::Value x_times_z = fp.spill_double(vz * cross_x);
+    Lot.k[0] = fp.store_double(cross_y * vz - cross_z * vy);
+    Lot.k[1] = fp.store_double(cross_z * vx - x_times_z);
+    Lot.k[2] = fp.store_double(cross_x * vy - cross_y * vx);
     Lot.normize();
-    return fp.return_double(P_ne_vec_world.dot_product_extended(fp, &Lot));
+    return fp.return_double(fp.dot_product(&P_ne_vec_world, &Lot));
 #else
     IVP_U_Point KP;
     KP.subtract(&P_world,&K_world);

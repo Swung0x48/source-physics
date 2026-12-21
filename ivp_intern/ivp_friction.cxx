@@ -270,13 +270,9 @@ IVP_FLOAT IVP_Contact_Point::friction_force_local_constraint_2d(const IVP_Event_
 {
 	IVP_Impact_Solver_Long_Term *info = this->tmp_contact_info;
 	// RVA 0x1B080 keeps this product in x87 until multiplying the double step.
-#if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_X87_Value pressure(fp, now_friction_pressure), friction(fp, real_friction_factor);
-    const IVP_DOUBLE maximum_impulse_force = fp.store_double((pressure * friction * IVP_X87_Value(fp, es->delta_time)).value);
-#else
-	IVP_DOUBLE maximum_impulse_force = IVP_DOUBLE(this->now_friction_pressure) * this->real_friction_factor * es->delta_time;
-#endif
+    IVP_Evaluation fp;
+    const IVP_DOUBLE maximum_impulse_force = fp.store_double(fp(now_friction_pressure) *
+        fp(real_friction_factor) * fp(es->delta_time));
 	if (maximum_impulse_force < P_FLOAT_RES)
 		return 0.0f;
 
@@ -296,21 +292,20 @@ IVP_FLOAT IVP_Contact_Point::friction_force_local_constraint_2d(const IVP_Event_
 	IVP_U_Matrix3 &tpm = tcb.m_velocity_ds_f_impulse_ds;
 	IVP_U_Float_Point impulses;
 #if IVP_ENABLE_X87_EMULATION
-    const IVP_X87_Value inverse_step(fp, es->i_delta_time);
-    const IVP_X87_Value a = IVP_X87_Value(fp, span_friction_s[0]) * inverse_step - IVP_X87_Value(fp, tcb.delta_velocity_ds.k[0]);
-    const IVP_X87_Value b = IVP_X87_Value(fp, span_friction_s[1]) * inverse_step - IVP_X87_Value(fp, tcb.delta_velocity_ds.k[1]);
-    const IVP_X87_Value m00(fp, tpm.get_elem(0, 0)), m01(fp, tpm.get_elem(0, 1)), m11(fp, tpm.get_elem(1, 1));
-    const IVP_X87_Value determinant = m00 * m11 - m01 * m01;
-    const IVP_X87_Arithmetic::Relation relation = fp.compare((determinant * determinant).value, fp.load(1e-38));
-    if (relation == IVP_X87_Arithmetic::LESS || relation == IVP_X87_Arithmetic::UNORDERED) return 0.0f;
+    const IVP_Evaluation::Value inverse_step = fp(es->i_delta_time);
+    const IVP_Evaluation::Value a = fp(span_friction_s[0]) * inverse_step - fp(tcb.delta_velocity_ds.k[0]);
+    const IVP_Evaluation::Value b = fp(span_friction_s[1]) * inverse_step - fp(tcb.delta_velocity_ds.k[1]);
+    const IVP_Evaluation::Value m00 = fp(tpm.get_elem(0, 0)), m01 = fp(tpm.get_elem(0, 1)), m11 = fp(tpm.get_elem(1, 1));
+    const IVP_Evaluation::Value determinant = m00 * m11 - m01 * m01;
+    if (!(determinant * determinant >= fp(1e-38))) return 0.0f;
 
     // Only the final diagonal stays wide through the impulse calculation.
-    const IVP_X87_Value reciprocal = IVP_X87_Value(fp, 1.0) / determinant;
-    const IVP_X87_Value first(fp, fp.store_double((m11 * reciprocal).value));
-    const IVP_X87_Value off_diagonal(fp, fp.store_double(fp.negate((m01 * reciprocal).value)));
-    const IVP_X87_Value last = reciprocal * m00;
-    impulses.k[0] = fp.store_float((off_diagonal * b + first * a).value);
-    impulses.k[1] = fp.store_float((last * b + off_diagonal * a).value);
+    const IVP_Evaluation::Value reciprocal = fp(1.0) / determinant;
+    const IVP_Evaluation::Value first = fp.spill_double(m11 * reciprocal);
+    const IVP_Evaluation::Value off_diagonal = fp.spill_double(-(m01 * reciprocal));
+    const IVP_Evaluation::Value last = reciprocal * m00;
+    impulses.k[0] = fp.store_float(off_diagonal * b + first * a);
+    impulses.k[1] = fp.store_float(last * b + off_diagonal * a);
 #else
     IVP_DOUBLE inv_mat2x2[4];
 	IVP_DOUBLE a = span_friction_s[0] * es->i_delta_time - tcb.delta_velocity_ds.k[0];
@@ -337,16 +332,15 @@ IVP_FLOAT IVP_Contact_Point::friction_force_local_constraint_2d(const IVP_Event_
 #endif
 
 #if IVP_ENABLE_X87_EMULATION && !defined(IVP_NO_DOUBLE)
-    const IVP_X87_Value x(fp, impulses.k[0]), y(fp, impulses.k[1]), limit(fp, maximum_impulse_force);
-    const IVP_X87_Value square = y * y + x * x;
-    const IVP_DOUBLE square_impulse = fp.store_double(square.value);
-    if (fp.compare(square.value, (limit * limit).value) == IVP_X87_Arithmetic::GREATER)
+    const IVP_Evaluation::Value x = fp(impulses.k[0]), y = fp(impulses.k[1]), limit = fp(maximum_impulse_force);
+    const IVP_Evaluation::Value square = y * y + x * x;
+    const IVP_DOUBLE square_impulse = fp.store_double(square);
+    if (square > limit * limit)
     {
         // Preserve isqrt_float's single-precision input and resolution setting.
-        const IVP_U_Float80 input = fp.load(fp.store_float(square.value));
-        const IVP_X87_Value scale = limit * IVP_X87_Value(fp, IVP_Fast_Math::isqrt_extended(fp, input, 2));
-        impulses.k[0] = fp.store_float((x * scale).value);
-        impulses.k[1] = fp.store_float((y * scale).value);
+        const IVP_Evaluation::Value scale = limit * fp.isqrt(fp.spill_float(square), 2);
+        impulses.k[0] = fp.store_float(x * scale);
+        impulses.k[1] = fp.store_float(y * scale);
     }
 #else
 	IVP_DOUBLE square_impulse;
@@ -704,27 +698,24 @@ void IVP_Friction_Solver::ease_two_mindists(IVP_Contact_Point *dist0, IVP_Contac
 
 	IVP_U_Float_Point diff_vec0, diff_vec1;
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_U_Float80 projection0 = world_connection.dot_product_extended(fp, &world_vec0);
-    const IVP_U_Float80 projection1 = fp.multiply(world_connection.dot_product_extended(fp, &world_vec1), fp.load(reverse_factor));
-    IVP_U_Float80 part0[3], part1[3], average[3];
+    IVP_Evaluation fp;
+    const IVP_Evaluation::Value projection0 = fp.dot_product(&world_connection, &world_vec0);
+    const IVP_Evaluation::Value projection1 = fp.dot_product(&world_connection, &world_vec1) * fp(reverse_factor);
+    const IVP_Evaluation::Value factor0 = fp(ease_factor);
+    const IVP_Evaluation::Value factor1 = fp(reverse_factor) * factor0;
     for (int axis = 0; axis < 3; ++axis)
     {
-        part0[axis] = fp.multiply(fp.load(world_connection.k[axis]), projection0);
-        if (axis != 2) part0[axis] = fp.load(fp.store_float(part0[axis]));
-        part1[axis] = fp.load(fp.store_float(fp.multiply(fp.load(world_connection.k[axis]), projection1)));
-        average[axis] = fp.add(part1[axis], part0[axis]);
-        if (axis != 1) average[axis] = fp.load(fp.store_float(average[axis]));
-        average[axis] = fp.multiply(average[axis], fp.load(0.5));
-        if (axis == 2) average[axis] = fp.load(fp.store_double(average[axis]));
-        average[axis] = fp.load(fp.store_float(average[axis]));
-    }
-    const IVP_U_Float80 factor0 = fp.load(ease_factor);
-    const IVP_U_Float80 factor1 = fp.multiply(fp.load(reverse_factor), factor0);
-    for (int axis = 0; axis < 3; ++axis)
-    {
-        diff_vec0.k[axis] = fp.store_float(fp.multiply(fp.subtract(average[axis], part0[axis]), factor0));
-        diff_vec1.k[axis] = fp.store_float(fp.multiply(fp.subtract(average[axis], part1[axis]), factor1));
+        const IVP_Evaluation::Value component = fp(world_connection.k[axis]);
+        IVP_Evaluation::Value part0 = component * projection0;
+        if (axis != 2) part0 = fp.spill_float(part0);
+        const IVP_Evaluation::Value part1 = fp.spill_float(component * projection1);
+        IVP_Evaluation::Value average = part1 + part0;
+        if (axis != 1) average = fp.spill_float(average);
+        average = average * fp(0.5);
+        if (axis == 2) average = fp.spill_double(average);
+        average = fp.spill_float(average);
+        diff_vec0.k[axis] = fp.store_float((average - part0) * factor0);
+        diff_vec1.k[axis] = fp.store_float((average - part1) * factor1);
     }
 #else
 	IVP_U_Float_Point ease_part0, ease_part1;
