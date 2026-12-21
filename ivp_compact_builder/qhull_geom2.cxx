@@ -13,6 +13,7 @@
 */
    
 #include <ivp_physics.hxx>
+#include <ivu_evaluation.hxx>
 #include "qhull_a.hxx"
    
 /*================== functions in alphabetic order ============*/
@@ -300,11 +301,10 @@ void qh_detroundoff (void) {
     construct qm_matrix by subtracting apex from points
     compute determinate
 */
-realT qh_detsimplex(pointT *apex, setT *points, int dim, boolT *nearzero) {
+static coordT **qh_simplex_rows(pointT *apex, setT *points, int dim) {
   pointT *coorda, *coordp, *gmcoord, *point, **pointp;
   coordT **rows;
   int k,  i=0;
-  realT det;
 
   zinc_(Zdetsimplex);
   gmcoord= qh gm_matrix;
@@ -323,11 +323,43 @@ realT qh_detsimplex(pointT *apex, setT *points, int dim, boolT *nearzero) {
                i, dim);
     qh_errexit (qh_ERRqhull, NULL, NULL);
   }
+  return rows;
+}
+
+realT qh_detsimplex(pointT *apex, setT *points, int dim, boolT *nearzero) {
+  coordT **rows = qh_simplex_rows(apex, points, dim);
+  realT det;
   det= qh_determinant (rows, dim, nearzero);
   trace2((qh ferr, "qh_detsimplex: det=%2.2g for point p%d, dim %d, nearzero? %d\n",
 	  det, qh_pointid(apex), dim, *nearzero)); 
   return det;
 } /* detsimplex */
+
+// Win32 compares the returned determinant before rounding the winning value.
+static bool qh_larger_simplex(pointT *point, setT *simplex, int dim, boolT *nearzero, realT *best) {
+#if IVP_ENABLE_X87_EMULATION
+  if (dim == 2 || dim == 3) {
+    coordT **r = qh_simplex_rows(point, simplex, dim);
+    IVP_Evaluation fp;
+    const IVP_Evaluation::Value det = dim == 2
+        ? det2_(fp(r[0][0]), fp(r[0][1]), fp(r[1][0]), fp(r[1][1]))
+        : det3_(fp(r[0][0]), fp(r[0][1]), fp(r[0][2]),
+                fp(r[1][0]), fp(r[1][1]), fp(r[1][2]),
+                fp(r[2][0]), fp(r[2][1]), fp(r[2][2]));
+    const IVP_Evaluation::Value magnitude = fp.absolute(det);
+    if (!(magnitude > fp(*best)))
+      return false;
+    *nearzero = magnitude < fp(qh NEARzero[dim - 1]);
+    *best = fp.store_double(magnitude);
+    return true;
+  }
+#endif
+  realT det = qh_detsimplex(point, simplex, dim, nearzero);
+  if (!(fabs_(det) > *best))
+    return false;
+  *best = fabs_(det);
+  return true;
+}
 
 /*-<a                             href="qh-c.htm#geom"
   >-------------------------------</a><a name="distnorm">-</a>
@@ -1142,7 +1174,7 @@ void qh_maxsimplex (int dim, setT *maxpoints, pointT *points, int numpoints, set
   pointT *point, **pointp, *pointtemp, *maxpoint, *minx=NULL, *maxx=NULL;
   boolT nearzero, maxnearzero= False;
   int k, sizinit;
-  realT maxdet= -REALmax, det, mincoord= REALmax, maxcoord= -REALmax;
+  realT maxdet= -REALmax, mincoord= REALmax, maxcoord= -REALmax;
 
   sizinit= qh_setsize (*simplex);
   if (sizinit < 2) {
@@ -1196,9 +1228,7 @@ void qh_maxsimplex (int dim, setT *maxpoints, pointT *points, int numpoints, set
     maxdet= -REALmax;
     FOREACHpoint_(maxpoints) {
       if (!qh_setin (*simplex, point)) {
-        det= qh_detsimplex(point, *simplex, k, &nearzero);
-        if ((det= fabs_(det)) > maxdet) {
-	  maxdet= det;
+        if (qh_larger_simplex(point, *simplex, k, &nearzero, &maxdet)) {
           maxpoint= point;
 	  maxnearzero= nearzero;
         }
@@ -1216,9 +1246,7 @@ void qh_maxsimplex (int dim, setT *maxpoints, pointT *points, int numpoints, set
 	if (point == qh GOODpointp)
 	  continue;
         if (!qh_setin (*simplex, point)) {
-          det= qh_detsimplex(point, *simplex, k, &nearzero);
-          if ((det= fabs_(det)) > maxdet) {
-	    maxdet= det;
+          if (qh_larger_simplex(point, *simplex, k, &nearzero, &maxdet)) {
             maxpoint= point;
 	    maxnearzero= nearzero;
 	  }

@@ -84,8 +84,41 @@ static bool build_cube(int variant)
 }
 
 #ifndef IVP_TEST_QHULL_PARALLEL
+#ifdef IVP_TEST_LEGACY_HULL_ORDER
+static bool check_skew_prism()
+{
+    // The first edge of each triangle defines the tangential friction basis.
+    const int corners[] = {1, 4, 0, 5, 3, 6, 7, 2};
+    IVP_U_Point vertices[8];
+    IVP_U_Vector<IVP_U_Point> points;
+    for (int i = 0; i < 8; ++i)
+    {
+        const int corner = corners[i];
+        const double x = (corner & 1) ? ((corner & 4) ? 7 : 4) : -2;
+        const double z = ((corner & 4) ? 4 : 2.5) + ((corner & 1) ? 1.0 / 2048 : 0.0);
+        vertices[i].set(x, (corner & 2) ? 2 : -0.625, z);
+        points.add(&vertices[i]);
+    }
+    IVP_Compact_Ledge *ledge = IVP_SurfaceBuilder_Pointsoup::convert_pointsoup_to_compact_ledge(&points);
+    CHECK(check_ledge(ledge, 8, 12));
+    const int expected[][3] = {
+        {0, 1, 2}, {0, 3, 1}, {3, 4, 1}, {1, 4, 5}, {4, 3, 0}, {5, 4, 6},
+        {6, 4, 7}, {0, 2, 7}, {2, 6, 7}, {7, 4, 0}, {2, 1, 6}, {6, 1, 5}
+    };
+    const IVP_Compact_Triangle *tri = ledge->get_first_triangle();
+    for (int i = 0; i < 12; ++i)
+        for (int j = 0; j < 3; ++j)
+            CHECK(tri[i].get_edge(j)->get_start_point_index() == expected[i][j]);
+    ivp_free_aligned(ledge);
+    return true;
+}
+#endif
+
 static bool run_serial()
 {
+#ifdef IVP_TEST_LEGACY_HULL_ORDER
+    CHECK(check_skew_prism());
+#endif
     // Interleaved heaps must retain their own insertion order for equal keys.
     IVP_U_Min_Hash first_hash(8), second_hash(8);
     int keys[8];

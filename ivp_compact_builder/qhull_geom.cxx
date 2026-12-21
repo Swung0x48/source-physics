@@ -122,7 +122,14 @@ void qh_distplane (pointT *point, facetT *facet, realT *dist) {
   case 3:
     // Retail RVA 0x4E6A0 sums Z/Y/X before adding the plane offset.
     // Near-coplanar merge choices depend on the cancellation at this boundary.
+#if IVP_ENABLE_X87_EMULATION
+    {
+        IVP_Evaluation fp;
+        *dist = fp.store_double(fp.dot<2, 1, 0>(point, normal) + fp(facet->offset));
+    }
+#else
     *dist= point[2] * normal[2] + point[1] * normal[1] + point[0] * normal[0] + facet->offset;
+#endif
     break;
   case 4:
     *dist= point[3]*normal[3]+point[2]*normal[2]+point[1]*normal[1]+point[0]*normal[0]+facet->offset;
@@ -1092,14 +1099,24 @@ void qh_sethyperplane_det (int dim, coordT **rows, coordT *point0,
     normal[2]= det2_(dX(2,0), dY(2,0),
 		     dX(1,0), dY(1,0));
     qh_normalize2 (normal, dim, toporient, NULL, NULL);
+#if IVP_ENABLE_X87_EMULATION
+    // Keep the vertex residual wide when deciding whether to retry with Gaussian elimination.
+    IVP_Evaluation fp;
+    *offset = fp.store_double(-fp.dot<0, 1, 2>(point0, normal));
+#else
     *offset= -(point0[0]*normal[0] + point0[1]*normal[1]
 	       + point0[2]*normal[2]);
+#endif
     maxround= qh DISTround;
     for (i=dim; i--; ) {
       point= rows[i];
       if (point != point0) {
+#if IVP_ENABLE_X87_EMULATION
+        dist = fp.store_double(fp(*offset) + fp.dot<0, 1, 2>(point, normal));
+#else
         dist= *offset + (point[0]*normal[0] + point[1]*normal[1]
 	       + point[2]*normal[2]);
+#endif
         if (dist > maxround || dist < -maxround) {
   	  *nearzero= True;
 	  break;
@@ -1171,7 +1188,6 @@ void qh_sethyperplane_det (int dim, coordT **rows, coordT *point0,
 */
 void qh_sethyperplane_gauss (int dim, coordT **rows, pointT *point0, 
 		boolT toporient, coordT *normal, coordT *offset, boolT *nearzero) {
-  coordT *pointcoord, *normalcoef;
   int k;
   boolT sign= toporient, nearzero2= False;
   
@@ -1194,13 +1210,19 @@ void qh_sethyperplane_gauss (int dim, coordT **rows, pointT *point0,
   if (nearzero2)
     *nearzero= True;
   qh_normalize2(normal, dim, True, NULL, NULL);
-  pointcoord= point0;
-  normalcoef= normal;
   // RVA 0x50630 writes each offset subtraction to binary64.
+#if IVP_ENABLE_X87_EMULATION
+  IVP_Evaluation fp;
+  *offset = fp.store_double(-(fp(point0[0]) * fp(normal[0])));
+  for (k = 1; k < dim; ++k)
+    *offset = fp.store_double(fp(*offset) - fp(point0[k]) * fp(normal[k]));
+#else
+  coordT *pointcoord = point0, *normalcoef = normal;
   volatile realT *offset_spill=offset;
   *offset_spill= -(*pointcoord++ * *normalcoef++);
   for(k= dim-1; k--; )
     *offset_spill -= *pointcoord++ * *normalcoef++;
+#endif
 } /* sethyperplane_gauss */
 
 
