@@ -122,6 +122,14 @@ public:
         return x87_state_fyl2x(&state, x.value, y.value);
     }
     IVP_U_Float80 round_integer(const IVP_U_Float80 &v) { return x87_state_round_int(&state, v.value); }
+    IVP_U_Float80 round_integer(const IVP_U_Float80 &v, Rounding mode)
+    {
+        const Rounding saved = static_cast<Rounding>(state.ctx.round);
+        set_rounding(mode);
+        const IVP_U_Float80 result = round_integer(v);
+        set_rounding(saved);
+        return result;
+    }
     IVP_U_Float80 scale(const IVP_U_Float80 &v, const IVP_U_Float80 &exponent)
     {
         return x87_state_scale(&state, v.value, exponent.value);
@@ -174,6 +182,7 @@ public:
         assert(&fp == &rhs.fp);
         return IVP_X87_Value(fp, fp.add(value, rhs.value));
     }
+    IVP_X87_Value operator-() const { return IVP_X87_Value(fp, fp.negate(value)); }
     IVP_X87_Value operator-(const IVP_X87_Value &rhs) const
     {
         assert(&fp == &rhs.fp);

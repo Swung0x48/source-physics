@@ -35,6 +35,12 @@ static int check_point()
     CHECK(p.normize() == IVP_FAULT);
     CHECK(p.real_length_plus_normize() == 0);
     p.set(3, 4, 0);
+    IVP_Evaluation eval;
+    reads = 0;
+    CHECK(eval.store_double(eval.dot_product(&p, &q)) == 32);
+    CHECK(eval.store_double(eval.quad_length(&p)) == 25);
+    CHECK(eval.store_double(eval.real_length(&p)) == 5);
+    CHECK(reads == 0);
     reads = 0;
     CHECK(p.normize() == IVP_OK);
     CHECK(reads == IVP_ENABLE_X87_EMULATION);
@@ -71,11 +77,27 @@ int main()
         CHECK(eval.store_float(wide) == 16777216.0f);
         CHECK(eval.return_float(sum) == -5.0f);
         CHECK(eval(0.0) > sum && !(sum > sum));
+        CHECK(eval.store_double(eval.spill_float(wide)) == 16777216.0);
+        CHECK(eval.truncate_int(eval(-2.875)) == -2);
+        CHECK(eval.store_double(-sum) == 5.0);
 #ifndef IVP_NO_DOUBLE
         CHECK(eval.store_double(wide) == 16777217.0);
 #endif
         CHECK(reads == IVP_ENABLE_X87_EMULATION);
+        CHECK(eval.store_double(eval.cosine(eval(0.0))) == 1.0);
+        CHECK(eval.store_double(eval.square_root(eval(9.0))) == 3.0);
+        CHECK(eval.store_double(eval.arctangent(eval(0.0), eval(1.0))) == 0.0);
+        CHECK(eval.store_double(eval.exponential(eval.logarithm(eval(1.0)))) == 1.0);
 #if IVP_ENABLE_X87_EMULATION
+        CHECK(reads == 1);
+        const IVP_Evaluation::Value below = eval(1.0) - eval(1.0 / 18014398509481984.0);
+        CHECK(eval.truncate_int(below) == 0);
+        CHECK(eval.truncate_int(eval.spill_double(below)) == 1);
+        CHECK(eval.store_float(eval(16777219.0)) == 16777220.0f);
+        IVP_X87_Arithmetic up(IVP_X87_Arithmetic::PRECISION_64, IVP_X87_Arithmetic::ROUND_UP);
+        const IVP_U_Float80 fraction = up.load(1.25);
+        CHECK(up.store_double(up.round_integer(fraction, IVP_X87_Arithmetic::ROUND_TO_ZERO)) == 1.0);
+        CHECK(up.store_double(up.round_integer(fraction)) == 2.0);
         const double d = 1.0 / 134217728.0;
         sum = eval(1.0) - eval(1.0 + d) * eval(1.0 - d);
         CHECK(eval.store_double(sum) == d * d);
