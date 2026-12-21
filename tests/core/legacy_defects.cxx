@@ -7,6 +7,7 @@
 #include <ivp_constraint_car.hxx>
 #include <ivp_environment.hxx>
 #include <ivp_friction.hxx>
+#include <ivp_great_matrix.hxx>
 #include <ivp_gridbuild_array.hxx>
 #include <ivp_hull_manager.hxx>
 #include <ivp_hull_manager_macros.hxx>
@@ -485,6 +486,44 @@ static int test_slow_damping()
     return 0;
 }
 
+static int test_constraint_rows()
+{
+#if IVP_ENABLE_X87_EMULATION && IVP_VECFPU_SIZE == 1
+    IVP_FPU_Precision_Scope precision(64);
+    const IVP_DOUBLE large = 9007199254740992.0;
+    const IVP_DOUBLE small = 1.0 / 134217728.0;
+    IVP_DOUBLE lower[9] = {-large, 1, large, 0, 1, 0, 0, 0, 1};
+    IVP_DOUBLE upper[9] = {1, 1, large, 0, 1, 0, 0, 0, 1};
+    IVP_DOUBLE input[3] = {1, 1, 1}, temp[3], output[3];
+    IVP_Incr_L_U_Matrix matrix;
+    matrix.n_sub = matrix.aligned_row_len = 3;
+    matrix.L_matrix = lower;
+    matrix.U_matrix = upper;
+    matrix.mult_vec = input;
+    matrix.temp_vec = temp;
+    matrix.out_vec = output;
+    matrix.mult_vec_with_L();
+    CHECK(temp[0] == 1 && temp[1] == 1 && temp[2] == 1);
+    temp[0] = large;
+    matrix.solve_vec_with_U();
+    CHECK(output[0] == -1 && output[1] == 1 && output[2] == 1);
+
+    // The product rounds to one in binary64 before subtraction.
+    lower[1] = 1 + small;
+    matrix.add_neg_row_to_row_l_u(0, 1, 1 - small);
+    CHECK(lower[4] == small * small);
+    {
+        IVP_FPU_Precision_Scope reduced(53);
+        matrix.mult_vec_with_L();
+        CHECK(temp[0] == 2);
+        lower[4] = 1;
+        matrix.add_neg_row_to_row_l_u(0, 1, 1 - small);
+        CHECK(lower[4] == 0);
+    }
+#endif
+    return 0;
+}
+
 static int test_contact_reaction()
 {
     IVP_Environment *environment = make_environment("contact-reaction-test");
@@ -639,6 +678,7 @@ int main(int argc, char **argv)
     if (std::strcmp(argv[1], "slow_damping") == 0) return test_slow_damping();
     if (std::strcmp(argv[1], "gyroscopic_step") == 0) return test_gyroscopic_step();
     if (std::strcmp(argv[1], "virtual_mass") == 0) return test_virtual_mass();
+    if (std::strcmp(argv[1], "constraint_rows") == 0) return test_constraint_rows();
     if (std::strcmp(argv[1], "contact_reaction") == 0) return test_contact_reaction();
     if (std::strcmp(argv[1], "zero_inertia") == 0) return test_zero_inertia();
     if (std::strcmp(argv[1], "client_data_order") == 0) return test_client_data_order();

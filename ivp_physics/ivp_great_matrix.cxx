@@ -24,6 +24,16 @@
 
 inline void IVP_VecFPU::fpu_add_multiple_row(IVP_DOUBLE *target_adress, IVP_DOUBLE *source_adress, IVP_DOUBLE factor, int size, IVP_BOOL adress_aligned)
 {
+#if IVP_ENABLE_X87_EMULATION && IVP_VECFPU_SIZE == 1 && !defined(IVP_USE_PS2_VU0)
+    // A scalar row has no preceding SIMD lanes to include.
+    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+    const IVP_U_Float80 scale = fp.load(factor);
+    for (int i = 0; i < size; ++i)
+    {
+        const IVP_U_Float80 product = fp.multiply(fp.load(source_adress[i]), scale);
+        target_adress[i] = fp.store_double(fp.add(product, fp.load(target_adress[i])));
+    }
+#else
 	if (adress_aligned == IVP_FALSE)
 	{
 		// we have to calculate the block size and shift adresses to lower aligned adresses
@@ -96,11 +106,26 @@ inline void IVP_VecFPU::fpu_add_multiple_row(IVP_DOUBLE *target_adress, IVP_DOUB
 		}
 	}
 #endif
+#endif
 }
 
 // Retail 0x35F40 and 0x34340 accumulate the software dot from the last element.
+#if IVP_ENABLE_X87_EMULATION && IVP_VECFPU_SIZE == 1
+static IVP_U_Float80 ivp_reverse_dot(IVP_X87_Arithmetic &fp, const IVP_DOUBLE *a, const IVP_DOUBLE *b, int size)
+{
+    IVP_U_Float80 sum = fp.load(0.0);
+    for (int i = size - 1; i >= 0; --i)
+        sum = fp.add(sum, fp.multiply(fp.load(a[i]), fp.load(b[i])));
+    return sum;
+}
+#endif
+
 inline IVP_DOUBLE IVP_VecFPU::fpu_large_dot_product(IVP_DOUBLE *base_a, IVP_DOUBLE *base_b, int size, IVP_BOOL adress_aligned)
 {
+#if IVP_ENABLE_X87_EMULATION && IVP_VECFPU_SIZE == 1
+    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+    return fp.return_double(ivp_reverse_dot(fp, base_a, base_b, size));
+#else
 	if (adress_aligned == IVP_FALSE)
 	{
 		// we have to calculate the block size and shift adresses to lower aligned adresses
@@ -161,6 +186,7 @@ inline IVP_DOUBLE IVP_VecFPU::fpu_large_dot_product(IVP_DOUBLE *base_a, IVP_DOUB
 		sum += base_a[i] * base_b[i];
 	}
 	return sum;
+#endif
 #endif
 }
 
@@ -923,11 +949,19 @@ void IVP_Linear_Constraint_Solver::mult_active_x_for_accel()
 
 void IVP_Linear_Constraint_Solver::mult_x_with_full_A_minus_b()
 {
+#if IVP_ENABLE_X87_EMULATION && IVP_VECFPU_SIZE == 1
+    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+#endif
 	for (int i = 0; i < n_variables; i++)
 	{
 		IVP_DOUBLE *base_a = &full_A[i * aligned_size];
+#if IVP_ENABLE_X87_EMULATION && IVP_VECFPU_SIZE == 1
+        const IVP_U_Float80 sum = ivp_reverse_dot(fp, base_a, full_x, n_variables);
+        temp[i] = fp.store_double(fp.subtract(sum, fp.load(full_b[i])));
+#else
 		IVP_DOUBLE sum = IVP_VecFPU::fpu_large_dot_product(base_a, full_x, n_variables, IVP_TRUE);
 		temp[i] = sum - full_b[i];
+#endif
 	}
 }
 
@@ -2905,9 +2939,17 @@ void IVP_Incr_L_U_Matrix::mult_vec_with_L()
 
 void IVP_Incr_L_U_Matrix::solve_vec_with_U()
 {
+#if IVP_ENABLE_X87_EMULATION && IVP_VECFPU_SIZE == 1
+    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+#endif
 	int i;
 	for (i = n_sub - 1; i >= 0; i--)
 	{
+#if IVP_ENABLE_X87_EMULATION && IVP_VECFPU_SIZE == 1
+        const IVP_U_Float80 leftsum = ivp_reverse_dot(fp, U_matrix + i * aligned_row_len + i + 1,
+                                                     temp_vec + i + 1, n_sub - i - 1);
+        const IVP_DOUBLE res = fp.store_double(fp.subtract(fp.load(temp_vec[i]), leftsum));
+#else
 		// #if !defined(IVP_WILLAMETTE)
 		IVP_DOUBLE leftsum = 0.0f;
 		int j;
@@ -2928,6 +2970,7 @@ void IVP_Incr_L_U_Matrix::solve_vec_with_U()
 		}
 #endif
 		IVP_DOUBLE res = temp_vec[i] - leftsum;
+#endif
 		temp_vec[i] = res;
 		out_vec[i] = res;
 	}
