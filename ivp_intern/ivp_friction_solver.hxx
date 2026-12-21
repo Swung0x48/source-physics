@@ -47,6 +47,7 @@ public:
 
     // setup
     static inline IVP_DOUBLE calc_desired_gap_speed(IVP_DOUBLE closing_speed, IVP_DOUBLE gap_diff, IVP_FLOAT speedup_factor);
+    static inline IVP_Eval::Value calc_desired_gap_speed(IVP_Eval &fp, const IVP_Eval::Value &closing_speed, const IVP_Eval::Value &gap_diff, IVP_FLOAT speedup_factor);
     void setup_coords_mindists(IVP_Friction_System *fs);
     inline void calc_distance_matrix_column(int current_contact_point_index, IVP_Core *core_to_test, IVP_Friction_Info_For_Core *fr_info, IVP_U_Float_Point *rotation_vec, IVP_U_Float_Point *translation_vec, bool spill_rotation_dot = false);
     int calc_solver_PSI(IVP_Friction_System *fs, int *original_pos_of_active);
@@ -153,6 +154,16 @@ IVP_DOUBLE IVP_Friction_Solver::calc_desired_gap_speed(IVP_DOUBLE closing_speed,
     if (gap_diff < 0.0f)
     {
         use_delay *= IVP_DESCENDING_SPEEDUP;
+    }
+    return gap_diff * use_delay + closing_speed;
+};
+
+inline IVP_Eval::Value IVP_Friction_Solver::calc_desired_gap_speed(IVP_Eval &fp, const IVP_Eval::Value &closing_speed, const IVP_Eval::Value &gap_diff, IVP_FLOAT speedup_factor)
+{
+    IVP_Eval::Value use_delay = fp(speedup_factor);
+    if (gap_diff < fp(0.0))
+    {
+        use_delay = use_delay * fp(IVP_DESCENDING_SPEEDUP);
     }
     return gap_diff * use_delay + closing_speed;
 };

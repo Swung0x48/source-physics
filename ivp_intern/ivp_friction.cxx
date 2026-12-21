@@ -243,12 +243,12 @@ IVP_DOUBLE IVP_Contact_Point::get_and_set_real_friction_len(IVP_U_Float_Point *r
 void IVP_Contact_Point::static_friction_single(const IVP_Event_Sim *es, IVP_FLOAT desired_gap, IVP_FLOAT speedup_factor)
 {
 	IVP_Impact_Solver_Long_Term *info = this->tmp_contact_info;
-	IVP_DOUBLE closing_speed = info->get_closing_speed();
-	IVP_DOUBLE gap_diff = IVP_DOUBLE(desired_gap) - this->get_gap_length();
-	IVP_DOUBLE a = IVP_Friction_Solver::calc_desired_gap_speed(closing_speed, gap_diff, speedup_factor);
-	IVP_DOUBLE b = info->virtual_mass;
-	// RVA 0x1AE40 writes the impulse to double before pressure and application.
-	const volatile IVP_DOUBLE impulse = a * b;
+	IVP_Eval fp;
+	const IVP_Eval::Value closing_speed = info->get_closing_speed(fp);
+	const IVP_Eval::Value gap_diff = fp(desired_gap) - fp(this->get_gap_length());
+	const IVP_Eval::Value a = IVP_Friction_Solver::calc_desired_gap_speed(fp, closing_speed, gap_diff, speedup_factor);
+	// RVA 0x1AE40 keeps closing_speed and desired speed in x87 until writing impulse to double.
+	const volatile IVP_DOUBLE impulse = fp.store_double(a * fp(info->virtual_mass));
 
 	if (impulse > 0.0f)
 	{

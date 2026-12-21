@@ -104,6 +104,7 @@ public:
     }
 
     inline IVP_DOUBLE get_closing_speed() const; // based on current core speed
+    inline IVP_Eval::Value get_closing_speed(IVP_Eval &fp) const;
 
     void do_impact_long_term(IVP_Core *pushed_cores[2], IVP_FLOAT rescue_speed_val, IVP_Contact_Point *cp); // returns 0 if O.K. , returns 1 if false impact
     static IVP_Core *find_second_critical_impact_core(IVP_Core *core1, IVP_Core *core0);
@@ -529,6 +530,25 @@ IVP_DOUBLE IVP_Impact_Solver_Long_Term::get_closing_speed() const
     {
         result -= c1->speed.dot_product(&this->surf_normal) +
                   c1->rot_speed.dot_product(&this->contact_cross_nomal_cs[1]);
+    }
+    return result;
+}
+
+inline IVP_Eval::Value IVP_Impact_Solver_Long_Term::get_closing_speed(IVP_Eval &fp) const
+{
+    IVP_Eval::Value result = fp(0.0);
+    IVP_Core *c0;
+    if ((c0 = this->contact_core[0]))
+    {
+        result = fp.dot_product(&c0->speed, &this->surf_normal) +
+                 fp.dot_product(&c0->rot_speed, &this->contact_cross_nomal_cs[0]);
+    }
+
+    IVP_Core *c1;
+    if ((c1 = this->contact_core[1]))
+    {
+        result = result - (fp.dot_product(&c1->speed, &this->surf_normal) +
+                           fp.dot_product(&c1->rot_speed, &this->contact_cross_nomal_cs[1]));
     }
     return result;
 }

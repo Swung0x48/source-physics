@@ -657,6 +657,30 @@ static int test_friction_pressure()
         const volatile IVP_FLOAT residual = solver.do_penalty_step(&impulse, &tension, 0.41f, 0.87f);
         CHECK(impulse == 0.6458125114440918f && tension == 0.037625014781951904f);
         CHECK(residual == 0.0014156417455524206f);
+
+        // Single-contact static friction keeps closing speed extended until storing the impulse.
+        core->speed.set(-2.904355525970459f, -0.30303075909614563f, 0.35578626394271851f);
+        core->rot_speed.set(-0.7480238676071167f, -1.1665287017822266f, 0.65889191627502441f);
+        info.surf_normal.set(0.0f, -1.0f, 0.0f);
+        info.contact_cross_nomal_cs[0].set(0.0f, 1.6476011666100021e-08f, -8.9255207669225456e-09f);
+        info.virtual_mass = 1.8999999761581421f;
+        const IVP_FLOAT desired_gap = 0.019999999552965164f;
+        const IVP_FLOAT gap_len = 0.019999980926513672f;
+        {
+            IVP_Eval fp;
+            const IVP_Eval::Value cs = info.get_closing_speed(fp);
+            const IVP_Eval::Value gdiff = fp(desired_gap) - fp(gap_len);
+            const IVP_Eval::Value a = IVP_Friction_Solver::calc_desired_gap_speed(fp, cs, gdiff, 1.0f);
+            CHECK(fp.store_double(a * fp(info.virtual_mass)) == 0.57575842275679978);
+        }
+        {
+            IVP_FPU_Precision_Scope narrow(53);
+            IVP_Eval fp;
+            const IVP_Eval::Value cs = info.get_closing_speed(fp);
+            const IVP_Eval::Value gdiff = fp(desired_gap) - fp(gap_len);
+            const IVP_Eval::Value a = IVP_Friction_Solver::calc_desired_gap_speed(fp, cs, gdiff, 1.0f);
+            CHECK(fp.store_double(a * fp(info.virtual_mass)) == 0.57575842275679989);
+        }
     }
     memory->end_memory_transaction();
     delete environment;
