@@ -33,6 +33,10 @@ IVP_RETURN_TYPE IVP_Friction_Solver::test_gauss_solution_suggestion(IVP_DOUBLE *
     memset((char *)was_already_tested, 0, sizeof(int) * dist_change_mat.columns); // init with false = 0
 
     int gauss_failed = 0;
+#if IVP_ENABLE_X87_EMULATION
+    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+    const IVP_U_Float80 adhesion = fp.multiply(fp.load(IVP_MAX_ADHESION_GAUSS), fp.load(l_environment->gravity_scalar));
+#endif
     {
         for (int i = 0; i < total_actives; i++)
         {
@@ -42,13 +46,21 @@ IVP_RETURN_TYPE IVP_Friction_Solver::test_gauss_solution_suggestion(IVP_DOUBLE *
             IVP_DOUBLE push_val = push_results[i];
             // printf("gauss_value %f  ",push_val);
 
+#if IVP_ENABLE_X87_EMULATION
+            const IVP_X87_Value push(fp, push_val), scale(fp, correct_x_factor), inv_mass(fp, get_inv_virtual_mass(info));
+            if (fp.compare(adhesion, (push * scale * inv_mass).value) == IVP_X87_Arithmetic::GREATER)
+#else
             IVP_DOUBLE allowed_negative = IVP_MAX_ADHESION_GAUSS * l_environment->gravity_scalar;
 
             // printf("allowed_negative %f\n",allowed_negative);
             if (allowed_negative > push_val * correct_x_factor * get_inv_virtual_mass(info))
+#endif
             {
                 IVP_IF((l_environment->debug_information->debug_friction) || 0)
                 {
+#if IVP_ENABLE_X87_EMULATION
+                    const IVP_DOUBLE allowed_negative = fp.store_double(adhesion);
+#endif
                     printf("gauss_fault_pull %f %f\n", allowed_negative, push_val);
                 }
                 // return IVP_FAULT;
@@ -306,74 +318,66 @@ IVP_FLOAT IVP_Friction_Solver::do_penalty_step(IVP_FLOAT *impulses,
                                                IVP_FLOAT force_factor,
                                                IVP_FLOAT damp_factor)
 {
-    // forward step
-    {
-        for (int i = contact_info_vector.len() - 1; i >= 0; i--)
-        {
-            IVP_Impact_Solver_Long_Term *info = contact_info_vector.element_at(i);
-            IVP_DOUBLE delta_velocity = info->get_closing_speed();
-            IVP_DOUBLE a = delta_velocity * damp_factor + pretension[i] * force_factor;
-            IVP_DOUBLE b = info->virtual_mass;
-            IVP_DOUBLE impulse = a * b;
-
-            IVP_DOUBLE new_sum = impulses[i] + impulse;
-            if (new_sum < 0)
-            {
-                impulse = -impulses[i];
-                new_sum = 0.0f;
-            }
-            impulses[i] = new_sum;
-            apply_impulse(info, impulse);
-        }
-    }
-    {
-        // update pretension
-        for (int i = contact_info_vector.len() - 1; i >= 0; i--)
-        {
-            IVP_Impact_Solver_Long_Term *info = contact_info_vector.element_at(i);
-            IVP_DOUBLE delta_velocity = info->get_closing_speed();
-            IVP_DOUBLE a = pretension[i];
-            a += delta_velocity;
-            pretension[i] = a;
-        }
-    }
-
-    {
-        // backward step
-        for (int i = 0; i < contact_info_vector.len(); i++)
-        {
-            IVP_Impact_Solver_Long_Term *info = contact_info_vector.element_at(i);
-            IVP_DOUBLE delta_velocity = info->get_closing_speed();
-            IVP_DOUBLE a = delta_velocity * damp_factor + pretension[i] * force_factor;
-            IVP_DOUBLE b = info->virtual_mass;
-            IVP_DOUBLE impulse = a * b;
-
-            IVP_DOUBLE new_sum = impulses[i] + impulse;
-            if (new_sum < 0)
-            {
-                impulse = -impulses[i];
-                new_sum = 0.0f;
-            }
-            impulses[i] = new_sum;
-            apply_impulse(info, impulse);
-        }
-    }
-    // update pretension
+    // Sweep in opposite directions. Pretension is updated in descending
+    // contact order after each sweep, using the new core velocities.
+    const int count = contact_info_vector.len();
+#if IVP_ENABLE_X87_EMULATION
+    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+    const IVP_X87_Value damp(fp, damp_factor), force(fp, force_factor);
+    IVP_U_Float80 sum_quad_pretension = fp.load(0.0);
+#else
     IVP_DOUBLE sum_quad_pretension = 0.0f;
-    for (int i = contact_info_vector.len() - 1; i >= 0; i--)
+#endif
+    for (int pass = 0; pass < 2; ++pass)
     {
-        IVP_Impact_Solver_Long_Term *info = contact_info_vector.element_at(i);
-        IVP_DOUBLE delta_velocity = info->get_closing_speed();
-        IVP_DOUBLE a = pretension[i];
-        a += delta_velocity;
-        if (impulses[i])
+        const int start = pass ? 0 : count - 1;
+        const int end = pass ? count : -1;
+        const int step = pass ? 1 : -1;
+        for (int i = start; i != end; i += step)
         {
-            sum_quad_pretension += a * a;
+            IVP_Impact_Solver_Long_Term *info = contact_info_vector.element_at(i);
+            const IVP_DOUBLE delta_velocity = info->get_closing_speed();
+#if IVP_ENABLE_X87_EMULATION
+            const IVP_X87_Value speed(fp, delta_velocity), tension(fp, pretension[i]), mass(fp, info->virtual_mass);
+            const IVP_X87_Value impulse = (speed * damp + tension * force) * mass;
+            const IVP_X87_Value total = IVP_X87_Value(fp, impulses[i]) + impulse;
+            const bool clamped = fp.compare(total.value, fp.load(0.0)) == IVP_X87_Arithmetic::LESS;
+            const IVP_DOUBLE applied = clamped ? -impulses[i] : fp.store_double(impulse.value);
+            impulses[i] = clamped ? 0.0f : fp.store_float(total.value);
+#else
+            IVP_DOUBLE applied = (delta_velocity * damp_factor + pretension[i] * force_factor) * info->virtual_mass;
+            IVP_DOUBLE new_sum = impulses[i] + applied;
+            if (new_sum < 0)
+            {
+                applied = -impulses[i];
+                new_sum = 0.0f;
+            }
+            impulses[i] = new_sum;
+#endif
+            apply_impulse(info, applied);
         }
-        pretension[i] = a;
-    }
 
+        for (int i = count - 1; i >= 0; --i)
+        {
+            const IVP_DOUBLE delta_velocity = contact_info_vector.element_at(i)->get_closing_speed();
+#if IVP_ENABLE_X87_EMULATION
+            const IVP_U_Float80 tension = fp.add(fp.load(pretension[i]), fp.load(delta_velocity));
+            if (pass && impulses[i])
+                sum_quad_pretension = fp.add(sum_quad_pretension, fp.multiply(tension, tension));
+            pretension[i] = fp.store_float(tension);
+#else
+            const IVP_DOUBLE tension = pretension[i] + delta_velocity;
+            if (pass && impulses[i])
+                sum_quad_pretension += tension * tension;
+            pretension[i] = tension;
+#endif
+        }
+    }
+#if IVP_ENABLE_X87_EMULATION
+    return fp.return_float(sum_quad_pretension);
+#else
     return sum_quad_pretension;
+#endif
 }
 #if 0
 void IVP_Friction_Solver::do_penalty_method(IVP_Friction_System *fs){
@@ -1042,11 +1046,12 @@ int IVP_Friction_Solver::calc_solver_PSI(IVP_Friction_System *fs, int *active_is
             const IVP_U_Float80 closing = fp.add(core->speed.dot_product_extended(fp, &info->surf_normal), fp.load(rotation));
             dist_velocity = fp.store_double(body == 0 ? closing : fp.subtract(fp.load(dist_velocity), closing));
         }
+        const IVP_DOUBLE distance_off = fp.store_double(fp.subtract(fp.load(ivp_mindist_settings.friction_dist),
+                                                                  fp.load(info->friction.dist_len)));
 #else
         IVP_DOUBLE dist_velocity = info->get_closing_speed();
-#endif
-
         IVP_DOUBLE distance_off = ivp_mindist_settings.friction_dist - info->friction.dist_len; // distance to my optimal position
+#endif
         dist_change_mat.desired_vector[i] =
             calc_desired_gap_speed(dist_velocity, distance_off, 1.0f);
 

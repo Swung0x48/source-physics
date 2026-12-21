@@ -9,6 +9,8 @@
 #include <ivp_environment.hxx>
 #include <ivp_friction.hxx>
 #include <ivp_great_matrix.hxx>
+#include <ivp_core_macros.hxx>
+#include <ivp_friction_solver.hxx>
 #include <ivp_gridbuild_array.hxx>
 #include <ivp_hull_manager.hxx>
 #include <ivp_hull_manager_macros.hxx>
@@ -584,6 +586,73 @@ static int test_slow_damping()
     return 0;
 }
 
+static int test_friction_pressure()
+{
+#if IVP_ENABLE_X87_EMULATION && IVP_VECFPU_SIZE == 1
+    IVP_FPU_Precision_Scope precision(64);
+    IVP_Environment *environment = make_environment("friction-pressure");
+    IVP_U_Point gravity(0, -9.81f, 0);
+    environment->set_gravity(&gravity);
+    IVP_Material_Simple material(0.5, 0.0);
+    IVP_Core *core = make_ball(environment, &material, 0, 0, 0, IVP_FALSE)->get_core();
+    core->speed.set(-0.25f, 0, 0);
+    IVP_U_Memory *memory = environment->get_memory_manager();
+    memory->start_memory_transaction();
+    {
+        IVP_Friction_System system(environment);
+        system.reorder_mindists_for_complex();
+        IVP_Event_Sim event(environment, 1.0 / 66.0);
+        IVP_Friction_Solver solver(&system, &event);
+        IVP_Friction_Info_For_Core springs;
+        IVP_Impact_Solver_Long_Term info;
+        info.contact_core[0] = core;
+        info.contact_cross_nomal_cs[0].set_to_zero();
+        info.surf_normal.set(1, 0, 0);
+        info.friction.friction_infos[0] = &springs;
+        info.friction.has_negative_pull_since = -1;
+        info.friction.dist_len = -0.0125f;
+        info.virtual_mass = 0.625f;
+        info.inv_virtual_mass = 1.6f;
+        solver.contact_info_vector.add(&info);
+
+        IVP_Great_Matrix_Many_Zero &matrix = solver.dist_change_mat;
+        IVP_DOUBLE row[4], desired[2], result[2];
+        matrix.matrix_values = row;
+        matrix.desired_vector = desired;
+        matrix.result_vector = result;
+        matrix.columns = matrix.aligned_row_len = 1;
+        int active = -1;
+        CHECK(solver.calc_solver_PSI(&system, &active) == 1 && active == 0);
+        CHECK(desired[0] == -0.21750000026077032);
+
+        // These pushes straddle the adhesion threshold at the given gravity.
+        solver.correct_x_factor = 0.375;
+        IVP_DOUBLE push = 0.1635000007;
+        CHECK(solver.test_gauss_solution_suggestion(&push, &active, 1, memory) == IVP_FAULT);
+        push = 0.163500001;
+        CHECK(solver.test_gauss_solution_suggestion(&push, &active, 1, memory) == IVP_OK);
+
+        // An inactive row with a tiny negative residual must fail the trial.
+        const IVP_DOUBLE small = 1.0 / 134217728.0;
+        matrix.columns = matrix.aligned_row_len = 2;
+        row[0] = 1 + small;
+        row[1] = -1;
+        result[0] = 1 - small;
+        result[1] = 1;
+        desired[0] = 0;
+        CHECK(matrix.matrix_check_unequation_line(0) == IVP_FAULT);
+
+        IVP_FLOAT impulse = 0.75f, tension = 0.4f;
+        const volatile IVP_FLOAT residual = solver.do_penalty_step(&impulse, &tension, 0.41f, 0.87f);
+        CHECK(impulse == 0.6458125114440918f && tension == 0.037625014781951904f);
+        CHECK(residual == 0.0014156417455524206f);
+    }
+    memory->end_memory_transaction();
+    delete environment;
+#endif
+    return 0;
+}
+
 static int test_constraint_solve()
 {
 #if IVP_ENABLE_X87_EMULATION && IVP_VECFPU_SIZE == 1
@@ -822,6 +891,7 @@ int main(int argc, char **argv)
     if (std::strcmp(argv[1], "slow_damping") == 0) return test_slow_damping();
     if (std::strcmp(argv[1], "gyroscopic_step") == 0) return test_gyroscopic_step();
     if (std::strcmp(argv[1], "virtual_mass") == 0) return test_virtual_mass();
+    if (std::strcmp(argv[1], "friction_pressure") == 0) return test_friction_pressure();
     if (std::strcmp(argv[1], "constraint_solve") == 0) return test_constraint_solve();
     if (std::strcmp(argv[1], "constraint_rows") == 0) return test_constraint_rows();
     if (std::strcmp(argv[1], "contact_reaction") == 0) return test_contact_reaction();
