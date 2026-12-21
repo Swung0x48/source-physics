@@ -62,6 +62,15 @@ inline IVP_U_Float80 ivp_point_dot(IVP_X87_Arithmetic &fp, const A *left, const 
     return ivp_dot3(x, y, z, a, b, c).value;
 }
 
+template <int First, int Second, int Third>
+inline IVP_U_Float80 ivp_point_dot(IVP_X87_Arithmetic &fp, const float *left, const float *right)
+{
+    const IVP_U_Float80 x = fp.multiply_float(left[First], right[First]);
+    const IVP_U_Float80 y = fp.multiply_float(left[Second], right[Second]);
+    const IVP_U_Float80 z = fp.multiply_float(left[Third], right[Third]);
+    return fp.add(fp.add(x, y), z);
+}
+
 template <int First, int Second, int Third, class T>
 inline IVP_U_Float80 ivp_point_square(IVP_X87_Arithmetic &fp, const T *k)
 {

@@ -129,7 +129,7 @@ public:
         for (int i = 0; i < corrections; ++i)
         {
             correction = fp.subtract(half,
-                fp.multiply(fp.multiply(inverse, inverse), square_half));
+                fp.multiply(fp.square(inverse), square_half));
             inverse = fp.multiply(inverse, fp.add(one, correction));
         }
         return inverse;

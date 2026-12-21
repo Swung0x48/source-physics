@@ -183,9 +183,9 @@ void IVP_U_Quat::set_matrix(IVP_U_Matrix3 *mat) const
     typedef IVP_X87_Value Value;
     const Value qx(fp, x), qy(fp, y), qz(fp, z), qw(fp, w), one(fp, 1.0);
     // Z2 and WZ stay in registers while the other intermediates spill to double.
-    const Value x2(fp, fp.store_double((qx + qx).value));
-    const Value y2(fp, fp.store_double((qy + qy).value));
-    const Value z2 = qz + qz;
+    const Value x2(fp, fp.store_double(fp.twice(qx.value)));
+    const Value y2(fp, fp.store_double(fp.twice(qy.value)));
+    const Value z2(fp, fp.twice(qz.value));
     const Value xx(fp, fp.store_double((x2 * qx).value));
     const Value xy(fp, fp.store_double((y2 * qx).value));
     const Value xz(fp, fp.store_double((z2 * qx).value));
