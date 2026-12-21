@@ -351,6 +351,7 @@ cmake -S . -B build/android -G Ninja -DCMAKE_BUILD_TYPE=Release \
 python tools/test_android.py build/android --serial "$ANDROID_SERIAL"
 ```
 
-The runner builds the matrix, time and legacy tests, reads their arguments
-from CTest and runs them via ADB in a temporary device directory. No APK
+The runner builds the core tests and, when configured, the arithmetic tests
+for precision, flags, fast paths and packed layouts. It reads arguments from
+CTest and runs the tests via ADB in a temporary device directory. No APK
 is installed. Use a separate build directory for OFF.
