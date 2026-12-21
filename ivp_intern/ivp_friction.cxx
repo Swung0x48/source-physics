@@ -11,6 +11,7 @@
 #include <ivu_memory.hxx>
 #if IVP_ENABLE_X87_EMULATION
 #include <ivu_x87.hxx>
+#include <ivu_float.hxx>
 #endif
 #include <ivp_great_matrix.hxx>
 #include <ivp_sim_unit.hxx>
@@ -269,7 +270,13 @@ IVP_FLOAT IVP_Contact_Point::friction_force_local_constraint_2d(const IVP_Event_
 {
 	IVP_Impact_Solver_Long_Term *info = this->tmp_contact_info;
 	// RVA 0x1B080 keeps this product in x87 until multiplying the double step.
+#if IVP_ENABLE_X87_EMULATION
+    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+    const IVP_X87_Value pressure(fp, now_friction_pressure), friction(fp, real_friction_factor);
+    const IVP_DOUBLE maximum_impulse_force = fp.store_double((pressure * friction * IVP_X87_Value(fp, es->delta_time)).value);
+#else
 	IVP_DOUBLE maximum_impulse_force = IVP_DOUBLE(this->now_friction_pressure) * this->real_friction_factor * es->delta_time;
+#endif
 	if (maximum_impulse_force < P_FLOAT_RES)
 		return 0.0f;
 
@@ -289,7 +296,6 @@ IVP_FLOAT IVP_Contact_Point::friction_force_local_constraint_2d(const IVP_Event_
 	IVP_U_Matrix3 &tpm = tcb.m_velocity_ds_f_impulse_ds;
 	IVP_U_Float_Point impulses;
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
     const IVP_X87_Value inverse_step(fp, es->i_delta_time);
     const IVP_X87_Value a = IVP_X87_Value(fp, span_friction_s[0]) * inverse_step - IVP_X87_Value(fp, tcb.delta_velocity_ds.k[0]);
     const IVP_X87_Value b = IVP_X87_Value(fp, span_friction_s[1]) * inverse_step - IVP_X87_Value(fp, tcb.delta_velocity_ds.k[1]);
@@ -330,6 +336,19 @@ IVP_FLOAT IVP_Contact_Point::friction_force_local_constraint_2d(const IVP_Event_
 	impulses.k[1] = inv_mat2x2[2] * a + inv_mat2x2[3] * b;
 #endif
 
+#if IVP_ENABLE_X87_EMULATION && !defined(IVP_NO_DOUBLE)
+    const IVP_X87_Value x(fp, impulses.k[0]), y(fp, impulses.k[1]), limit(fp, maximum_impulse_force);
+    const IVP_X87_Value square = y * y + x * x;
+    const IVP_DOUBLE square_impulse = fp.store_double(square.value);
+    if (fp.compare(square.value, (limit * limit).value) == IVP_X87_Arithmetic::GREATER)
+    {
+        // Preserve isqrt_float's single-precision input and resolution setting.
+        const IVP_U_Float80 input = fp.load(fp.store_float(square.value));
+        const IVP_X87_Value scale = limit * IVP_X87_Value(fp, IVP_Fast_Math::isqrt_extended(fp, input, 2));
+        impulses.k[0] = fp.store_float((x * scale).value);
+        impulses.k[1] = fp.store_float((y * scale).value);
+    }
+#else
 	IVP_DOUBLE square_impulse;
 	square_impulse = IVP_DOUBLE(impulses.k[1]) * impulses.k[1] + IVP_DOUBLE(impulses.k[0]) * impulses.k[0];
 
@@ -340,6 +359,7 @@ IVP_FLOAT IVP_Contact_Point::friction_force_local_constraint_2d(const IVP_Event_
 		impulses.k[0] *= f;
 		impulses.k[1] *= f;
 	}
+#endif
 
 	tcb.exert_impulse_dim2(core_a, core_b, impulses);
 

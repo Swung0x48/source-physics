@@ -127,8 +127,17 @@ inline IVP_FLOAT IVP_Inline_Math::approx5_sin(IVP_FLOAT angle)
 
 inline IVP_FLOAT IVP_Inline_Math::approx5_cos(IVP_FLOAT angle)
 {
+#if IVP_ENABLE_X87_EMULATION
+    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+    const IVP_U_Float80 a = fp.load(angle);
+    const IVP_X87_Value square(fp, fp.store_float(fp.multiply(a, a)));
+    const IVP_X87_Value cosine = IVP_X87_Value(fp, 1.0f) - IVP_X87_Value(fp, 0.5f) * square
+        + IVP_X87_Value(fp, 1.0f / 24.0f) * square * square;
+    return fp.store_float(cosine.value);
+#else
     IVP_FLOAT quad_angle = angle * angle;
     return 1.0f - (1.0f / 2.0f) * quad_angle + (1.0f / 24.0f) * quad_angle * quad_angle;
+#endif
 }
 
 inline IVP_FLOAT IVP_Inline_Math::upper_limit_asin(IVP_FLOAT angle)

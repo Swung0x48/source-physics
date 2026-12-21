@@ -362,7 +362,7 @@ public:
 };
 #endif
 
-static int test_sphere_grid()
+static int test_sphere_grid(bool anisotropic)
 {
     IVP_Environment *environment = make_environment("legacy-sphere-grid-test");
     IVP_Material_Simple material(0.5, 0.0);
@@ -417,9 +417,17 @@ static int test_sphere_grid()
     // Adding the radius in single precision loses the low bits of this gap.
     const float gap = 0.02167917f;
     material.elasticity = 0.3f;
+    if (anisotropic)
+    {
+        material.second_friction_x_enabled = IVP_TRUE;
+        material.second_friction_x = 0.25;
+    }
     IVP_Ball *ball = make_ball(environment, &material, 4.25, 0.5 + gap, 4.375, IVP_TRUE);
     ball->get_core()->speed_damp_factor = 0.0f;
-    ball->get_core()->speed.set(0, -2, 0);
+    if (anisotropic)
+        ball->get_core()->speed.set(1.25f, -2, 1.75f);
+    else
+        ball->get_core()->speed.set(0, -2, 0);
     Grid_Contact contact;
     environment->add_listener_collision_global(&contact);
     object->enable_collision_detection();
@@ -432,6 +440,15 @@ static int test_sphere_grid()
     // Both surfaces have the same elasticity. Rounding the energy loss to
     // float before subtracting it from one changes the rebound speed.
     CHECK(ball->get_core()->speed.k[1] == 2.0f * material.elasticity);
+    if (anisotropic)
+    {
+        // Win32 oblique impact with two friction coefficients. Intermediate
+        // float products in the ellipse change both sliding and spin.
+        CHECK(ball->get_core()->speed.k[0] == 0.8757896423339844f);
+        CHECK(ball->get_core()->speed.k[2] == 1.2261052131652832f);
+        CHECK(ball->get_core()->rot_speed.k[0] == 2.619075298309326f);
+        CHECK(ball->get_core()->rot_speed.k[2] == -1.870768427848816f);
+    }
 #endif
 
     delete environment;
@@ -716,7 +733,8 @@ int main(int argc, char **argv)
     if (std::strcmp(argv[1], "attach_self") == 0) return test_attach_self();
     if (std::strcmp(argv[1], "collision_steps") == 0) return test_collision_steps();
     if (std::strcmp(argv[1], "matrix_cache") == 0) return test_matrix_cache();
-    if (std::strcmp(argv[1], "sphere_grid") == 0) return test_sphere_grid();
+    if (std::strcmp(argv[1], "sphere_grid") == 0) return test_sphere_grid(false);
+    if (std::strcmp(argv[1], "anisotropic_friction") == 0) return test_sphere_grid(true);
     if (std::strcmp(argv[1], "merged_core") == 0) return test_merged_core();
     if (std::strcmp(argv[1], "surface_deviation") == 0) return test_surface_deviation();
     if (std::strcmp(argv[1], "collision_speed") == 0) return test_collision_speed();

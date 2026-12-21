@@ -170,9 +170,19 @@ void IVP_Impact_Solver::get_world_push_direction_two_friction(IVP_DOUBLE part_di
 	IVP_FLOAT angle_2d = IVP_Inline_Math::asind(abs_second_part);
 	IVP_FLOAT axis_first_friction = IVP_Inline_Math::approx5_cos(angle_2d);
 	IVP_FLOAT axis_second_friction = abs_second_part; // equals to sin(angle_2d)
+#if IVP_ENABLE_X87_EMULATION
+    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+    const IVP_X87_Value x(fp, axis_first_friction), y(fp, axis_second_friction);
+    const IVP_X87_Value first(fp, sin_friction), second(fp, sin_second_friction);
+    const IVP_X87_Value length(fp, length_direction_surf);
+    // Only the ellipse limit is stored as float before the strict comparison.
+    const IVP_FLOAT quad_len_allowed = fp.store_float((x * x * first * first + y * y * second * second).value);
+    if (fp.compare((length * length).value, fp.load(quad_len_allowed)) == IVP_X87_Arithmetic::GREATER)
+#else
 	IVP_FLOAT quad_len_allowed = axis_first_friction * axis_first_friction * sin_friction * sin_friction + axis_second_friction * axis_second_friction * sin_second_friction * sin_second_friction;
 
 	if (length_direction_surf * length_direction_surf > quad_len_allowed)
+#endif
 	{
 		// the combined friction values are too low to allow existing push direction
 		IVP_FLOAT allowed_len = IVP_Inline_Math::ivp_sqrtf(quad_len_allowed);
