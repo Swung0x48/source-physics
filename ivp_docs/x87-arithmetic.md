@@ -266,3 +266,50 @@ An x86-64 diagnostic build that defines `_M_IX86` to reach the HARD wrappers
 bypasses the target guard and uses a different ABI and FPU-control access
 path. Its results cannot establish MSVC x86 or GCC/Clang `-m32` correctness.
 Do not add such architecture overrides to native validation builds.
+
+## Migrating scalar expressions
+
+Include `ivu_evaluation.hxx` and keep one `IVP_Evaluation fp;` in the
+enclosing operation. Pass it by reference to helpers. A temporary of type
+`IVP_Evaluation::Value` borrows the arithmetic context and must stay within
+its lifetime. Keep stored fields and public signatures unchanged.
+
+```cpp
+IVP_Evaluation fp;
+const IVP_Evaluation::Value scale = fp(factor);
+target = fp.store_double(fp(source) * scale + fp(target));
+```
+
+Preserve the original grouping, write-back and return boundaries. OFF uses
+built-in operators on IVP_DOUBLE. Keep native kernels when changing their
+evaluation order or replacing vector operations would change native behavior.
+
+From the IVP root, pass one or more relative source paths to generate a
+review patch. Omit `--patch` to print the diff.
+
+```sh
+python tools/test_migrate_expressions.py
+python tools/migrate_expressions.py --patch rows.patch ivp_physics/ivp_great_matrix.cxx
+```
+
+The tool translates simple single-line nested arithmetic calls on `fp`.
+It does not resolve C++ types or prove operand purity. Review aliases,
+volatile reads and evaluation order. Convert the context and temporaries,
+check comparisons including unordered results, and merge matching branches
+before building. An empty patch only means no supported calls were found.
+
+## Android device regression
+
+Configure a standalone build from the IVP root with an Android NDK toolchain.
+
+```sh
+cmake -S . -B build/android -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
+  -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 -DANDROID_STL=c++_static \
+  -DIVP_BUILD_TESTS=ON -DIVP_INSTALL=OFF -DIVP_X87_ARITHMETIC=SOFT
+python tools/test_android.py build/android --serial "$ANDROID_SERIAL"
+```
+
+The runner builds the matrix, time and legacy tests, reads their arguments
+from CTest and runs them via ADB in a temporary device directory. No APK
+is installed. Use a separate build directory for OFF.
