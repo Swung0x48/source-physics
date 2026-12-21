@@ -15,9 +15,7 @@
 #include <ivp_mindist.hxx>
 #include <ivp_performancecounter.hxx>
 #include <ivu_float.hxx>
-#if IVP_ENABLE_X87_EMULATION
-#include <ivu_x87.hxx>
-#endif
+#include <ivu_evaluation.hxx>
 #include <ivu_min_hash.hxx>
 
 IVP_DOUBLE IVP_Calc_Next_PSI_Solver::get_longest_time_step_dependent_on_rot()
@@ -78,14 +76,13 @@ inline void IVP_Calc_Next_PSI_Solver::calc_rotation_matrix(IVP_DOUBLE delta_sim_
 #if IVP_ENABLE_X87_EMULATION
     // Win32 rounds the inertia coefficient to double and the angular acceleration
     // to float. Keep the input products wide until those writes.
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_U_Float80 step = fp.load(dt);
+    IVP_Evaluation fp;
+    const IVP_Evaluation::Value step = fp(dt);
     IVP_U_Point diff_other_rot_inertia_div_this;
     for (int axis = 0; axis < 3; ++axis)
     {
         const int y = (axis + 1) % 3, z = (axis + 2) % 3;
-        const IVP_X87_Value iy(fp, ri->k[y]), iz(fp, ri->k[z]), inverse(fp, iri->k[axis]);
-        diff_other_rot_inertia_div_this.k[axis] = fp.store_double(((iy - iz) * inverse).value);
+        diff_other_rot_inertia_div_this.k[axis] = fp.store_double((fp(ri->k[y]) - fp(ri->k[z])) * fp(iri->k[axis]));
     }
 #else
     IVP_U_Point diff_other_rot_inertia_div_this((ri->k[1] - ri->k[2]) * iri->k[0],
@@ -95,18 +92,18 @@ inline void IVP_Calc_Next_PSI_Solver::calc_rotation_matrix(IVP_DOUBLE delta_sim_
     for (int i = 1;; i++)
     {
 #if IVP_ENABLE_X87_EMULATION
-        IVP_U_Float80 angular[3];
+        IVP_FLOAT angular[3];
         for (int axis = 0; axis < 3; ++axis)
         {
             const int y = (axis + 1) % 3, z = (axis + 2) % 3;
-            const IVP_X87_Value wy(fp, pc->rot_speed.k[y]), wz(fp, pc->rot_speed.k[z]);
-            const IVP_X87_Value factor(fp, diff_other_rot_inertia_div_this.k[axis]);
-            const IVP_FLOAT hp = fp.store_float((wy * wz * factor).value);
-            angular[axis] = fp.add(fp.multiply(fp.load(hp), step), fp.load(pc->rot_speed.k[axis]));
-            if (axis == 2) angular[axis] = fp.load(fp.store_double(angular[axis]));
+            const IVP_FLOAT hp = fp.store_float(fp(pc->rot_speed.k[y]) * fp(pc->rot_speed.k[z]) *
+                                                fp(diff_other_rot_inertia_div_this.k[axis]));
+            IVP_Evaluation::Value speed = fp(hp) * step + fp(pc->rot_speed.k[axis]);
+            if (axis == 2) speed = fp(fp.store_double(speed));
+            angular[axis] = fp.store_float(speed);
         }
         for (int axis = 0; axis < 3; ++axis)
-            pc->rot_speed.k[axis] = fp.store_float(angular[axis]);
+            pc->rot_speed.k[axis] = angular[axis];
 #else
         IVP_U_Float_Point hp;
         hp.set(pc->rot_speed.k[1] * pc->rot_speed.k[2] * diff_other_rot_inertia_div_this.k[0],
