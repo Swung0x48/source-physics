@@ -7,9 +7,7 @@
 
 #include <ivp_physics.hxx>
 #include <ivu_float.hxx>
-#if IVP_ENABLE_X87_EMULATION
-#include <ivu_x87.hxx>
-#endif
+#include <ivu_evaluation.hxx>
 #include <ivu_hash.hxx>
 
 #include <ivp_compact_ledge.hxx>
@@ -50,45 +48,43 @@ static void inertia_edge_integral(IVP_FLOAT p0_x, IVP_FLOAT p0_y, IVP_FLOAT p0_z
     IVP_FLOAT p1_x, IVP_DOUBLE vector_x, IVP_DOUBLE vector_y, IVP_DOUBLE vector_z,
     IVP_BOOL triangle_area, IVP_DOUBLE fzdy, IVP_DOUBLE fydz, IVP_DOUBLE *area)
 {
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_U_Float80 x0 = fp.load(p0_x), x1 = fp.load(p1_x);
-    const IVP_U_Float80 slope_y = fp.load(fp.store_double(fp.divide(fp.load(vector_y), fp.load(vector_x))));
-    const IVP_U_Float80 offset_y = fp.subtract(fp.load(p0_y), fp.multiply(x0, slope_y));
-    const IVP_U_Float80 stored_y = fp.load(fp.store_double(offset_y));
-    IVP_U_Float80 a, b, c;
+    IVP_Evaluation fp;
+    typedef IVP_Evaluation::Value Value;
+    const Value x0 = fp(p0_x), x1 = fp(p1_x);
+    const Value slope_y = fp.spill_double(fp(vector_y) / fp(vector_x));
+    const Value offset_y = fp(p0_y) - (x0 * slope_y);
+    const Value stored_y = fp.spill_double(offset_y);
+    Value a = fp(0.0), b = a, c = a;
     if (triangle_area)
     {
-        a = fp.multiply(fp.multiply(offset_y, offset_y), fp.load(fzdy));
-        b = fp.multiply(fp.multiply(stored_y, slope_y), fp.load(fzdy));
-        b = fp.add(b, b);
-        c = fp.multiply(fp.multiply(slope_y, slope_y), fp.load(fzdy));
+        a = (offset_y * offset_y) * fp(fzdy);
+        b = (stored_y * slope_y) * fp(fzdy);
+        b = b + b;
+        c = (slope_y * slope_y) * fp(fzdy);
     }
     else
     {
-        const IVP_U_Float80 slope_z = fp.load(fp.store_double(fp.divide(fp.load(vector_z), fp.load(vector_x))));
-        const IVP_U_Float80 offset_z = fp.subtract(fp.load(p0_z), fp.multiply(x0, slope_z));
-        const IVP_U_Float80 stored_z = fp.load(fp.store_double(offset_z));
-        a = fp.multiply(fp.add(offset_y, fp.multiply(offset_z, fp.load(fydz))), offset_z);
-        b = fp.multiply(fp.multiply(stored_z, slope_z), fp.load(fydz));
-        b = fp.add(fp.add(fp.add(b, b), fp.multiply(slope_z, stored_y)), fp.multiply(stored_z, slope_y));
-        c = fp.multiply(fp.add(fp.multiply(slope_z, fp.load(fydz)), slope_y), slope_z);
+        const Value slope_z = fp.spill_double(fp(vector_z) / fp(vector_x));
+        const Value offset_z = fp(p0_z) - (x0 * slope_z);
+        const Value stored_z = fp.spill_double(offset_z);
+        a = (offset_y + (offset_z * fp(fydz))) * offset_z;
+        b = (stored_z * slope_z) * fp(fydz);
+        b = ((b + b) + (slope_z * stored_y)) + (stored_z * slope_y);
+        c = ((slope_z * fp(fydz)) + slope_y) * slope_z;
     }
-    const IVP_U_Float80 square1 = fp.multiply(x1, x1);
-    const IVP_U_Float80 square0 = fp.load(fp.store_double(fp.multiply(x0, x0)));
-    const IVP_U_Float80 integral2 = fp.load(fp.store_double(fp.multiply(fp.subtract(square1, square0), fp.load(0.5))));
-    const IVP_U_Float80 cube1 = fp.load(fp.store_double(fp.multiply(square1, x1)));
-    const IVP_U_Float80 cube0 = fp.load(fp.store_double(fp.multiply(square0, x0)));
-    const IVP_U_Float80 integral3 = fp.multiply(fp.subtract(cube1, cube0), fp.load(1.0 / 3.0));
-    const IVP_U_Float80 fourth1 = fp.load(fp.store_double(fp.multiply(cube1, x1)));
-    const IVP_U_Float80 fourth0 = fp.load(fp.store_double(fp.multiply(cube0, x0)));
-    const IVP_U_Float80 integral4 = fp.load(fp.store_double(fp.multiply(fp.subtract(fourth1, fourth0), fp.load(0.25))));
-    const IVP_U_Float80 integral5 = fp.multiply(fp.subtract(fp.multiply(fourth1, x1), fp.multiply(fourth0, x0)), fp.load(0.2f));
-    area[0] = fp.store_double(fp.add(fp.add(fp.add(fp.multiply(fp.subtract(x1, x0), a),
-        fp.multiply(integral3, c)), fp.multiply(integral2, b)), fp.load(area[0])));
-    area[1] = fp.store_double(fp.add(fp.add(fp.add(fp.multiply(integral4, c),
-        fp.multiply(integral3, b)), fp.multiply(integral2, a)), fp.load(area[1])));
-    area[2] = fp.store_double(fp.add(fp.add(fp.add(fp.multiply(integral5, c),
-        fp.multiply(integral4, b)), fp.multiply(integral3, a)), fp.load(area[2])));
+    const Value square1 = x1 * x1;
+    const Value square0 = fp.spill_double(x0 * x0);
+    const Value integral2 = fp.spill_double((square1 - square0) * fp(0.5));
+    const Value cube1 = fp.spill_double(square1 * x1);
+    const Value cube0 = fp.spill_double(square0 * x0);
+    const Value integral3 = (cube1 - cube0) * fp(1.0 / 3.0);
+    const Value fourth1 = fp.spill_double(cube1 * x1);
+    const Value fourth0 = fp.spill_double(cube0 * x0);
+    const Value integral4 = fp.spill_double((fourth1 - fourth0) * fp(0.25));
+    const Value integral5 = ((fourth1 * x1) - (fourth0 * x0)) * fp(0.2f);
+    area[0] = fp.store_double((x1 - x0) * a + integral3 * c + integral2 * b + fp(area[0]));
+    area[1] = fp.store_double(integral4 * c + integral3 * b + integral2 * a + fp(area[1]));
+    area[2] = fp.store_double(integral5 * c + integral4 * b + integral3 * a + fp(area[2]));
 }
 #endif
 
@@ -198,37 +194,34 @@ void IVP_Compact_Ledge_Find_Mass_Center::integrate_triangle(const IVP_Compact_Le
     const IVP_U_Float_Point *p2 = IVP_CLS.give_object_coords(edge->get_prev(), ledge);
 
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    IVP_U_Float80 a[3], b[3];
+    IVP_Evaluation fp;
+    typedef IVP_Evaluation::Value Value;
+    IVP_DOUBLE a[3], b[3];
     for (int i = 0; i < 3; ++i)
     {
-        a[i] = fp.load(fp.store_double(fp.subtract(fp.load(p2->k[i]), fp.load(p0->k[i]))));
-        b[i] = fp.load(fp.store_double(fp.subtract(fp.load(p1->k[i]), fp.load(p0->k[i]))));
+        a[i] = fp.store_double(fp(p2->k[i]) - fp(p0->k[i]));
+        b[i] = fp.store_double(fp(p1->k[i]) - fp(p0->k[i]));
     }
-    const IVP_U_Float80 cross_x = fp.load(fp.store_float(fp.subtract(fp.multiply(b[1], a[2]), fp.multiply(b[2], a[1]))));
-    const IVP_U_Float80 cross_y = fp.load(fp.store_float(fp.subtract(fp.multiply(b[2], a[0]), fp.multiply(b[0], a[2]))));
-    const IVP_U_Float80 cross_z = fp.subtract(fp.multiply(b[0], a[1]), fp.multiply(b[1], a[0]));
-    const IVP_U_Float80 determinant = fp.add(fp.add(fp.multiply(cross_x, fp.load(p0->k[0])),
-        fp.multiply(cross_z, fp.load(p0->k[2]))), fp.multiply(cross_y, fp.load(p0->k[1])));
-    const IVP_U_Float80 square = fp.add(fp.add(fp.multiply(cross_z, cross_z),
-        fp.multiply(cross_y, cross_y)), fp.multiply(cross_x, cross_x));
-    qsum_surface = fp.store_double(fp.add(square, fp.load(qsum_surface)));
-    sum_det = fp.store_double(fp.add(determinant, fp.load(sum_det)));
-    const IVP_U_Float80 mass_factor = fp.multiply(determinant, fp.load(0.25));
+    const Value cross_x = fp.spill_float(ivp_cross_component(fp(b[1]), fp(b[2]), fp(a[1]), fp(a[2])));
+    const Value cross_y = fp.spill_float(ivp_cross_component(fp(b[2]), fp(b[0]), fp(a[2]), fp(a[0])));
+    const Value cross_z = ivp_cross_component(fp(b[0]), fp(b[1]), fp(a[0]), fp(a[1]));
+    const Value determinant = cross_x * fp(p0->k[0]) + cross_z * fp(p0->k[2]) + cross_y * fp(p0->k[1]);
+    const Value square = ivp_square3(cross_z, cross_y, cross_x);
+    qsum_surface = fp.store_double(square + fp(qsum_surface));
+    sum_det = fp.store_double(determinant + fp(sum_det));
+    const Value mass_factor = determinant * fp(0.25);
     const IVP_U_Float_Point *vertices[3] = { p0, p1, p2 };
     IVP_DOUBLE previous_y = 0.0;
     for (int vertex = 0; vertex < 3; ++vertex)
     {
-        IVP_U_Float80 values[3];
         for (int axis = 0; axis < 3; ++axis)
         {
-            const IVP_U_Float80 previous = axis == 1 && vertex == 1 ? fp.load(previous_y) : fp.load(sum_mass.k[axis]);
-            values[axis] = fp.add(fp.multiply(fp.load(vertices[vertex]->k[axis]), mass_factor), previous);
-            if (axis != 0) values[axis] = fp.load(fp.store_double(values[axis]));
+            const Value previous = axis == 1 && vertex == 1 ? fp(previous_y) : fp(sum_mass.k[axis]);
+            Value value = fp(vertices[vertex]->k[axis]) * mass_factor + previous;
+            if (axis != 0) value = fp.spill_double(value);
+            if (axis == 1) previous_y = fp.store_double(value);
+            sum_mass.k[axis] = fp.store_float(value);
         }
-        previous_y = fp.store_double(values[1]);
-        for (int axis = 0; axis < 3; ++axis)
-            sum_mass.k[axis] = fp.store_float(values[axis]);
     }
 #else
     IVP_U_Float_Point surface_normal;

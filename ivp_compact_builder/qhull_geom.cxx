@@ -11,9 +11,7 @@
    infrequent code goes into geom2.c
 */
 #include <ivp_physics.hxx>
-#if IVP_ENABLE_X87_EMULATION
-#include <ivu_x87.hxx>
-#endif
+#include <ivu_evaluation.hxx>
    
 #include "qhull_a.hxx"
    
@@ -769,20 +767,14 @@ void qh_normalize2 (coordT *normal, int dim, boolT toporient,
 
 #if IVP_ENABLE_X87_EMULATION
   if (dim == 3) {
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    IVP_U_Float80 length = fp.square_root(fp.add(fp.add(
-      fp.multiply(fp.load(normal[2]), fp.load(normal[2])),
-      fp.multiply(fp.load(normal[1]), fp.load(normal[1]))),
-      fp.multiply(fp.load(normal[0]), fp.load(normal[0]))));
+    IVP_Evaluation fp;
+    IVP_Evaluation::Value length = fp.square_root(fp.square<2, 1, 0>(normal));
     norm = fp.store_double(length);
-    if (minnorm) {
-      IVP_X87_Arithmetic::Relation relation = fp.compare(length, fp.load(*minnorm));
-      *ismin = relation == IVP_X87_Arithmetic::LESS || relation == IVP_X87_Arithmetic::UNORDERED;
-    }
-    if (fp.compare(length, fp.load(qh MINdenom)) == IVP_X87_Arithmetic::GREATER) {
-      if (!toporient) length = fp.negate(length);
+    if (minnorm) *ismin = !(length >= fp(*minnorm));
+    if (length > fp(qh MINdenom)) {
+      if (!toporient) length = -length;
       for (k = 0; k < 3; ++k)
-        normal[k] = fp.store_double(fp.divide(fp.load(normal[k]), length));
+        normal[k] = fp.store_double(fp(normal[k]) / length);
       wmin_(Wmindenom,norm);
       return;
     }
