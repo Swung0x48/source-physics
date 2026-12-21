@@ -286,6 +286,50 @@ static int test_attach_self()
     return 0;
 }
 
+class Collision_Sample : public IVP_3D_Solver
+{
+public:
+    IVP_U_Matrix *sample;
+    IVP_DOUBLE get_value(IVP_U_Matrix *a, IVP_U_Matrix *)
+    {
+        sample = a;
+        return 0.01;
+    }
+};
+
+static int test_collision_steps()
+{
+#ifndef IVP_NO_DOUBLE
+    IVP_Environment *environment = make_environment("collision-step-test");
+    IVP_Material_Simple material(0.5, 0.0);
+    IVP_Cache_Object *object = make_ball(environment, &material, 0, 0, 0, IVP_FALSE)->get_cache_object();
+    IVP_U_Matrix_Cache cache(object);
+    cache.m_world_f_object[1] = &cache.matrizes[1];
+    cache.m_world_f_object[2] = &cache.matrizes[2];
+    Collision_Sample solver;
+    solver.set_max_deviation(1.0);
+    IVP_FPU_Precision_Scope precision(64);
+    IVP_DOUBLE start = 0.01;
+    IVP_Time now = cache.base_time, result;
+    solver.sample = NULL;
+    // The first possible crossing is just past the end of this interval.
+    CHECK(!solver.find_first_t_for_value_max_dev(-std::ldexp(1.0, -65), now, now + start,
+                                                0, &cache, &cache, &start, &result));
+    CHECK(!solver.sample);
+    // In contact, the step is just below two cache slots before truncation.
+    CHECK(solver.find_first_t_for_value_coll(0.02, std::ldexp(1.0, -62), now, now + 0.02,
+                                             &cache, &cache, &start, &result));
+    CHECK(solver.sample == &cache.matrizes[1]);
+    CHECK(result - now == 0.0);
+    CHECK(solver.find_first_t_for_value_coll(0.02, 0.0, now, now + 0.02,
+                                             &cache, &cache, &start, &result));
+    CHECK(solver.sample == &cache.matrizes[2]);
+    object->remove_reference();
+    delete environment;
+#endif
+    return 0;
+}
+
 static int test_matrix_cache()
 {
     IVP_Environment *environment = make_environment("legacy-cache-test");
@@ -670,6 +714,7 @@ int main(int argc, char **argv)
     if (std::strcmp(argv[1], "car_builder") == 0) return test_car_builder();
     if (std::strcmp(argv[1], "merge_duplicate") == 0) return test_merge_duplicate();
     if (std::strcmp(argv[1], "attach_self") == 0) return test_attach_self();
+    if (std::strcmp(argv[1], "collision_steps") == 0) return test_collision_steps();
     if (std::strcmp(argv[1], "matrix_cache") == 0) return test_matrix_cache();
     if (std::strcmp(argv[1], "sphere_grid") == 0) return test_sphere_grid();
     if (std::strcmp(argv[1], "merged_core") == 0) return test_merged_core();

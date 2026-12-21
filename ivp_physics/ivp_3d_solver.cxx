@@ -18,6 +18,35 @@
 int IVP_U_Matrix_Cache::hits = 0;
 int IVP_U_Matrix_Cache::misses = 0;
 
+#if IVP_ENABLE_X87_EMULATION && !defined(IVP_NO_DOUBLE)
+// A zero count rejects a first crossing beyond this PSI. Once inside the
+// collision distance we still sample the end of the interval.
+static int ivp_event_steps(IVP_DOUBLE v0, IVP_DOUBLE value, IVP_DOUBLE inv_max_dev,
+                           IVP_Time t0, IVP_Time t_max, bool first_crossing)
+{
+    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+    const IVP_U_Float80 remaining = fp.subtract(fp.load(t_max.get_seconds()), fp.load(t0.get_seconds()));
+    IVP_U_Float80 step = fp.multiply(fp.subtract(fp.load(v0), fp.load(value)), fp.load(inv_max_dev));
+    if (first_crossing)
+    {
+        if (fp.compare(step, remaining) == IVP_X87_Arithmetic::GREATER)
+            return 0;
+        step = fp.add(step, step);
+    }
+    if (fp.compare(step, remaining) == IVP_X87_Arithmetic::GREATER)
+        step = fp.add(remaining, fp.load(P_RES_EPS));
+    else if (fp.compare(step, fp.load(0.0)) == IVP_X87_Arithmetic::LESS)
+        return 1;
+
+    // Truncate the extended product directly. A double spill can round up
+    // to the next cache slot. The rounding mode is local to this calculation.
+    const IVP_U_Float80 count = fp.multiply(step, fp.load(IVP_3D_SOLVER_MAX_STEPS_PER_PSI * IVP_3D_SOLVER_PSIS_PER_SECOND));
+    fp.set_rounding(IVP_X87_Arithmetic::ROUND_TO_ZERO);
+    const int steps = (int)fp.store_double(fp.round_integer(count));
+    return steps < 1 ? 1 : steps;
+}
+#endif
+
 IVP_Time IVP_3D_Solver::calc_nullstelle(IVP_Time t0, IVP_Time t1, IVP_DOUBLE value, IVP_DOUBLE v0, IVP_DOUBLE v1, IVP_Real_Object *solver_a, IVP_Real_Object *solver_b)
 {
     // tests for 'value' rather than '0.0f'
@@ -139,6 +168,11 @@ IVP_BOOL IVP_3D_Solver::find_first_t_for_value_max_dev(IVP_DOUBLE value, IVP_Tim
 
     while (1)
     {
+#if IVP_ENABLE_X87_EMULATION && !defined(IVP_NO_DOUBLE)
+        const int int_t_step = ivp_event_steps(v0, value, inv_max_deviation, t0, t_max, true);
+        if (!int_t_step)
+            return IVP_FALSE;
+#else
         IVP_DOUBLE t_step = (v0 - value) * inv_max_deviation;  // max_dev is >> 0.0
         if (t0 - t_max + t_step > 0.0f)
         {
@@ -162,6 +196,7 @@ IVP_BOOL IVP_3D_Solver::find_first_t_for_value_max_dev(IVP_DOUBLE value, IVP_Tim
         {
             int_t_step = 1;
         }
+#endif
         cache1_index += int_t_step;
 
         IVP_ASSERT(cache1_index <= IVP_3D_SOLVER_MAX_STEPS_PER_PSI);
@@ -316,6 +351,9 @@ IVP_BOOL IVP_3D_Solver::find_first_t_for_value_coll(IVP_DOUBLE value, IVP_DOUBLE
     {
         // printf("coll T0=%f\n",t0);
 
+#if IVP_ENABLE_X87_EMULATION && !defined(IVP_NO_DOUBLE)
+        const int int_t_step = ivp_event_steps(v0, value2, inv_max_dev, t0, t_max, false);
+#else
         IVP_DOUBLE t_step = (v0 - value2) * inv_max_dev;  // max_dev is >> 0.0
 
         if (t0 - t_max + t_step > 0.0f)
@@ -333,6 +371,7 @@ IVP_BOOL IVP_3D_Solver::find_first_t_for_value_coll(IVP_DOUBLE value, IVP_DOUBLE
             (int)(t_step * (IVP_3D_SOLVER_MAX_STEPS_PER_PSI * IVP_3D_SOLVER_PSIS_PER_SECOND));
         if (int_t_step < 1)
             int_t_step = 1;
+#endif
 
         IVP_U_Matrix *A;
         IVP_U_Matrix *B;
