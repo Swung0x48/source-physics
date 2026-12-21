@@ -1048,15 +1048,14 @@ void IVP_Contact_Point::recompute_friction()
 void IVP_Impact_Solver::get_cos_sin_for_impact(IVP_FLOAT friction_val, IVP_FLOAT percent_energy_conservation, IVP_FLOAT *cos_val, IVP_FLOAT *sin_val)
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_U_Float80 one = fp.load(1.0f);
-    const IVP_U_Float80 friction = fp.multiply(fp.add(fp.square_root(fp.load(percent_energy_conservation)), one), fp.load(friction_val));
-    const IVP_U_Float80 angle = fp.arctangent(friction, one);
-    const IVP_U_Float80 square = fp.multiply(angle, angle);
-    const IVP_U_Float80 cosine = fp.add(fp.subtract(one, fp.multiply(square, fp.load(0.5f))),
-        fp.multiply(fp.multiply(square, square), fp.load(1.0f / 24.0f)));
+    IVP_Evaluation fp;
+    const IVP_Evaluation::Value one = fp(1.0f);
+    const IVP_Evaluation::Value friction = (fp.square_root(fp(percent_energy_conservation)) + one) * fp(friction_val);
+    const IVP_Evaluation::Value angle = fp.arctangent(friction, one);
+    const IVP_Evaluation::Value square = angle * angle;
+    const IVP_Evaluation::Value cosine = one - square * fp(0.5f) + square * square * fp(1.0f / 24.0f);
     *cos_val = fp.store_float(cosine);
-    *sin_val = fp.store_float(fp.multiply(cosine, friction));
+    *sin_val = fp.store_float(cosine * friction);
 #else
 	IVP_DOUBLE impact_fri_fact = friction_val * (1.0f + IVP_Inline_Math::ivp_sqrtf(percent_energy_conservation));
 	IVP_DOUBLE fri_angle = IVP_Inline_Math::atand(impact_fri_fact); // #+# bitter, kill,
@@ -1649,33 +1648,18 @@ void IVP_Impact_Solver::get_world_direction_second_friction(IVP_Contact_Point *c
 
 IVP_DOUBLE IVP_Contact_Point::get_rot_speed_uncertainty()
 {
-#if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    IVP_U_Float80 result = fp.load(0.0);
+    IVP_Evaluation fp;
+    IVP_Evaluation::Value result = fp(0.0);
     for (int i = 0; i < 2; ++i)
     {
         IVP_Core *core = tmp_contact_info->contact_core[i];
         if (!core || get_synapse(i)->get_status() == IVP_ST_BALL) continue;
-        IVP_U_Float80 square = fp.multiply(core->rot_speed.quad_length_extended(fp), fp.load(0.000025));
-        if (fp.compare(square, fp.load(0.25)) == IVP_X87_Arithmetic::GREATER) square = fp.load(0.25);
-        IVP_U_Float80 uncertainty = fp.subtract(fp.load(1.0), fp.cosine(fp.square_root(square)));
-        uncertainty = fp.multiply(fp.multiply(uncertainty, fp.load(core->upper_limit_radius)), fp.load(core->environment->get_inv_delta_PSI_time()));
-        result = fp.add(result, uncertainty);
+        IVP_Evaluation::Value square = fp.quad_length(&core->rot_speed) * fp(0.000025);
+        if (square > fp(0.25)) square = fp(0.25);
+        const IVP_Evaluation::Value uncertainty = fp(1.0) - fp.cosine(fp.square_root(square));
+        result = result + uncertainty * fp(core->upper_limit_radius) * fp(core->environment->get_inv_delta_PSI_time());
     }
     return fp.return_double(result);
-#else
-    IVP_DOUBLE result=0.0;
-    for(int i=0;i<2;++i) {
-        IVP_Core *core=tmp_contact_info->contact_core[i];
-        if(core && get_synapse(i)->get_status()!=IVP_ST_BALL) {
-            IVP_DOUBLE square=core->rot_speed.quad_length()*0.000025;
-            if(square>0.25) square=0.25;
-            result+=(1.0-IVP_Inline_Math::cosd(IVP_Inline_Math::sqrtd(square)))
-                *core->upper_limit_radius*core->environment->get_inv_delta_PSI_time();
-        }
-    }
-    return result;
-#endif
 }
 
 IVP_FLOAT IVP_Contact_Point::get_rescue_speed_impact(IVP_Environment *env)

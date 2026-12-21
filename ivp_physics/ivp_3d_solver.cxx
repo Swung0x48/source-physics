@@ -22,25 +22,22 @@ int IVP_U_Matrix_Cache::misses = 0;
 static int ivp_event_steps(IVP_DOUBLE v0, IVP_DOUBLE value, IVP_DOUBLE inv_max_dev,
                            IVP_Time t0, IVP_Time t_max, bool first_crossing)
 {
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_U_Float80 remaining = fp.subtract(fp.load(t_max.get_seconds()), fp.load(t0.get_seconds()));
-    IVP_U_Float80 step = fp.multiply(fp.subtract(fp.load(v0), fp.load(value)), fp.load(inv_max_dev));
+    IVP_Evaluation fp;
+    const IVP_Evaluation::Value remaining = fp(t_max.get_seconds()) - fp(t0.get_seconds());
+    IVP_Evaluation::Value step = (fp(v0) - fp(value)) * fp(inv_max_dev);
     if (first_crossing)
     {
-        if (fp.compare(step, remaining) == IVP_X87_Arithmetic::GREATER)
+        if (step > remaining)
             return 0;
-        step = fp.add(step, step);
+        step = step + step;
     }
-    if (fp.compare(step, remaining) == IVP_X87_Arithmetic::GREATER)
-        step = fp.add(remaining, fp.load(P_RES_EPS));
-    else if (fp.compare(step, fp.load(0.0)) == IVP_X87_Arithmetic::LESS)
+    if (step > remaining)
+        step = remaining + fp(P_RES_EPS);
+    else if (step < fp(0.0))
         return 1;
 
-    // Truncate the extended product directly. A double spill can round up
-    // to the next cache slot. The rounding mode is local to this calculation.
-    const IVP_U_Float80 count = fp.multiply(step, fp.load(IVP_3D_SOLVER_MAX_STEPS_PER_PSI * IVP_3D_SOLVER_PSIS_PER_SECOND));
-    fp.set_rounding(IVP_X87_Arithmetic::ROUND_TO_ZERO);
-    const int steps = (int)fp.store_double(fp.round_integer(count));
+    // A double spill can round up to the next cache slot.
+    const int steps = fp.truncate_int(step * fp(IVP_3D_SOLVER_MAX_STEPS_PER_PSI * IVP_3D_SOLVER_PSIS_PER_SECOND));
     return steps < 1 ? 1 : steps;
 }
 #endif

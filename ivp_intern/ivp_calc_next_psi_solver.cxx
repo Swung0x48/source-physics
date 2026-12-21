@@ -99,7 +99,7 @@ inline void IVP_Calc_Next_PSI_Solver::calc_rotation_matrix(IVP_DOUBLE delta_sim_
             const IVP_FLOAT hp = fp.store_float(fp(pc->rot_speed.k[y]) * fp(pc->rot_speed.k[z]) *
                                                 fp(diff_other_rot_inertia_div_this.k[axis]));
             IVP_Evaluation::Value speed = fp(hp) * step + fp(pc->rot_speed.k[axis]);
-            if (axis == 2) speed = fp(fp.store_double(speed));
+            if (axis == 2) speed = fp.spill_double(speed);
             angular[axis] = fp.store_float(speed);
         }
         for (int axis = 0; axis < 3; ++axis)
@@ -188,12 +188,8 @@ void IVP_Calc_Next_PSI_Solver::calc_next_PSI_matrix(IVP_Event_Sim *event_sim, IV
         core->clip_velocity(&core->speed, &core->rot_speed);
     }
 
-#if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic speed_fp(IVP_X87_Control::current());
-    core->current_speed = speed_fp.store_float(core->speed.real_length_extended(speed_fp));
-#else
-    core->current_speed = core->speed.real_length();
-#endif
+    IVP_Evaluation speed_fp;
+    core->current_speed = speed_fp.store_float(speed_fp.real_length(&core->speed));
     // RVA 0x1E300 keeps the event's binary64 step through rotation integration.
     IVP_DOUBLE simulation_delta_time = event_sim->delta_time;
     core->i_delta_time = event_sim->i_delta_time;

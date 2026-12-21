@@ -28,9 +28,7 @@
 #include <ivp_sim_unit.hxx>
 #include <ivp_time.hxx>
 #include <ivu_memory.hxx>
-#if IVP_ENABLE_X87_EMULATION
-#include <ivu_x87.hxx>
-#endif
+#include <ivu_evaluation.hxx>
 #include <ivu_active_value.hxx>
 #include <ivp_templates.hxx>
 
@@ -187,10 +185,11 @@ IVP_Environment::IVP_Environment(IVP_Environment_Manager *manager, IVP_Applicati
     set_delta_PSI_time(1.0 / 66.0);
     // Retail computes this once and respects the caller's precision word.
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_U_Float80 logarithm = fp.log2_multiply(fp.load(0.9f), fp.natural_logarithm_of_two());
-    integrated_energy_damp = fp.store_double(fp.exponential(fp.multiply(logarithm, fp.load(delta_PSI_time))));
+    IVP_Evaluation fp;
+    const IVP_Evaluation::Value logarithm = fp.logarithm(fp(0.9f));
+    integrated_energy_damp = fp.store_double(fp.exponential(logarithm * fp(delta_PSI_time)));
 #else
+    // Keep the native log(float) overload before multiplying by the time step.
     integrated_energy_damp=exp(log(0.9f)*delta_PSI_time);
 #endif
     cluster_manager = new IVP_Cluster_Manager(this);

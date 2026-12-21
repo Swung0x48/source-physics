@@ -8,9 +8,7 @@
 #include <ivp_physics.hxx>
 #include <ivu_matrix_macros.hxx>
 #include <ivu_float.hxx>
-#if IVP_ENABLE_X87_EMULATION
-#include <ivu_x87.hxx>
-#endif
+#include <ivu_evaluation.hxx>
 #include <ivu_memory.hxx>
 
 #include <ivp_core_macros.hxx>
@@ -399,13 +397,8 @@ IVP_DOUBLE IVP_Core::calc_correct_virt_mass(const IVP_U_Float_Point *core_point,
 
         IVP_U_Float_Point ret_world_speed;
         this->get_surface_speed_on_test(core_point, &ret_center_speed, &ret_rot_speed, &ret_world_speed);
-#if IVP_ENABLE_X87_EMULATION
-        IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-        return fp.return_double(fp.divide(fp.load(1.0f), ret_world_speed.real_length_extended(fp)));
-#else
-        IVP_DOUBLE speed_after_test_push = ret_world_speed.real_length();
-        return 1.0f / speed_after_test_push;
-#endif
+        IVP_Evaluation fp;
+        return fp.return_double(fp(1.0f) / fp.real_length(&ret_world_speed));
     }
     else
     {
@@ -597,28 +590,27 @@ void IVP_Core::async_center_push_core_multiple_ws(const IVP_U_Float_Point *delta
 void IVP_Core::damp_object(IVP_DOUBLE delta_time_, const IVP_U_Float_Point *rotation_factor, IVP_DOUBLE speed_factor)
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    IVP_U_Float80 scaled[3];
+    IVP_Evaluation fp;
+    const IVP_Evaluation::Value dt = fp(delta_time_);
+    IVP_Evaluation::Value scaled[3] = {
+        fp(rotation_factor->k[0]) * dt, fp(rotation_factor->k[1]) * dt, fp(rotation_factor->k[2]) * dt
+    };
+    // Unordered comparisons take the linear path. Only Y and Z spill before damping.
+    const bool linear = !(ivp_square3(scaled[2], scaled[1], scaled[0]) >= fp(0.5));
+    scaled[1] = fp.spill_float(scaled[1]);
+    scaled[2] = fp.spill_float(scaled[2]);
     IVP_FLOAT factors[3];
     for (int axis = 0; axis < 3; ++axis)
-        scaled[axis] = fp.multiply(fp.load(rotation_factor->k[axis]), fp.load(delta_time_));
-    const IVP_U_Float80 square = ivp_point_square<2, 1, 0>(fp, scaled);
-    scaled[1] = fp.load(fp.store_float(scaled[1]));
-    scaled[2] = fp.load(fp.store_float(scaled[2]));
-    const IVP_X87_Arithmetic::Relation relation = fp.compare(square, fp.load(0.5));
-    const bool linear = relation == IVP_X87_Arithmetic::LESS || relation == IVP_X87_Arithmetic::UNORDERED;
-    for (int axis = 0; axis < 3; ++axis)
-        factors[axis] = fp.store_float(linear ? fp.subtract(fp.load(1.0), scaled[axis]) : fp.exponential(fp.negate(scaled[axis])));
-    const IVP_U_Float80 translation = fp.multiply(fp.load(delta_time_), fp.load(speed_factor));
-    const IVP_X87_Arithmetic::Relation speed_relation = fp.compare(translation, fp.load(0.25));
-    const IVP_U_Float80 speed_scale = speed_relation == IVP_X87_Arithmetic::LESS || speed_relation == IVP_X87_Arithmetic::UNORDERED ?
-        fp.subtract(fp.load(1.0), translation) : fp.exponential(fp.negate(translation));
+        factors[axis] = fp.store_float(linear ? fp(1.0) - scaled[axis] : fp.exponential(-scaled[axis]));
+    const IVP_Evaluation::Value translation = dt * fp(speed_factor);
+    const IVP_Evaluation::Value speed_scale = translation >= fp(0.25) ?
+        fp.exponential(-translation) : fp(1.0) - translation;
     for (int axis = 0; axis < 3; ++axis)
     {
-        IVP_U_Float80 angular = fp.multiply(fp.load(factors[axis]), fp.load(rot_speed.k[axis]));
-        if (axis == 2) angular = fp.load(fp.store_double(angular));
+        IVP_Evaluation::Value angular = fp(factors[axis]) * fp(rot_speed.k[axis]);
+        if (axis == 2) angular = fp.spill_double(angular);
         rot_speed.k[axis] = fp.store_float(angular);
-        speed.k[axis] = fp.store_float(fp.multiply(fp.load(speed.k[axis]), speed_scale));
+        speed.k[axis] = fp.store_float(fp(speed.k[axis]) * speed_scale);
     }
 #else
     IVP_U_Float_Point rot;
