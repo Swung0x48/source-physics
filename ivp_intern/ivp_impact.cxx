@@ -6,9 +6,7 @@
 
 #include <ivp_physics.hxx>
 #include <ivu_memory.hxx>
-#if IVP_ENABLE_X87_EMULATION
-#include <ivu_x87.hxx>
-#endif
+#include <ivu_evaluation.hxx>
 
 #include <ivp_compact_ledge.hxx>
 #include <ivp_cache_object.hxx>
@@ -447,11 +445,11 @@ void IVP_Impact_Solver::do_impact(IVP_Core *pushed_cores[2], IVP_BOOL allow_dela
 
 #if IVP_ENABLE_X87_EMULATION
     // Win32 keeps the energy loss extended until the final subtraction.
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_U_Float80 one = fp.load(1.0f);
-    const IVP_U_Float80 steps = fp.add(fp.multiply(fp.load(pushes_while_system), fp.load(IVP_INV_HALF_CONSERVATION_STEPS)), one);
-    const IVP_U_Float80 loss = fp.subtract(one, fp.load(percent_energy_conservation));
-    used_conservation = fp.store_double(fp.subtract(one, fp.multiply(fp.divide(one, steps), loss)));
+    IVP_Evaluation fp;
+    const IVP_Evaluation::Value one = fp(1.0f);
+    const IVP_Evaluation::Value steps = (fp(pushes_while_system) * fp(IVP_INV_HALF_CONSERVATION_STEPS)) + one;
+    const IVP_Evaluation::Value loss = one - fp(percent_energy_conservation);
+    used_conservation = fp.store_double(one - (one / steps) * loss);
 #else
 	used_conservation = 1.0f - (1.0f / (pushes_while_system * IVP_INV_HALF_CONSERVATION_STEPS + 1.0f)) * (1.0f - percent_energy_conservation);
 #endif
