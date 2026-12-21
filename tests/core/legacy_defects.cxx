@@ -627,6 +627,35 @@ static int test_slow_damping()
     core->movement_state = state;
     // A float spill of the slow damping sum lowers the result by one ULP.
     CHECK(core->speed.k[2] == 0.06393293291f);
+
+#if IVP_ENABLE_X87_EMULATION
+    // Near-unity quaternion dot products keep extended bits before squaring in calc_movement_state.
+    core->pos_world_f_core_last_psi.set_to_zero();
+    core->position_world_f_core_calm_reference[0].set_to_zero();
+    core->position_world_f_core_calm_reference[1].set_to_zero();
+    core->q_world_f_core_calm_reference[0].x = 0.5f;
+    core->q_world_f_core_calm_reference[0].y = 0.0f;
+    core->q_world_f_core_calm_reference[0].z = 0.0f;
+    core->q_world_f_core_calm_reference[0].w = 1.0f;
+    core->q_world_f_core_calm_reference[1] = core->q_world_f_core_calm_reference[0];
+    core->q_world_f_core_next_psi.x = 1.1102230246251565e-16;
+    core->q_world_f_core_next_psi.y = 0.0;
+    core->q_world_f_core_next_psi.z = 0.0;
+    core->q_world_f_core_next_psi.w = 0.9999749996886097;
+    core->q_world_f_core_last_psi.x = 0.5;
+    core->q_world_f_core_last_psi.y = 0.0;
+    core->q_world_f_core_last_psi.z = 0.0;
+    core->q_world_f_core_last_psi.w = 1.0;
+    core->time_of_calm_reference[0] = 0.0f;
+    core->time_of_calm_reference[1] = 0.0f;
+    CHECK(core->calc_movement_state(IVP_Time(0.0)) == IVP_MT_MOVING);
+    {
+        IVP_FPU_Precision_Scope narrow(53);
+        core->q_world_f_core_calm_reference[0] = core->q_world_f_core_calm_reference[1];
+        core->time_of_calm_reference[0] = 0.0f;
+        CHECK(core->calc_movement_state(IVP_Time(0.0)) == IVP_MT_SLOW);
+    }
+#endif
     delete environment;
     return 0;
 }

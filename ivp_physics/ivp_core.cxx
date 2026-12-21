@@ -1263,6 +1263,35 @@ IVP_Core_Merged::IVP_Core_Merged(IVP_Core *core0, IVP_Core *core1) : IVP_Core(co
     nps.calc_next_PSI_matrix(&es, NULL);
 }
 
+static bool calm_reference_exceeded(const IVP_U_Point &pos, const IVP_U_Float_Point &pos_ref,
+                                    const IVP_U_Quat &q, const IVP_U_Float_Quat &q_ref,
+                                    IVP_FLOAT radius, IVP_FLOAT trans_limit, IVP_FLOAT rot_limit)
+{
+#if IVP_ENABLE_X87_EMULATION
+    IVP_Eval fp;
+    IVP_Eval::Vector delta;
+    for (int axis = 0; axis < 3; ++axis)
+        delta[axis] = fp.store_extended(fp(pos.k[axis]) - fp(pos_ref.k[axis]));
+    const IVP_Eval::Value qdist = fp.square<0, 1, 2>(delta);
+    const IVP_Eval::Value trans_sq = fp(trans_limit) * fp(trans_limit);
+    if (qdist > trans_sq)
+        return true;
+
+    const IVP_Eval::Value cosom2 = fp(q.x) * fp(q_ref.x) + fp(q.y) * fp(q_ref.y) +
+                                   fp(q.z) * fp(q_ref.z) + fp(q.w) * fp(q_ref.w);
+    const IVP_Eval::Value qsin2 = fp(1.0) - cosom2 * cosom2;
+    const IVP_Eval::Value qrot_sum = qsin2 + qsin2;
+    const IVP_Eval::Value rad = fp(radius);
+    const IVP_Eval::Value rot_sq = fp(rot_limit) * fp(rot_limit);
+    return (qrot_sum * rad) * rad > rot_sq;
+#else
+    if (pos.quad_distance_to(&pos_ref) > trans_limit * trans_limit)
+        return true;
+    const IVP_DOUBLE qrot_sum = q.inline_estimate_q_diff_to(&q_ref);
+    return qrot_sum * radius * radius > rot_limit * rot_limit;
+#endif
+}
+
 // @@@ maybe not necessary each PSI !!!!
 IVP_Movement_Type IVP_Core::calc_movement_state(IVP_Time psi_time)
 {
@@ -1270,12 +1299,11 @@ IVP_Movement_Type IVP_Core::calc_movement_state(IVP_Time psi_time)
     // check short time movements
     while (1)
     { // break if object has moved
-        IVP_DOUBLE qdist = pos_world_f_core_last_psi.quad_distance_to(&position_world_f_core_calm_reference[0]);
-        if (qdist > IVP_MINIMAL_TRANS_SPEED_PER_PSI_SHORT * IVP_MINIMAL_TRANS_SPEED_PER_PSI_SHORT)
-            break;
-
-        IVP_DOUBLE qrot_sum = q_world_f_core_next_psi.inline_estimate_q_diff_to(&q_world_f_core_calm_reference[0]);
-        if (qrot_sum * upper_limit_radius * upper_limit_radius > IVP_MINIMAL_ROT_SPEED_PER_PSI_SHORT * IVP_MINIMAL_ROT_SPEED_PER_PSI_SHORT)
+        if (calm_reference_exceeded(pos_world_f_core_last_psi, position_world_f_core_calm_reference[0],
+                                    q_world_f_core_next_psi, q_world_f_core_calm_reference[0],
+                                    upper_limit_radius,
+                                    IVP_MINIMAL_TRANS_SPEED_PER_PSI_SHORT,
+                                    IVP_MINIMAL_ROT_SPEED_PER_PSI_SHORT))
             break;
 
         // don't check long term for slow objects
@@ -1291,12 +1319,11 @@ IVP_Movement_Type IVP_Core::calc_movement_state(IVP_Time psi_time)
 
     while (1)
     { // break if object has moved
-        IVP_DOUBLE q_dist = pos_world_f_core_last_psi.quad_distance_to(&position_world_f_core_calm_reference[1]);
-        if (q_dist > IVP_MINIMAL_TRANS_SPEED_PER_PSI_LONG * IVP_MINIMAL_TRANS_SPEED_PER_PSI_LONG)
-            break;
-
-        IVP_DOUBLE qrot_sum = q_world_f_core_last_psi.inline_estimate_q_diff_to(&q_world_f_core_calm_reference[1]);
-        if (qrot_sum * upper_limit_radius * upper_limit_radius > IVP_MINIMAL_ROT_SPEED_PER_PSI_LONG * IVP_MINIMAL_ROT_SPEED_PER_PSI_LONG)
+        if (calm_reference_exceeded(pos_world_f_core_last_psi, position_world_f_core_calm_reference[1],
+                                    q_world_f_core_last_psi, q_world_f_core_calm_reference[1],
+                                    upper_limit_radius,
+                                    IVP_MINIMAL_TRANS_SPEED_PER_PSI_LONG,
+                                    IVP_MINIMAL_ROT_SPEED_PER_PSI_LONG))
             break;
 
         if (psi_time - time_of_calm_reference[1] > IVP_HAS_MOVED_LONG_TIME)

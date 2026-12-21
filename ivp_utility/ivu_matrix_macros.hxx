@@ -72,10 +72,20 @@ void IVP_U_Matrix::get_4x4_column_major(IVP_FLOAT *o) const
 IVP_DOUBLE IVP_U_Quat::inline_estimate_q_diff_to(const IVP_U_Float_Quat *to) const
 {  // roughly estimate the quad alpha
     // cosinus of half angle
+#if IVP_ENABLE_X87_EMULATION
+    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+    const IVP_X87_Value cosom2 = IVP_X87_Value(fp, this->x) * IVP_X87_Value(fp, to->x) +
+                                 IVP_X87_Value(fp, this->y) * IVP_X87_Value(fp, to->y) +
+                                 IVP_X87_Value(fp, this->z) * IVP_X87_Value(fp, to->z) +
+                                 IVP_X87_Value(fp, this->w) * IVP_X87_Value(fp, to->w);
+    const IVP_X87_Value qsin2 = IVP_X87_Value(fp, 1.0) - cosom2 * cosom2;
+    return fp.return_double((qsin2 + qsin2).value);
+#else
     IVP_DOUBLE cosom2 = this->x * to->x + this->y * to->y + this->z * to->z + this->w * to->w;
     IVP_DOUBLE qcosom2 = cosom2 * cosom2;
     IVP_DOUBLE qsin2 = 1 - qcosom2;  // quad sin
     return qsin2 * 2;
+#endif
 }
 
 #endif

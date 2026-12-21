@@ -1,6 +1,7 @@
 #include <ivp_physics.hxx>
 #include <ivu_fpu.hxx>
 #include <ivu_evaluation.hxx>
+#include <ivu_matrix_macros.hxx>
 #include <float.h>
 #include <stdio.h>
 
@@ -465,6 +466,18 @@ int main()
         CHECK(reads == 1);
         CHECK(q_inline.x == q_ref.x && q_inline.y == q_ref.y &&
               q_inline.z == q_ref.z && q_inline.w == q_ref.w);
+
+        q1.x = 0.0; q1.y = 0.0; q1.z = 0.0; q1.w = 1.0 - d;
+        qf.x = 0.0f; qf.y = 0.0f; qf.z = 0.0f; qf.w = 1.0f;
+        reads = 0;
+        const volatile IVP_DOUBLE diff64 = q1.inline_estimate_q_diff_to(&qf);
+        CHECK(reads == 1);
+        CHECK(diff64 == 4.0 * d - 2.0 * d * d);
+        {
+            IVP_FPU_Precision_Scope scope(53);
+            const volatile IVP_DOUBLE diff53 = q1.inline_estimate_q_diff_to(&qf);
+            CHECK(diff53 == 4.0 * d);
+        }
     }
     {
         IVP_FPU_Precision_Scope scope(53);
