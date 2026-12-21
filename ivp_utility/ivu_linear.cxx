@@ -308,7 +308,15 @@ void IVP_U_Point::calc_cross_product(const IVP_U_Point *v1, const IVP_U_Point *v
 
 void IVP_U_Float_Point::calc_cross_product(const IVP_U_Float_Point *v1, const IVP_U_Float_Point *v2)
 {
+#if IVP_ENABLE_X87_EMULATION
+    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+    IVP_U_Float80 cross[3];
+    ivp_point_cross(fp, v1->k, v2->k, cross);
+    for (int i = 0; i < 3; ++i)
+        k[i] = fp.store_float(cross[i]);
+#else
     inline_calc_cross_product(v1, v2);
+#endif
 }
 
 void IVP_U_Point::solve_quadratic_equation_fast(const IVP_U_Point *p)

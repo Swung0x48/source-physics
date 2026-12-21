@@ -117,6 +117,18 @@ int main()
 #endif
     }
     CHECK(check_point<IVP_U_Float_Point>() == 0);
+#if IVP_ENABLE_X87_EMULATION
+    {
+        // The products differ by one, below a float ULP at this magnitude.
+        IVP_U_Float_Point left, right;
+        left.set(4099, 4098, 4099);
+        right.set(4098, 4097, 4098);
+        reads = 0;
+        left.inline_calc_cross_product(&left, &right);
+        CHECK(reads == 1);
+        CHECK(left.k[0] == 1 && left.k[1] == 0 && left.k[2] == -1);
+    }
+#endif
     CHECK(check_point<IVP_U_Point>() == 0);
     {
         IVP_U_Matrix3 matrix;

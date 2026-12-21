@@ -456,6 +456,9 @@ inline void IVP_U_Matrix::inline_vmult4(const IVP_U_Float_Point *p_in, IVP_U_Flo
 
 void IVP_U_Float_Point::inline_calc_cross_product(const IVP_U_Float_Point *v1, const IVP_U_Float_Point *v2)
 {
+#if IVP_ENABLE_X87_EMULATION
+    calc_cross_product(v1, v2);
+#else
     IVP_IF_PREFETCH_ENABLED(IVP_TRUE)
     {
         IVP_DOUBLE a = v1->k[1] * v2->k[2];
@@ -486,6 +489,7 @@ void IVP_U_Float_Point::inline_calc_cross_product(const IVP_U_Float_Point *v1, c
         c -= c2;
         k[2] = (IVP_FLOAT)c;
     }
+#endif
 }
 
 void IVP_U_Float_Point::inline_calc_cross_product_and_normize(const IVP_U_Float_Point *v1, const IVP_U_Float_Point *v2)
