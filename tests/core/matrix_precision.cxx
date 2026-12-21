@@ -280,6 +280,46 @@ int main()
     CHECK(a.get_elem(0, 0) == 4 && a.get_elem(1, 0) == 2);
     CHECK(a.vv.k[0] == -1 && a.vv.k[1] == -1 && a.vv.k[2] == 4);
 
+    {
+        IVP_U_Matrix m1, m2, prod, invprod;
+        m1.init();
+        m1.set_elem(0, 1, 2);
+        m1.vv.set(3, 4, 5);
+        m2.init();
+        m2.set_elem(1, 2, 3);
+        m2.vv.set(1, 2, 3);
+        reads = 0;
+        m1.mmult4(&m2, &prod);
+        CHECK(reads == IVP_ENABLE_X87_EMULATION);
+        CHECK(prod.get_elem(0, 2) == 6 && prod.vv.k[0] == 8 && prod.vv.k[1] == 6 && prod.vv.k[2] == 8);
+        IVP_U_Matrix aliased = m1;
+        aliased.mmult4(&m2, &aliased);
+        CHECK(aliased.get_elem(0, 2) == 6 && aliased.vv.k[0] == 8 && aliased.vv.k[1] == 6 && aliased.vv.k[2] == 8);
+
+        reads = 0;
+        m1.mimult4(&m2, &invprod);
+        CHECK(reads == IVP_ENABLE_X87_EMULATION);
+        CHECK(invprod.get_elem(1, 2) == 3 && invprod.vv.k[0] == -2 && invprod.vv.k[1] == -6 && invprod.vv.k[2] == -2);
+        aliased = m1;
+        aliased.mimult4(&m2, &aliased);
+        CHECK(aliased.get_elem(1, 2) == 3 && aliased.vv.k[0] == -2 && aliased.vv.k[1] == -6 && aliased.vv.k[2] == -2);
+
+        IVP_U_Matrix3 r3;
+        reads = 0;
+        m1.mimult3(&m2, &r3);
+        CHECK(reads == IVP_ENABLE_X87_EMULATION);
+        CHECK(r3.get_elem(1, 0) == 2 && r3.get_elem(1, 2) == 3);
+
+        IVP_U_Point pt, out;
+        pt.set(4, 6, 8);
+        reads = 0;
+        m1.vimult4(&pt, &out);
+        CHECK(reads == IVP_ENABLE_X87_EMULATION);
+        CHECK(out.k[0] == 1 && out.k[1] == 4 && out.k[2] == 3);
+        m1.vimult4(&pt, &pt);
+        CHECK(pt.k[0] == 1 && pt.k[1] == 4 && pt.k[2] == 3);
+    }
+
     IVP_U_Quat rotation;
     a.init();
     reads = 0;
@@ -321,6 +361,64 @@ int main()
     rotation.set_matrix(&b);
     CHECK(reads == 1);
     CHECK(b.get_elem(0, 1) == 2.0 * d * d);
+
+    // mmult4, mimult4, mimult3, vimult4 and init_normized3 keep extended bits across cancellation.
+    {
+        IVP_U_Matrix m1, m2, prod;
+        m1.init();
+        m1.set_elem(0, 0, 1.0 + d);
+        m1.set_elem(0, 1, -1.0);
+        m1.set_elem(0, 2, 0.0);
+        m2.init();
+        m2.set_elem(0, 0, 1.0 - d);
+        m2.set_elem(1, 0, 1.0);
+        m2.set_elem(2, 0, 0.0);
+        reads = 0;
+        m1.mmult4(&m2, &prod);
+        CHECK(reads == 1);
+        CHECK(prod.get_elem(0, 0) == -d * d);
+
+        IVP_U_Matrix t1;
+        t1.set_transpose(&m1);
+        reads = 0;
+        t1.mimult4(&m2, &prod);
+        CHECK(reads == 1);
+        CHECK(prod.get_elem(0, 0) == -d * d);
+        IVP_U_Matrix3 r3;
+        reads = 0;
+        t1.mimult3(&m2, &r3);
+        CHECK(reads == 1);
+        CHECK(r3.get_elem(0, 0) == -d * d);
+
+        IVP_U_Point pin, pout;
+        t1.vv.set(0.0, 0.0, 0.0);
+        pin.set(1.0 - d, 1.0, 0.0);
+        reads = 0;
+        t1.vimult4(&pin, &pout);
+        CHECK(reads == 1);
+        CHECK(pout.k[0] == -d * d);
+
+        IVP_U_Point axis;
+        axis.set(-6.7528801409570461e-07, 0.9999999999994541, 7.9736947200799355e-07);
+        IVP_U_Matrix3 basis_col, basis_row, basis_col53;
+        basis_col.init_normized3_col(&axis, IVP_INDEX_Z);
+        basis_row.init_normized3_row(&axis, IVP_INDEX_Z);
+        CHECK(basis_col.get_elem(1, 0) == -8.632462674687279e-08);
+        CHECK(basis_row.get_elem(0, 1) == -8.632462674687279e-08);
+        {
+            IVP_FPU_Precision_Scope scope(53);
+            m1.mmult4(&m2, &prod);
+            CHECK(prod.get_elem(0, 0) == 0.0);
+            t1.mimult4(&m2, &prod);
+            CHECK(prod.get_elem(0, 0) == 0.0);
+            t1.mimult3(&m2, &r3);
+            CHECK(r3.get_elem(0, 0) == 0.0);
+            t1.vimult4(&pin, &pout);
+            CHECK(pout.k[0] == 0.0);
+            basis_col53.init_normized3_col(&axis, IVP_INDEX_Z);
+            CHECK(basis_col53.get_elem(1, 0) != basis_col.get_elem(1, 0));
+        }
+    }
     {
         IVP_FPU_Precision_Scope scope(53);
         CHECK(inverse.real_invert(&a) == IVP_OK);
