@@ -545,7 +545,8 @@ LABELreturn_bestnew:
 */
 void qh_gausselim(realT **rows, int numrow, int numcol, boolT *sign, boolT *nearzero) {
   realT *ai, *ak, *rowp, *pivotrow;
-  realT n, pivot, pivot_abs= 0.0, temp;
+  IVP_Evaluation fp;
+  realT pivot, pivot_abs= 0.0, temp;
   int i, j, k, pivoti, flip=0;
   
   *nearzero= False;
@@ -582,9 +583,11 @@ void qh_gausselim(realT **rows, int numrow, int numcol, boolT *sign, boolT *near
     for(i= k+1; i < numrow; i++) {
       ai= rows[i] + k;
       ak= pivotrow;
-      n= (*ai++)/pivot;   /* divzero() not needed since |pivot| >= |*ai| */
-      for(j= numcol - (k+1); j--; )
-	*ai++ -= n * *ak++;
+      const IVP_Evaluation::Value factor = fp(*ai++) / fp(pivot);
+      for (j = numcol - (k + 1); j--; ) {
+        *ai = fp.store_double(fp(*ai) - factor * fp(*ak++));
+        ++ai;
+      }
     }
   LABELnextcol:
     ;
@@ -1102,7 +1105,8 @@ void qh_sethyperplane_det (int dim, coordT **rows, coordT *point0,
 #if IVP_ENABLE_X87_EMULATION
     // Keep the vertex residual wide when deciding whether to retry with Gaussian elimination.
     IVP_Evaluation fp;
-    *offset = fp.store_double(-fp.dot<0, 1, 2>(point0, normal));
+    const IVP_Evaluation::Value plane_offset = -fp.dot<0, 1, 2>(point0, normal);
+    *offset = fp.store_double(plane_offset);
 #else
     *offset= -(point0[0]*normal[0] + point0[1]*normal[1]
 	       + point0[2]*normal[2]);
@@ -1112,7 +1116,7 @@ void qh_sethyperplane_det (int dim, coordT **rows, coordT *point0,
       point= rows[i];
       if (point != point0) {
 #if IVP_ENABLE_X87_EMULATION
-        dist = fp.store_double(fp(*offset) + fp.dot<0, 1, 2>(point, normal));
+        dist = fp.store_double(plane_offset + fp.dot<0, 1, 2>(point, normal));
 #else
         dist= *offset + (point[0]*normal[0] + point[1]*normal[1]
 	       + point[2]*normal[2]);
