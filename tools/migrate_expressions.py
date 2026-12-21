@@ -1,4 +1,4 @@
-"""Preview IVP expression migrations. Only accept straight-line scalar calls.
+"""Preview IVP expression migrations for scalar and point operations.
 
 Run on one or more source files. The unified diff is for review. Select the
 evaluation scope, storage types and platform branches separately.
@@ -11,8 +11,11 @@ import sys
 
 OPS = {"add": "+", "subtract": "-", "multiply": "*", "divide": "/"}
 CALL = re.compile(r"\bfp\.(load|add|subtract|multiply|divide|absolute|compare|"
+                  r"square_root|cosine|exponential|arctangent|log2_multiply|negate|"
                   r"store_float|store_double|return_float|return_double)\(")
 ACCESS = r"[A-Za-z_]\w*(?:(?:->|\.)\w+|\[\w+(?: [+-] \d+)?\])*"
+POINT = re.compile(rf"({ACCESS})(->|\.)(?:(quad_length|real_length)_extended\(fp\)"
+                   rf"|dot_product_extended\(fp, (&?{ACCESS})\))")
 ATOM = re.compile(rf"-?(?:{ACCESS}|\d+(?:\.\d*)?(?:[eE][+-]?\d+)?f?)")
 PREFIX = re.compile(rf"\s*(?:return\s+|(?:(?:const\s+)?(?:IVP_U_Float80|IVP_DOUBLE|IVP_FLOAT|bool)\s+)?"
                     rf"{ACCESS}\s*=\s*)")
@@ -22,6 +25,11 @@ RELATION = re.compile(r"\s*==\s*IVP_X87_Arithmetic::(LESS|GREATER)\b")
 def parse(line, start):
     call = CALL.match(line, start)
     if not call:
+        point = POINT.match(line, start)
+        if point:
+            left = ("&" if point[2] == "." else "") + point[1]
+            args = left if point[3] else f"{left}, {point[4]}"
+            return f"fp.{point[3] or 'dot_product'}({args})", point.end(), "wide"
         leaf = ATOM.match(line, start)
         if not leaf or ".value" in leaf.group():
             raise ValueError
@@ -30,7 +38,12 @@ def parse(line, start):
     left, pos, kind = parse(line, call.end())
     if kind == "comparison":
         raise ValueError
-    if name in OPS or name == "compare":
+    if name == "log2_multiply":
+        tail = ", fp.natural_logarithm_of_two())"
+        if kind == "scalar" or not line.startswith(tail, pos):
+            raise ValueError
+        return f"fp.logarithm({left})", pos + len(tail), "wide"
+    if name in OPS or name in ("compare", "arctangent"):
         if line[pos:pos + 2] != ", " or kind == "scalar":
             raise ValueError
         right, pos, right_kind = parse(line, pos + 2)
@@ -47,19 +60,26 @@ def parse(line, start):
         return f"{left} {op} {right}", relation.end(), "comparison"
     if name in OPS:
         return f"({left} {OPS[name]} {right})", pos, "wide"
+    if name == "arctangent":
+        return f"fp.arctangent({left}, {right})", pos, "wide"
     if name == "load":
-        if kind not in ("atom", "scalar"):
+        if kind == "scalar" and left.startswith("fp.store_"):
+            return left.replace("fp.store_", "fp.spill_", 1), pos, "wide"
+        if kind != "atom":
             raise ValueError
         return f"fp({left})", pos, "wide"
     if kind == "scalar":
         raise ValueError
-    return f"fp.{name}({left})", pos, "wide" if name == "absolute" else "scalar"
+    if name == "negate":
+        return (f"-({left})" if left.startswith("-") else f"-{left}"), pos, "wide"
+    kind = "scalar" if name.startswith(("store_", "return_")) else "wide"
+    return f"fp.{name}({left})", pos, kind
 
 
 def migrate(statement):
     # Match the entire RHS. Never translate part of a rejected expression.
     prefix = PREFIX.match(statement)
-    if not prefix or not CALL.match(statement, prefix.end()):
+    if not prefix or not (CALL.match(statement, prefix.end()) or POINT.match(statement, prefix.end())):
         return statement
     expr = re.sub(r"\s+", " ", statement[prefix.end():].rstrip()).replace("( ", "(")
     try:
@@ -92,7 +112,7 @@ def preview(source):
         if (match and match.start() < pos) or "\\" in line:
             yield pending + line
             pending = ""
-        elif pending or CALL.search(line):
+        elif pending or CALL.search(line) or "_extended(fp" in line:
             pending += line
             if ";" in line or pending.count("(") <= pending.count(")"):
                 yield migrate(pending)

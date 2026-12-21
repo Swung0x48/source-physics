@@ -297,6 +297,15 @@ multiline arithmetic, member loads, float and double spills, and explicit
 LESS or GREATER equality checks. It preserves unordered and negated tests
 for manual review. It changes local wide declarations with matching
 initializers but leaves the context and platform guards to the caller.
+Point operations must use the same fp context. Store and reload pairs
+become spill_float or spill_double, which retain the rounded value for
+further evaluation. Return operations are separate. Logarithm recognition
+requires the original log2 product with the x87 ln(2) constant.
+
+Review rounding changes by hand. Use truncate_int only for an in-range
+integer conversion toward zero. It rounds the extended operand before
+conversion and restores the context's rounding direction. Leave persistent
+mode changes and calls with range flags intact.
 It does not resolve C++ types or prove operand purity. Review aliases,
 volatile reads and evaluation order. Convert the context and temporaries,
 check comparisons including unordered results, and merge matching branches
