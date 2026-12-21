@@ -17,9 +17,7 @@
 #include "ivp_mindist.hxx"
 #include <ivp_controller.hxx>
 #include <ivp_contact_situation.hxx>
-#if IVP_ENABLE_X87_EMULATION
-#include <ivu_x87.hxx>
-#endif
+#include <ivu_evaluation.hxx>
 
 class IVP_Contact_Point;
 class IVP_Friction_Solver_Long_Term;
@@ -510,18 +508,10 @@ public:
 // Inverse mass of one contact contribution, including an existing core.
 inline IVP_FLOAT ivp_contact_inverse_mass(const IVP_U_Float_Point *cross,
     const IVP_FLOAT *masses, IVP_FLOAT previous=0.0f) {
-#if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    IVP_U_Float80 products[3];
-    for (int axis = 0; axis < 3; ++axis)
-        products[axis] = fp.multiply(fp.multiply(fp.load(masses[axis]), fp.load(cross->k[axis])), fp.load(cross->k[axis]));
-    return fp.store_float(fp.add(fp.add(fp.add(fp.add(products[2], products[1]), products[0]),
-        fp.load(masses[3])), fp.load(previous)));
-#else
-    return (IVP_DOUBLE(masses[2])*cross->k[2]*cross->k[2]
-        +IVP_DOUBLE(cross->k[1])*masses[1]*cross->k[1]
-        +IVP_DOUBLE(masses[0])*cross->k[0]*cross->k[0])+masses[3]+previous;
-#endif
+    IVP_Evaluation fp;
+    return fp.store_float(fp(masses[2]) * fp(cross->k[2]) * fp(cross->k[2])
+        + fp(cross->k[1]) * fp(masses[1]) * fp(cross->k[1])
+        + fp(masses[0]) * fp(cross->k[0]) * fp(cross->k[0]) + fp(masses[3]) + fp(previous));
 }
 
 IVP_DOUBLE IVP_Impact_Solver_Long_Term::get_closing_speed() const

@@ -3,9 +3,7 @@
 #ifndef IVP_FRICTION_SOLVER_INCLUDED
 #define IVP_FRICTION_SOLVER_INCLUDED
 
-#if IVP_ENABLE_X87_EMULATION
-#include <ivu_x87.hxx>
-#endif
+#include <ivu_evaluation.hxx>
 
 #define IVP_DESCENDING_SPEEDUP 20.0f
 
@@ -127,22 +125,12 @@ void IVP_Friction_Solver::async_apply_impulse(const IVP_Impact_Solver_Long_Term 
     {
         IVP_U_Float_Point hp;
         hp.set_pairwise_mult(&info->contact_cross_nomal_cs[1], c1->get_inv_rot_inertia());
-#if IVP_ENABLE_X87_EMULATION
-        IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-        for (int axis = 0; axis < 3; ++axis)
-        {
-            IVP_U_Float80 inertia = axis == 0 ? fp.multiply(fp.load(info->contact_cross_nomal_cs[1].k[0]),
-                fp.load(c1->get_inv_rot_inertia()->k[0])) : fp.load(hp.k[axis]);
-            c1->rot_speed_change.k[axis] = fp.store_float(fp.add(fp.load(c1->rot_speed_change.k[axis]), fp.multiply(inertia, fp.load(impulse))));
-        }
-#else
-        // RVA 0x364C0 retains the second core's X inertia product in x87;
-        // only Y/Z pass through the float hp spills before the impulse.
-        c1->rot_speed_change.k[0] += (IVP_DOUBLE(info->contact_cross_nomal_cs[1].k[0])
-            * c1->get_inv_rot_inertia()->k[0]) * impulse;
-        c1->rot_speed_change.k[1] += IVP_DOUBLE(hp.k[1]) * impulse;
-        c1->rot_speed_change.k[2] += IVP_DOUBLE(hp.k[2]) * impulse;
-#endif
+        // RVA 0x364C0 retains the second core's X inertia product in x87.
+        IVP_Evaluation fp;
+        const IVP_Evaluation::Value x = fp(info->contact_cross_nomal_cs[1].k[0]) * fp(c1->get_inv_rot_inertia()->k[0]);
+        c1->rot_speed_change.k[0] = fp.store_float(fp(c1->rot_speed_change.k[0]) + x * fp(impulse));
+        c1->rot_speed_change.k[1] = fp.store_float(fp(c1->rot_speed_change.k[1]) + fp(hp.k[1]) * fp(impulse));
+        c1->rot_speed_change.k[2] = fp.store_float(fp(c1->rot_speed_change.k[2]) + fp(hp.k[2]) * fp(impulse));
         c1->speed_change.add_multiple(&info->surf_normal, impulse * c1->get_inv_mass());
     }
 }

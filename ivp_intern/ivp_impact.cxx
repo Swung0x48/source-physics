@@ -169,13 +169,13 @@ void IVP_Impact_Solver::get_world_push_direction_two_friction(IVP_DOUBLE part_di
 	IVP_FLOAT axis_first_friction = IVP_Inline_Math::approx5_cos(angle_2d);
 	IVP_FLOAT axis_second_friction = abs_second_part; // equals to sin(angle_2d)
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_X87_Value x(fp, axis_first_friction), y(fp, axis_second_friction);
-    const IVP_X87_Value first(fp, sin_friction), second(fp, sin_second_friction);
-    const IVP_X87_Value length(fp, length_direction_surf);
+    IVP_Evaluation fp;
+    const IVP_Evaluation::Value x = fp(axis_first_friction), y = fp(axis_second_friction);
+    const IVP_Evaluation::Value first = fp(sin_friction), second = fp(sin_second_friction);
+    const IVP_Evaluation::Value length = fp(length_direction_surf);
     // Only the ellipse limit is stored as float before the strict comparison.
-    const IVP_FLOAT quad_len_allowed = fp.store_float((x * x * first * first + y * y * second * second).value);
-    if (fp.compare((length * length).value, fp.load(quad_len_allowed)) == IVP_X87_Arithmetic::GREATER)
+    const IVP_FLOAT quad_len_allowed = fp.store_float(x * x * first * first + y * y * second * second);
+    if (length * length > fp(quad_len_allowed))
 #else
 	IVP_FLOAT quad_len_allowed = axis_first_friction * axis_first_friction * sin_friction * sin_friction + axis_second_friction * axis_second_friction * sin_second_friction * sin_second_friction;
 
