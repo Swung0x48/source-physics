@@ -236,10 +236,21 @@ int main()
     a.set_elem(1, 2, 1.0 - d);
     CHECK(inverse.real_invert(&a) == IVP_OK);
     CHECK(inverse.get_elem(0, 2) == -d * d);
+
+    // WZ retains the low bits of 2 * (1 + d) * (1 - d) until XY - WZ.
+    rotation.x = rotation.y = 1.0;
+    rotation.z = 1.0 + d;
+    rotation.w = 1.0 - d;
+    reads = 0;
+    rotation.set_matrix(&b);
+    CHECK(reads == 1);
+    CHECK(b.get_elem(0, 1) == 2.0 * d * d);
     {
         IVP_FPU_Precision_Scope scope(53);
         CHECK(inverse.real_invert(&a) == IVP_OK);
         CHECK(inverse.get_elem(0, 2) == 0.0);
+        rotation.set_matrix(&b);
+        CHECK(b.get_elem(0, 1) == 0.0);
     }
     CHECK(control_word == 0x037f);
 #endif

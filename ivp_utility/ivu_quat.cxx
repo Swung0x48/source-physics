@@ -180,28 +180,30 @@ void IVP_U_Quat::set_matrix(IVP_U_Matrix3 *mat) const
 {
 #if IVP_ENABLE_X87_EMULATION
     IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_U_Float80 one = fp.load(1.0);
-    const IVP_U_Float80 x2 = fp.load(fp.store_double(fp.add(fp.load(x), fp.load(x))));
-    const IVP_U_Float80 y2 = fp.load(fp.store_double(fp.add(fp.load(y), fp.load(y))));
-    const IVP_U_Float80 z2 = fp.add(fp.load(z), fp.load(z));
-    const IVP_U_Float80 xx = fp.load(fp.store_double(fp.multiply(x2, fp.load(x))));
-    const IVP_U_Float80 xy = fp.load(fp.store_double(fp.multiply(y2, fp.load(x))));
-    const IVP_U_Float80 xz = fp.load(fp.store_double(fp.multiply(z2, fp.load(x))));
-    const IVP_U_Float80 yy = fp.load(fp.store_double(fp.multiply(y2, fp.load(y))));
-    const IVP_U_Float80 yz = fp.load(fp.store_double(fp.multiply(z2, fp.load(y))));
-    const IVP_U_Float80 zz = fp.load(fp.store_double(fp.multiply(z2, fp.load(z))));
-    const IVP_U_Float80 wx = fp.load(fp.store_double(fp.multiply(x2, fp.load(w))));
-    const IVP_U_Float80 wy = fp.load(fp.store_double(fp.multiply(y2, fp.load(w))));
-    const IVP_U_Float80 wz = fp.multiply(z2, fp.load(w));
-    mat->set_elem(0, 0, fp.store_double(fp.subtract(one, fp.add(zz, yy))));
-    mat->set_elem(0, 1, fp.store_double(fp.subtract(xy, wz)));
-    mat->set_elem(0, 2, fp.store_double(fp.add(wy, xz)));
-    mat->set_elem(1, 0, fp.store_double(fp.add(wz, xy)));
-    mat->set_elem(1, 1, fp.store_double(fp.subtract(one, fp.add(zz, xx))));
-    mat->set_elem(1, 2, fp.store_double(fp.subtract(yz, wx)));
-    mat->set_elem(2, 0, fp.store_double(fp.subtract(xz, wy)));
-    mat->set_elem(2, 1, fp.store_double(fp.add(wx, yz)));
-    mat->set_elem(2, 2, fp.store_double(fp.subtract(one, fp.add(yy, xx))));
+    typedef IVP_X87_Value Value;
+    const Value qx(fp, x), qy(fp, y), qz(fp, z), qw(fp, w), one(fp, 1.0);
+    // Z2 and WZ stay in registers while the other intermediates spill to double.
+    const Value x2(fp, fp.store_double((qx + qx).value));
+    const Value y2(fp, fp.store_double((qy + qy).value));
+    const Value z2 = qz + qz;
+    const Value xx(fp, fp.store_double((x2 * qx).value));
+    const Value xy(fp, fp.store_double((y2 * qx).value));
+    const Value xz(fp, fp.store_double((z2 * qx).value));
+    const Value yy(fp, fp.store_double((y2 * qy).value));
+    const Value yz(fp, fp.store_double((z2 * qy).value));
+    const Value zz(fp, fp.store_double((z2 * qz).value));
+    const Value wx(fp, fp.store_double((x2 * qw).value));
+    const Value wy(fp, fp.store_double((y2 * qw).value));
+    const Value wz = z2 * qw;
+    mat->set_elem(0, 0, fp.store_double((one - (zz + yy)).value));
+    mat->set_elem(0, 1, fp.store_double((xy - wz).value));
+    mat->set_elem(0, 2, fp.store_double((wy + xz).value));
+    mat->set_elem(1, 0, fp.store_double((wz + xy).value));
+    mat->set_elem(1, 1, fp.store_double((one - (zz + xx)).value));
+    mat->set_elem(1, 2, fp.store_double((yz - wx).value));
+    mat->set_elem(2, 0, fp.store_double((xz - wy).value));
+    mat->set_elem(2, 1, fp.store_double((wx + yz).value));
+    mat->set_elem(2, 2, fp.store_double((one - (yy + xx)).value));
 #elif !defined(IVP_USE_PS2_VU0_)
     const IVP_U_Quat *quat = this;
     IVP_DOUBLE wx, wy, wz, xx, yy, yz, xy, xz, zz, x2, y2, z2;
