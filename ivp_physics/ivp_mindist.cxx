@@ -74,10 +74,7 @@ void IVP_Mindist_Event_Solver::calculate_projected_speed(const IVP_U_Float_Point
         &core0->rotation_axis_world_space, &core1->rotation_axis_world_space };
     IVP_U_Float80 projections[4];
     for (int i = 0; i < 4; ++i)
-        projections[i] = fp.add(fp.add(
-            fp.multiply(fp.load(plane->k[2]), fp.load(vectors[i]->k[2])),
-            fp.multiply(fp.load(plane->k[1]), fp.load(vectors[i]->k[1]))),
-            fp.multiply(fp.load(plane->k[0]), fp.load(vectors[i]->k[0])));
+        projections[i] = plane->dot_product_extended(fp, vectors[i]);
     const IVP_U_Float80 projected = fp.subtract(projections[0], projections[1]);
     projected_center_speed = fp.store_double(projected);
     const IVP_U_Float80 rotation0 = fp.multiply(fp.square_root(fp.subtract(fp.load(1.001f),

@@ -145,24 +145,9 @@ void IVP_U_Float_Point::set_interpolate(const IVP_U_Float_Point *p0, const IVP_U
 }
 
 #if IVP_ENABLE_X87_EMULATION
-template <class T>
-static inline IVP_U_Float80 ivp_point_square(IVP_X87_Arithmetic &fp, const T *k)
-{
-    const IVP_X87_Value x(fp, k[0]), y(fp, k[1]), z(fp, k[2]);
-    return ivp_square3(x, y, z).value;
-}
-
-template <class T>
-static inline IVP_U_Float80 ivp_point_dot(IVP_X87_Arithmetic &fp, const T *left, const T *right)
-{
-    const IVP_X87_Value x(fp, left[0]), y(fp, left[1]), z(fp, left[2]);
-    const IVP_X87_Value a(fp, right[0]), b(fp, right[1]), c(fp, right[2]);
-    return ivp_dot3(z, y, x, c, b, a).value;
-}
-
 IVP_U_Float80 IVP_U_Float_Point::quad_length_extended(IVP_X87_Arithmetic &fp) const
 {
-    return ivp_point_square(fp, k);
+    return ivp_point_square<0, 1, 2>(fp, k);
 }
 
 IVP_U_Float80 IVP_U_Float_Point::real_length_extended(IVP_X87_Arithmetic &fp) const
@@ -172,13 +157,13 @@ IVP_U_Float80 IVP_U_Float_Point::real_length_extended(IVP_X87_Arithmetic &fp) co
 
 IVP_U_Float80 IVP_U_Float_Point::dot_product_extended(IVP_X87_Arithmetic &fp, const IVP_U_Float_Point *point) const
 {
-    return ivp_point_dot(fp, k, point->k);
+    return ivp_point_dot<2, 1, 0>(fp, k, point->k);
 }
 
 #if !defined(IVP_NO_DOUBLE)
 IVP_U_Float80 IVP_U_Point::dot_product_extended(IVP_X87_Arithmetic &fp, const IVP_U_Point *point) const
 {
-    return ivp_point_dot(fp, k, point->k);
+    return ivp_point_dot<2, 1, 0>(fp, k, point->k);
 }
 #endif
 #endif
@@ -207,7 +192,7 @@ static inline IVP_RETURN_TYPE ivp_point_normize(Point *point, int refinement_ste
 #if IVP_ENABLE_X87_EMULATION
 IVP_U_Float80 IVP_U_Point::quad_length_extended(IVP_X87_Arithmetic &fp) const
 {
-    return ivp_point_square(fp, k);
+    return ivp_point_square<0, 1, 2>(fp, k);
 }
 
 IVP_U_Float80 IVP_U_Point::real_length_extended(IVP_X87_Arithmetic &fp) const
@@ -915,7 +900,7 @@ IVP_RETURN_TYPE IVP_U_Matrix::real_invert(IVP_DOUBLE epsilon)
                 cofactors[row][col] = fp.load(fp.store_double(cofactors[row][col]));
         }
     }
-    const IVP_U_Float80 determinant = ivp_point_dot(fp, cofactors[0], elements[0]);
+    const IVP_U_Float80 determinant = ivp_point_dot<2, 1, 0>(fp, cofactors[0], elements[0]);
     const IVP_X87_Arithmetic::Relation relation = fp.compare(fp.absolute(determinant), fp.load(epsilon));
     if (relation == IVP_X87_Arithmetic::LESS || relation == IVP_X87_Arithmetic::UNORDERED)
         return IVP_FAULT;
@@ -1281,19 +1266,6 @@ void IVP_U_Matrix::mimult4(const IVP_U_Matrix *mb, IVP_U_Matrix *m_out) const
 }
 
 #if IVP_ENABLE_X87_EMULATION
-// Template parameters preserve each transform's accumulation order without
-// selecting an arithmetic operation at runtime.
-template <bool Inverse, int First, int Second, int Third>
-static IVP_U_Float80 ivp_matrix_projection(IVP_X87_Arithmetic &fp,
-    const IVP_U_Matrix3 *matrix, const IVP_U_Float80 *point, int axis)
-{
-    const IVP_X87_Value a(fp, matrix->get_elem(Inverse ? First : axis, Inverse ? axis : First));
-    const IVP_X87_Value b(fp, matrix->get_elem(Inverse ? Second : axis, Inverse ? axis : Second));
-    const IVP_X87_Value c(fp, matrix->get_elem(Inverse ? Third : axis, Inverse ? axis : Third));
-    const IVP_X87_Value x(fp, point[First]), y(fp, point[Second]), z(fp, point[Third]);
-    return ivp_dot3(a, b, c, x, y, z).value;
-}
-
 template <bool Transpose>
 static void ivp_matrix_product(IVP_X87_Arithmetic &fp, const IVP_U_Matrix3 *left,
     const IVP_U_Matrix3 *right, IVP_U_Matrix3 *output)

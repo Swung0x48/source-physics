@@ -23,17 +23,6 @@
 #define P_MAX(a, b) (((a) > (b)) ? (a) : (b))
 #define P_MIN(a, b) (((a) < (b)) ? (a) : (b))
 
-#if IVP_ENABLE_X87_EMULATION
-static IVP_DOUBLE ivp_event_dot(const IVP_U_Point *first, const IVP_U_Point *second)
-{
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    return fp.return_double(fp.add(fp.add(
-        fp.multiply(fp.load(first->k[2]), fp.load(second->k[2])),
-        fp.multiply(fp.load(first->k[1]), fp.load(second->k[1]))),
-        fp.multiply(fp.load(first->k[0]), fp.load(second->k[0]))));
-}
-#endif
-
 static IVP_DOUBLE ivp_event_distance(IVP_FLOAT gap, IVP_FLOAT radius)
 {
 #if IVP_ENABLE_X87_EMULATION
@@ -75,16 +64,14 @@ IVP_DOUBLE IVP_3D_Solver_PF_COLL::get_value(IVP_U_Matrix *A_w_f_c, IVP_U_Matrix 
         sum = fp.add(fp.multiply(fp.load(B_w_f_c->get_elem(axis, 2)), fp.load(point_of_area_object.k[2])), sum);
         plane[axis] = fp.add(sum, fp.load(B_w_f_c->vv.k[axis]));
         if (axis != 2) plane[axis] = fp.load(fp.store_double(plane[axis]));
-        const int first = axis == 2 ? 1 : 0, second = axis == 2 ? 0 : 2, third = axis == 2 ? 2 : 1;
-        normal[axis] = fp.load(fp.store_double(fp.add(fp.add(
-            fp.multiply(fp.load(B_w_f_c->get_elem(axis, first)), fp.load(hesse_of_area_object.k[first])),
-            fp.multiply(fp.load(B_w_f_c->get_elem(axis, second)), fp.load(hesse_of_area_object.k[second]))),
-            fp.multiply(fp.load(B_w_f_c->get_elem(axis, third)), fp.load(hesse_of_area_object.k[third])))));
+        const IVP_U_Float80 component = axis == 2 ?
+            ivp_matrix_projection<false, 1, 0, 2>(fp, B_w_f_c, hesse_of_area_object.k, axis) :
+            ivp_matrix_projection<false, 0, 2, 1>(fp, B_w_f_c, hesse_of_area_object.k, axis);
+        normal[axis] = fp.load(fp.store_double(component));
         difference[axis] = fp.subtract(fp.load(point_world.k[axis]), plane[axis]);
         if (axis != 2) difference[axis] = fp.load(fp.store_double(difference[axis]));
     }
-    return fp.return_double(fp.add(fp.add(fp.multiply(difference[2], normal[2]),
-        fp.multiply(difference[1], normal[1])), fp.multiply(difference[0], normal[0])));
+    return fp.return_double(ivp_point_dot<2, 1, 0>(fp, difference, normal));
 #else
     IVP_U_Point hesse_of_area_world, point_of_area_world;
     B_w_f_c->inline_vmult4(&t->point_of_area_object, &point_of_area_world);
@@ -118,7 +105,8 @@ IVP_DOUBLE IVP_3D_Solver_VEC_PARALLEL_AREA::get_value(IVP_U_Matrix *A_w_f_c, IVP
     B_w_f_c->vmult3(&t->hesse_of_area_object, &hesse_of_area_world);
 
 #if IVP_ENABLE_X87_EMULATION
-    return ivp_event_dot(&vec_world, &hesse_of_area_world);
+    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+    return fp.return_double(vec_world.dot_product_extended(fp, &hesse_of_area_world));
 #else
     return vec_world.dot_product(&hesse_of_area_world);
 #endif
@@ -149,12 +137,9 @@ IVP_DOUBLE IVP_3D_Solver_DISTANCE_OF_TWO_POINTS::get_value(IVP_U_Matrix *A_w_f_c
     IVP_U_Float80 difference[3];
     for (int axis = 0; axis < 3; ++axis)
         difference[axis] = fp.subtract(fp.load(B_world.k[axis]), fp.load(A_world.k[axis]));
-    const IVP_DOUBLE square = fp.store_double(fp.add(fp.add(fp.multiply(difference[1], difference[1]),
-        fp.multiply(difference[2], difference[2])), fp.multiply(difference[0], difference[0])));
-    const IVP_U_Float80 projected = fp.multiply(fp.add(fp.add(
-        fp.multiply(difference[1], fp.load(normized_direction_world_at_t0.k[1])),
-        fp.multiply(difference[2], fp.load(normized_direction_world_at_t0.k[2]))),
-        fp.multiply(difference[0], fp.load(normized_direction_world_at_t0.k[0]))), fp.load(1.2f));
+    const IVP_DOUBLE square = fp.store_double(ivp_point_square<1, 2, 0>(fp, difference));
+    const IVP_U_Float80 projected = fp.multiply(
+        ivp_point_dot<1, 2, 0>(fp, difference, normized_direction_world_at_t0.k), fp.load(1.2f));
     const IVP_X87_Arithmetic::Relation relation = fp.compare(fp.multiply(fp.absolute(projected), projected), fp.load(square));
     return fp.return_double(relation == IVP_X87_Arithmetic::LESS || relation == IVP_X87_Arithmetic::UNORDERED ?
         projected : fp.square_root(fp.load(square)));
@@ -251,7 +236,7 @@ IVP_DOUBLE IVP_3D_Solver_PK_KK::get_value(IVP_U_Matrix *A_w_f_c, IVP_U_Matrix *B
     Lot.k[1] = fp.store_double(fp.subtract(fp.multiply(cross_z, vx), x_times_z));
     Lot.k[2] = fp.store_double(fp.subtract(fp.multiply(cross_x, vy), fp.multiply(cross_y, vx)));
     Lot.normize();
-    return ivp_event_dot(&P_ne_vec_world, &Lot);
+    return fp.return_double(P_ne_vec_world.dot_product_extended(fp, &Lot));
 #else
     IVP_U_Point KP;
     KP.subtract(&P_world,&K_world);

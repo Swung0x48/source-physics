@@ -22,8 +22,7 @@ IVP_FLOAT IVP_Mindist_Minimize_Solver::calc_contact_center_projection(const IVP_
     IVP_U_Float80 differences[3];
     for (int i = 0; i < 3; ++i)
         differences[i] = fp.subtract(fp.load(a->k[i]), fp.load(b->k[i]));
-    return fp.store_float(fp.add(fp.add(fp.multiply(differences[1], fp.load(normal->k[1])),
-        fp.multiply(differences[2], fp.load(normal->k[2]))), fp.multiply(differences[0], fp.load(normal->k[0]))));
+    return fp.store_float(ivp_point_dot<1, 2, 0>(fp, differences, normal->k));
 #else
     return static_cast<IVP_FLOAT>((a->k[1] - b->k[1]) * normal->k[1] +
         (a->k[2] - b->k[2]) * normal->k[2] + (a->k[0] - b->k[0]) * normal->k[0]);
@@ -157,14 +156,8 @@ static IVP_FLOAT ivp_pf_signed_distance(const IVP_U_Point *normal,
 {
 #if IVP_ENABLE_X87_EMULATION
     IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_U_Float80 projection = fp.add(fp.add(
-        fp.multiply(fp.load(normal->k[2]), fp.load(point->k[2])),
-        fp.multiply(fp.load(normal->k[0]), fp.load(point->k[0]))),
-        fp.multiply(fp.load(normal->k[1]), fp.load(point->k[1])));
-    const IVP_U_Float80 face = fp.add(fp.add(
-        fp.multiply(fp.load(face_point->k[1]), fp.load(normal->k[1])),
-        fp.multiply(fp.load(face_point->k[2]), fp.load(normal->k[2]))),
-        fp.multiply(fp.load(face_point->k[0]), fp.load(normal->k[0])));
+    const IVP_U_Float80 projection = ivp_point_dot<2, 0, 1>(fp, normal->k, point->k);
+    const IVP_U_Float80 face = ivp_point_dot<1, 2, 0>(fp, face_point->k, normal->k);
     return fp.store_float(fp.subtract(projection, face));
 #else
     return normal->dot_product(point)-normal->dot_product(face_point);
@@ -463,22 +456,13 @@ static bool ivp_kk_better_gradient(const IVP_U_Point *edge, const IVP_U_Point *h
 {
 #if IVP_ENABLE_X87_EMULATION
     IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_U_Float80 delta = fp.add(fp.add(
-        fp.multiply(fp.load(edge->k[1]), fp.load(hesse->k[1])),
-        fp.multiply(fp.load(edge->k[2]), fp.load(hesse->k[2]))),
-        fp.multiply(fp.load(edge->k[0]), fp.load(hesse->k[0])));
+    const IVP_U_Float80 delta = ivp_point_dot<1, 2, 0>(fp, edge->k, hesse->k);
     const IVP_DOUBLE stored_delta = fp.store_double(delta);
     const IVP_X87_Arithmetic::Relation sign = fp.compare(delta, fp.load(0.0));
     if (sign != IVP_X87_Arithmetic::LESS && sign != IVP_X87_Arithmetic::UNORDERED) return false;
-    const IVP_FLOAT hesse_square = fp.store_float(fp.add(fp.add(
-        fp.multiply(fp.load(hesse->k[0]), fp.load(hesse->k[0])),
-        fp.multiply(fp.load(hesse->k[2]), fp.load(hesse->k[2]))),
-        fp.multiply(fp.load(hesse->k[1]), fp.load(hesse->k[1]))));
+    const IVP_FLOAT hesse_square = fp.store_float(ivp_point_square<0, 2, 1>(fp, hesse->k));
     const IVP_DOUBLE inverse_hesse = fp.store_double(IVP_Fast_Math::isqrt_extended(fp, double(hesse_square), 2));
-    const IVP_FLOAT edge_square = fp.store_float(fp.add(fp.add(
-        fp.multiply(fp.load(edge->k[2]), fp.load(edge->k[2])),
-        fp.multiply(fp.load(edge->k[1]), fp.load(edge->k[1]))),
-        fp.multiply(fp.load(edge->k[0]), fp.load(edge->k[0]))));
+    const IVP_FLOAT edge_square = fp.store_float(ivp_point_square<2, 1, 0>(fp, edge->k));
     const IVP_U_Float80 value = fp.multiply(fp.multiply(IVP_Fast_Math::isqrt_extended(fp, double(edge_square), 2),
         fp.load(stored_delta)), fp.load(inverse_hesse));
     const IVP_DOUBLE stored_gradient = fp.store_double(value);

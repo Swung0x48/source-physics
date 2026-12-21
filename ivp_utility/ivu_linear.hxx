@@ -52,6 +52,24 @@ inline T ivp_cross_component(const T &ay, const T &az, const T &by, const T &bz)
     return a - b;
 }
 
+#if IVP_ENABLE_X87_EMULATION
+// Keep the original accumulation order, including for mixed-width inputs.
+template <int First, int Second, int Third, class A, class B>
+inline IVP_U_Float80 ivp_point_dot(IVP_X87_Arithmetic &fp, const A *left, const B *right)
+{
+    const IVP_X87_Value x(fp, left[First]), y(fp, left[Second]), z(fp, left[Third]);
+    const IVP_X87_Value a(fp, right[First]), b(fp, right[Second]), c(fp, right[Third]);
+    return ivp_dot3(x, y, z, a, b, c).value;
+}
+
+template <int First, int Second, int Third, class T>
+inline IVP_U_Float80 ivp_point_square(IVP_X87_Arithmetic &fp, const T *k)
+{
+    const IVP_X87_Value x(fp, k[First]), y(fp, k[Second]), z(fp, k[Third]);
+    return ivp_square3(x, y, z).value;
+}
+#endif
+
 template <class T>
 inline void ivp_byte_swap4_alias_safe(T *value)
 {
@@ -728,6 +746,21 @@ public:
         rows[2].byte_swap();
     }
 };
+
+#if IVP_ENABLE_X87_EMULATION
+// Template parameters preserve each transform's accumulation order without
+// selecting an arithmetic operation at runtime.
+template <bool Inverse, int First, int Second, int Third, class T>
+inline IVP_U_Float80 ivp_matrix_projection(IVP_X87_Arithmetic &fp,
+    const IVP_U_Matrix3 *matrix, const T *point, int axis)
+{
+    const IVP_X87_Value a(fp, matrix->get_elem(Inverse ? First : axis, Inverse ? axis : First));
+    const IVP_X87_Value b(fp, matrix->get_elem(Inverse ? Second : axis, Inverse ? axis : Second));
+    const IVP_X87_Value c(fp, matrix->get_elem(Inverse ? Third : axis, Inverse ? axis : Third));
+    const IVP_X87_Value x(fp, point[First]), y(fp, point[Second]), z(fp, point[Third]);
+    return ivp_dot3(a, b, c, x, y, z).value;
+}
+#endif
 
 /********************************************************************************
  *	Name:	       	IVP_U_Matrix

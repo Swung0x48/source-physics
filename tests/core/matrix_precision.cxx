@@ -47,6 +47,9 @@ static int check_point()
     IVP_X87_Arithmetic fp(IVP_X87_Control::current());
     reads = 0;
     CHECK(fp.store_double(p.dot_product_extended(fp, &q)) == 1);
+    const IVP_U_Float80 wide[3] = { fp.load(large), fp.load(1), fp.load(-large) };
+    CHECK(fp.store_double(ivp_point_dot<2, 0, 1>(fp, wide, q.k)) == 1);
+    CHECK(fp.store_double(ivp_point_dot<1, 2, 0>(fp, wide, q.k)) == 0);
     CHECK(fp.store_double(q.quad_length_extended(fp)) == 3);
     CHECK(reads == 0);
 #endif
@@ -58,6 +61,17 @@ int main()
     ivp_set_fpu_control_word_callbacks(read_control_word, write_control_word);
     CHECK(check_point<IVP_U_Float_Point>() == 0);
     CHECK(check_point<IVP_U_Point>() == 0);
+#if IVP_ENABLE_X87_EMULATION
+    {
+        IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+        IVP_U_Matrix3 matrix;
+        matrix.init3();
+        matrix.set_elem(0, 1, 2);
+        const IVP_FLOAT point[3] = { 3, 4, 5 };
+        CHECK(fp.store_double(ivp_matrix_projection<false, 0, 2, 1>(fp, &matrix, point, 0)) == 11);
+        CHECK(fp.store_double(ivp_matrix_projection<true, 2, 1, 0>(fp, &matrix, point, 1)) == 10);
+    }
+#endif
 #if !IVP_ENABLE_X87_EMULATION && !defined(IVP_NO_DOUBLE) && defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD == 0
     // A fused multiply-subtract would retain the low bits of the first product.
     volatile double delta = 1.0 / 134217728.0;

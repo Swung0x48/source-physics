@@ -269,10 +269,7 @@ static void ivp_transform_collision_point(const IVP_U_Float_Point *point,
     }
     for (int axis = 0; axis < 3; ++axis)
     {
-        const IVP_U_Float80 projection = fp.add(fp.add(
-            fp.multiply(fp.load(inverse->get_elem(2, axis)), translated[2]),
-            fp.multiply(fp.load(inverse->get_elem(1, axis)), translated[1])),
-            fp.multiply(fp.load(inverse->get_elem(0, axis)), translated[0]));
+        const IVP_U_Float80 projection = ivp_matrix_projection<true, 2, 1, 0>(fp, inverse, translated, axis);
         output->k[axis] = fp.store_double(projection);
     }
 }
