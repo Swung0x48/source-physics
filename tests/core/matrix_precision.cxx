@@ -67,6 +67,13 @@ int main()
         sum = sum + eval(2.0) * eval(-4.0);
         CHECK(sum < eval(0.0) && eval.absolute(sum) >= eval(5.0));
         CHECK(eval.store_double(sum / eval(2.0)) == -2.5);
+        const IVP_Evaluation::Value wide = eval(16777216.0) + eval(1.0);
+        CHECK(eval.store_float(wide) == 16777216.0f);
+        CHECK(eval.return_float(sum) == -5.0f);
+        CHECK(eval(0.0) > sum && !(sum > sum));
+#ifndef IVP_NO_DOUBLE
+        CHECK(eval.store_double(wide) == 16777217.0);
+#endif
         CHECK(reads == IVP_ENABLE_X87_EMULATION);
 #if IVP_ENABLE_X87_EMULATION
         const double d = 1.0 / 134217728.0;

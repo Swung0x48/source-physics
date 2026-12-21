@@ -158,6 +158,11 @@ public:
         assert(&fp == &rhs.fp);
         return fp.compare(value, rhs.value) == IVP_X87_Arithmetic::LESS;
     }
+    bool operator>(const IVP_X87_Value &rhs) const
+    {
+        assert(&fp == &rhs.fp);
+        return fp.compare(value, rhs.value) == IVP_X87_Arithmetic::GREATER;
+    }
     bool operator>=(const IVP_X87_Value &rhs) const
     {
         assert(&fp == &rhs.fp);

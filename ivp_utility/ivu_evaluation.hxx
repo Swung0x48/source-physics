@@ -11,6 +11,8 @@ public:
     typedef IVP_DOUBLE Value;
     Value operator()(IVP_DOUBLE x) const { return x; }
     Value absolute(Value x) const { return IVP_Inline_Math::fabsd(x); }
+    IVP_FLOAT store_float(Value x) const { return (IVP_FLOAT)x; }
+    IVP_FLOAT return_float(Value x) const { return (IVP_FLOAT)x; }
     IVP_DOUBLE store_double(Value x) const { return x; }
     IVP_DOUBLE return_double(Value x) const { return x; }
 };
@@ -26,6 +28,8 @@ public:
     IVP_Evaluation() : fp(IVP_X87_Control::current()) {}
     template <class T> Value operator()(T x) { return Value(fp, x); }
     Value absolute(const Value &x) { return Value(fp, fp.absolute(x.value)); }
+    IVP_FLOAT store_float(const Value &x) { return fp.store_float(x.value); }
+    IVP_FLOAT return_float(const Value &x) { return fp.return_float(x.value); }
     IVP_DOUBLE store_double(const Value &x) { return fp.store_double(x.value); }
     IVP_DOUBLE return_double(const Value &x) { return fp.return_double(x.value); }
 };
