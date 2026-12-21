@@ -195,6 +195,16 @@ int main()
 #endif
 #if IVP_ENABLE_X87_EMULATION && !defined(IVP_NO_DOUBLE)
     {
+        // Both products round to the same binary64 value before subtraction.
+        IVP_U_Point left, right;
+        left.set(134217731.0, 134217730.0, 134217731.0);
+        right.set(134217730.0, 134217729.0, 134217730.0);
+        reads = 0;
+        left.calc_cross_product(&left, &right);
+        CHECK(reads == 1);
+        CHECK(left.k[0] == 1 && left.k[1] == 0 && left.k[2] == -1);
+    }
+    {
         IVP_U_Float_Point left, right;
         IVP_U_Point difference;
         left.set(16777216.0f, -16777216.0f, 1.0f);
