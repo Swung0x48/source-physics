@@ -47,11 +47,11 @@ static void constraint_rotation_error(const IVP_U_Quat *q, IVP_U_Point *error)
 #if IVP_ENABLE_X87_EMULATION
     IVP_Evaluation fp;
     const IVP_Evaluation::Value cubic = fp(0.24f), quintic = fp(0.58f);
-    const IVP_Evaluation::Value x = fp(fp.store_float(fp(q->x)));
+    const IVP_Evaluation::Value x = fp.spill_float(fp(q->x));
     const IVP_Evaluation::Value square = fp(q->x) * x;
     const IVP_Evaluation::Value cube = square * x;
-    const IVP_Evaluation::Value fifth = (cube * fp(fp.store_float(square))) * quintic;
-    error->k[0] = fp.store_double(fifth + fp(fp.store_float(cube)) * cubic + (x + x));
+    const IVP_Evaluation::Value fifth = (cube * fp.spill_float(square)) * quintic;
+    error->k[0] = fp.store_double(fifth + fp.spill_float(cube) * cubic + (x + x));
     const IVP_DOUBLE components[2] = { q->y, q->z };
     for (int i = 0; i < 2; ++i)
     {

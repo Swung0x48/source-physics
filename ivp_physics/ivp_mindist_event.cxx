@@ -9,9 +9,7 @@
 #include <ivp_mindist.hxx>
 
 #include <ivu_hash.hxx>
-#if IVP_ENABLE_X87_EMULATION
-#include <ivu_x87.hxx>
-#endif
+#include <ivu_evaluation.hxx>
 
 #include <ivp_cache_ledge_point.hxx>
 #include <ivp_cache_object.hxx>
@@ -107,12 +105,8 @@ IVP_DOUBLE IVP_3D_Solver_VEC_PARALLEL_AREA::get_value(IVP_U_Matrix *A_w_f_c, IVP
     IVP_U_Point hesse_of_area_world;
     B_w_f_c->vmult3(&t->hesse_of_area_object, &hesse_of_area_world);
 
-#if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    return fp.return_double(vec_world.dot_product_extended(fp, &hesse_of_area_world));
-#else
-    return vec_world.dot_product(&hesse_of_area_world);
-#endif
+    IVP_Evaluation fp;
+    return fp.return_double(fp.dot_product(&vec_world, &hesse_of_area_world));
 }
 
 class IVP_3D_Solver_DISTANCE_OF_TWO_POINTS : public IVP_3D_Solver

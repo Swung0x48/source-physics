@@ -16,9 +16,7 @@
 #include <ivp_cache_ledge_point.hxx>
 #include <ivp_compact_ledge_solver.hxx>
 #include <ivu_memory.hxx>
-#if IVP_ENABLE_X87_EMULATION
-#include <ivu_x87.hxx>
-#endif
+#include <ivu_evaluation.hxx>
 
 // Inverse-rotate the contact normal before forming its moment arm. X stays
 // extended, Y/Z are float writes, and the Z cross component uses double products.
@@ -234,22 +232,14 @@ void IVP_Contact_Point::p_calc_friction_s_PK(const IVP_U_Point *pp, const IVP_Co
     IVP_U_Float_Point vec1, vec2;
     vec1.subtract(&tp_next, &tp);
     vec2.subtract(pp, &tp);
-#if IVP_ENABLE_X87_EMULATION
     // Win32 accumulates both squared lengths before rounding to the scalar result.
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    IVP_DOUBLE vec1_ql = fp.store_double(vec1.quad_length_extended(fp));
-#else
-    IVP_DOUBLE vec1_ql = vec1.quad_length();
-#endif
+    IVP_Evaluation fp;
+    IVP_DOUBLE vec1_ql = fp.store_double(fp.quad_length(&vec1));
     IVP_DOUBLE i_len = (vec1_ql > P_DOUBLE_EPS) ? IVP_Inline_Math::isqrt_double(vec1_ql) : 0.0;
 
     IVP_U_Float_Point vert_12;
     contact_cross(&vert_12, &vec1, &vec2);
-#if IVP_ENABLE_X87_EMULATION
-    IVP_DOUBLE distance = fp.store_double(fp.multiply(vert_12.real_length_extended(fp), fp.load(i_len)));
-#else
-    IVP_DOUBLE distance = vert_12.real_length() * i_len;
-#endif
+    IVP_DOUBLE distance = fp.store_double(fp.real_length(&vert_12) * fp(i_len));
     last_gap_len = distance;
 
     if (distance * distance > P_DOUBLE_EPS)
@@ -296,19 +286,12 @@ void IVP_Contact_Point::p_calc_friction_s_PK(const IVP_U_Point *pp, const IVP_Co
 static IVP_DOUBLE ivp_kk_contact_fraction(const IVP_U_Point *area, const IVP_U_Point *first,
     const IVP_U_Point *last, const IVP_U_Point *point)
 {
-#if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_U_Float80 a = area->dot_product_extended(fp, first);
-    const IVP_U_Float80 b = area->dot_product_extended(fp, last);
-    const IVP_U_Float80 reciprocal = fp.divide(fp.load(1.0), fp.subtract(a, b));
-    const IVP_U_Float80 x = area->dot_product_extended(fp, point);
-    return fp.store_double(fp.multiply(fp.subtract(a, x), reciprocal));
-#else
-    const IVP_DOUBLE a = area->dot_product(first);
-    const IVP_DOUBLE b = area->dot_product(last);
-    const IVP_DOUBLE reciprocal = 1.0 / (a - b);
-    return (a - area->dot_product(point)) * reciprocal;
-#endif
+    IVP_Evaluation fp;
+    const IVP_Evaluation::Value a = fp.dot_product(area, first);
+    const IVP_Evaluation::Value b = fp.dot_product(area, last);
+    const IVP_Evaluation::Value reciprocal = fp(1.0) / (a - b);
+    const IVP_Evaluation::Value x = fp.dot_product(area, point);
+    return fp.store_double((a - x) * reciprocal);
 }
 
 void IVP_Contact_Point::p_calc_friction_ss_KK(const IVP_Compact_Edge *K, const IVP_Compact_Edge *L,

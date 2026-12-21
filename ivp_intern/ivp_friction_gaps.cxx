@@ -958,13 +958,13 @@ void IVP_Friction_Solver::calc_distance_matrix_column(int current_contact_point_
         if (info->contact_core[which_obj])
         {
 #if IVP_ENABLE_X87_EMULATION
-            IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-            IVP_U_Float80 rotation = rotation_vec->dot_product_extended(fp, &info->contact_cross_nomal_cs[which_obj]);
-            if (spill_rotation_dot) rotation = fp.load(fp.store_double(rotation));
-            const IVP_U_Float80 translation = translation_vec->dot_product_extended(fp, &info->surf_normal);
-            const IVP_U_Float80 speed_change = fp.multiply(fp.load(factor), fp.add(translation, rotation));
+            IVP_Evaluation fp;
+            IVP_Evaluation::Value rotation = fp.dot_product(rotation_vec, &info->contact_cross_nomal_cs[which_obj]);
+            if (spill_rotation_dot) rotation = fp.spill_double(rotation);
+            const IVP_Evaluation::Value translation = fp.dot_product(translation_vec, &info->surf_normal);
+            const IVP_Evaluation::Value speed_change = fp(factor) * (translation + rotation);
             IVP_DOUBLE &element = dist_change_mat.matrix_values[line_num * dist_change_mat.aligned_row_len + current_contact_point_index];
-            element = fp.store_double(fp.add(fp.load(element), speed_change));
+            element = fp.store_double(fp(element) + speed_change);
 #else
             const IVP_DOUBLE speed_change = factor * get_closing_speed_core_i(info, which_obj, rotation_vec, translation_vec);
             dist_change_mat.matrix_values[line_num * dist_change_mat.aligned_row_len + current_contact_point_index] += speed_change;
@@ -1004,18 +1004,17 @@ int IVP_Friction_Solver::calc_solver_PSI(IVP_Friction_System *fs, int *active_is
         IVP_Impact_Solver_Long_Term *info = contact_info_vector.element_at(i);
         // get closing speed
 #if IVP_ENABLE_X87_EMULATION
-        IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+        IVP_Evaluation fp;
         IVP_DOUBLE dist_velocity = 0.0;
         for (int body = 0; body < 2; ++body)
         {
             const IVP_Core *core = info->contact_core[body];
             if (!core) continue;
-            const IVP_DOUBLE rotation = fp.store_double(core->rot_speed.dot_product_extended(fp, &info->contact_cross_nomal_cs[body]));
-            const IVP_U_Float80 closing = fp.add(core->speed.dot_product_extended(fp, &info->surf_normal), fp.load(rotation));
-            dist_velocity = fp.store_double(body == 0 ? closing : fp.subtract(fp.load(dist_velocity), closing));
+            const IVP_DOUBLE rotation = fp.store_double(fp.dot_product(&core->rot_speed, &info->contact_cross_nomal_cs[body]));
+            const IVP_Evaluation::Value closing = fp.dot_product(&core->speed, &info->surf_normal) + fp(rotation);
+            dist_velocity = fp.store_double(body == 0 ? closing : fp(dist_velocity) - closing);
         }
-        const IVP_DOUBLE distance_off = fp.store_double(fp.subtract(fp.load(ivp_mindist_settings.friction_dist),
-                                                                  fp.load(info->friction.dist_len)));
+        const IVP_DOUBLE distance_off = fp.store_double(fp(ivp_mindist_settings.friction_dist) - fp(info->friction.dist_len));
 #else
         IVP_DOUBLE dist_velocity = info->get_closing_speed();
         IVP_DOUBLE distance_off = ivp_mindist_settings.friction_dist - info->friction.dist_len; // distance to my optimal position
