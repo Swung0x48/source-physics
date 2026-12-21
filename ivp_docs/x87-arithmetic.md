@@ -123,16 +123,20 @@ existing `dot_product_extended` (Z, Y, X) and `quad_length_extended`
 | Path | Precision boundary |
 | --- | --- |
 | Point against face | Subtract the Y/Z/X face projection from the Z/X/Y point projection before the float store. Edge selection compares the wide gradient with the stored minimum. |
+| Collision events | Keep the scaled radius wide through the gap addition. Compare the step against the time remaining before doubling it for a first crossing. Truncate the extended slot count toward zero before applying the one-slot minimum. |
+| Scalar constraint rows | Accumulate the dot product from the last column. Store the lower solve result as double. In back substitution, subtract the wide dot product before storing the result. |
 | Contact reaction | Spill the world cross product's Z component to float before inverse rotation. Use the unrounded projected Z for the first inverse inertia product. |
 | Tangential friction | The reaction matrix supplies its upper triangle. Store the first inverse diagonal and off-diagonal as double. Keep the last diagonal wide until both impulses are stored as float. |
+| Friction limits | Compare the squared impulse before narrowing the reciprocal square root input to float. The friction ellipse stores its squared limit as float and compares it with the wide squared surface length. The cosine polynomial starts from a float angle square. |
 | Gyroscopic integration | Store each inertia coefficient as double and each angular acceleration as float. Update all three velocities from the same substep input. Only Z has an intermediate double store. |
 
 The short-circuit checks for near-zero determinants, the friction limit,
 the rotation substep threshold and the time of the next collision all affect
 control flow. Preserve their comparison inputs and the original store sites
 when changing nearby expressions. The focused tests are `ivp_matrix_precision`,
-`ivp_legacy_sphere_grid`, `ivp_legacy_contact_reaction` and
-`ivp_legacy_gyroscopic_step`.
+`ivp_legacy_sphere_grid`, `ivp_legacy_contact_reaction`,
+`ivp_legacy_constraint_rows`, `ivp_legacy_collision_steps`,
+`ivp_legacy_anisotropic_friction` and `ivp_legacy_gyroscopic_step`.
 
 ## Compilation
 
