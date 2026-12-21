@@ -1997,6 +1997,17 @@ IVP_Mindist_Collision_Watcher::IVP_Mindist_Collision_Watcher()
 }
 #endif
 
+static inline IVP_Evaluation::Value contact_virtual_mass(IVP_Evaluation &fp, IVP_Core *core,
+                                                        const IVP_U_Float_Point *point)
+{
+#if IVP_ENABLE_X87_EMULATION
+    return fp(core->calc_virt_mass_worst_case_extended(fp.context(), point));
+#else
+    IVP_USE(fp);
+    return core->calc_virt_mass_worst_case(point);
+#endif
+}
+
 // be sure the core point of contact is valid
 // this function is called at generation of mindist. It should be called more often, as contact point can slide away
 void IVP_Contact_Point::calc_virtual_mass_of_mindist()
@@ -2014,34 +2025,20 @@ void IVP_Contact_Point::calc_virtual_mass_of_mindist()
 	{
 		core[i] = get_synapse(i)->get_object()->get_core();
 	}
-    IVP_DOUBLE virt_mass_mindist_no_dir;
-    if (core[0]->physical_unmoveable || core[1]->physical_unmoveable)
+    IVP_Evaluation fp;
+    const IVP_U_Float_Point *points = tmp_contact_info->contact_point_cs;
+    const int first = core[0]->physical_unmoveable ? 1 : 0;
+    IVP_Evaluation::Value mass = contact_virtual_mass(fp, core[first], &points[first]);
+    if (!core[0]->physical_unmoveable && !core[1]->physical_unmoveable)
     {
-        const int i = core[0]->physical_unmoveable ? 1 : 0;
-        const IVP_U_Float_Point *point = &tmp_contact_info->contact_point_cs[i];
-#if IVP_ENABLE_X87_EMULATION
-        // Keep the Win32 return value extended until the inverse is stored as a float.
-        IVP_Evaluation fp;
-        const IVP_Evaluation::Value mass = fp(core[i]->calc_virt_mass_worst_case_extended(fp.context(), point));
-        IVP_ASSERT(fp.store_double(mass) < 1e30f);
-        inv_virt_mass_mindist_no_dir = mass > fp(P_DOUBLE_EPS) ? fp.store_float(fp(1.0) / mass) : 0.0f;
-        return;
-#else
-        virt_mass_mindist_no_dir = core[i]->calc_virt_mass_worst_case(point);
-#endif
+        // Win32 stores both masses in the double array before combining them.
+        mass = fp.spill_double(mass);
+        const IVP_Evaluation::Value other = fp.spill_double(contact_virtual_mass(fp, core[1], &points[1]));
+        const IVP_Evaluation::Value sum = mass + other;
+        mass = sum > fp(P_DOUBLE_EPS) ? (mass * other) / sum : fp(0.0);
     }
-    else
-    {
-        IVP_DOUBLE vmass_no_dir[2];
-        for (int j = 0; j < 2; j++)
-        {
-            vmass_no_dir[j] = core[j]->calc_virt_mass_worst_case(&tmp_contact_info->contact_point_cs[j]);
-        }
-        IVP_DOUBLE vmass_sum = vmass_no_dir[0] + vmass_no_dir[1];
-        virt_mass_mindist_no_dir = (vmass_sum > P_DOUBLE_EPS) ? (vmass_no_dir[0] * vmass_no_dir[1]) / vmass_sum : 0.0;
-    }
-	this->inv_virt_mass_mindist_no_dir = (virt_mass_mindist_no_dir > P_DOUBLE_EPS) ? (1.0f / virt_mass_mindist_no_dir) : 0.0f;
-	IVP_ASSERT(virt_mass_mindist_no_dir < 1e30f); // test for NaN
+    IVP_ASSERT(fp.store_double(mass) < 1e30f);
+    inv_virt_mass_mindist_no_dir = mass > fp(P_DOUBLE_EPS) ? fp.store_float(fp(1.0) / mass) : 0.0f;
 }
 
 inline IVP_FLOAT ivp_minimum(IVP_FLOAT a, IVP_FLOAT b)
