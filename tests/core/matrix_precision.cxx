@@ -1,5 +1,6 @@
 #include <ivp_physics.hxx>
 #include <ivu_fpu.hxx>
+#include <ivu_evaluation.hxx>
 #include <float.h>
 #include <stdio.h>
 
@@ -59,6 +60,20 @@ static int check_point()
 int main()
 {
     ivp_set_fpu_control_word_callbacks(read_control_word, write_control_word);
+    {
+        reads = 0;
+        IVP_Evaluation eval;
+        IVP_Evaluation::Value sum = eval(3.0);
+        sum = sum + eval(2.0) * eval(-4.0);
+        CHECK(sum < eval(0.0) && eval.absolute(sum) >= eval(5.0));
+        CHECK(eval.store_double(sum / eval(2.0)) == -2.5);
+        CHECK(reads == IVP_ENABLE_X87_EMULATION);
+#if IVP_ENABLE_X87_EMULATION
+        const double d = 1.0 / 134217728.0;
+        sum = eval(1.0) - eval(1.0 + d) * eval(1.0 - d);
+        CHECK(eval.store_double(sum) == d * d);
+#endif
+    }
     CHECK(check_point<IVP_U_Float_Point>() == 0);
     CHECK(check_point<IVP_U_Point>() == 0);
 #if IVP_ENABLE_X87_EMULATION

@@ -138,7 +138,7 @@ class IVP_X87_Value
     IVP_X87_Arithmetic &fp;
 
 public:
-    const IVP_U_Float80 value;
+    IVP_U_Float80 value;
 
     template <class T>
     IVP_X87_Value(IVP_X87_Arithmetic &arithmetic, T input)
@@ -146,6 +146,24 @@ public:
     IVP_X87_Value(IVP_X87_Arithmetic &arithmetic, const IVP_U_Float80 &input)
         : fp(arithmetic), value(input) {}
 
+    // Assignment updates the register without rebinding its environment.
+    IVP_X87_Value &operator=(const IVP_X87_Value &rhs)
+    {
+        assert(&fp == &rhs.fp);
+        value = rhs.value;
+        return *this;
+    }
+    bool operator<(const IVP_X87_Value &rhs) const
+    {
+        assert(&fp == &rhs.fp);
+        return fp.compare(value, rhs.value) == IVP_X87_Arithmetic::LESS;
+    }
+    bool operator>=(const IVP_X87_Value &rhs) const
+    {
+        assert(&fp == &rhs.fp);
+        const IVP_X87_Arithmetic::Relation r = fp.compare(value, rhs.value);
+        return r == IVP_X87_Arithmetic::GREATER || r == IVP_X87_Arithmetic::EQUAL;
+    }
     IVP_X87_Value operator+(const IVP_X87_Value &rhs) const
     {
         assert(&fp == &rhs.fp);
