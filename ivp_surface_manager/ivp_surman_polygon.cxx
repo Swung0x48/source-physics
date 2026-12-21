@@ -2,6 +2,7 @@
 
 #include <ivu_types.hxx>
 #include <ivu_linear.hxx>
+#include <ivu_evaluation.hxx>
 #include <stdio.h>
 
 #include <ivp_compact_ledge.hxx>
@@ -219,8 +220,15 @@ void IVP_SurfaceManager_Polygon::get_radius_and_radius_dev_to_given_center(
     IVP_U_Float_Point mass_center;
     mass_center.set(compact_surface->mass_center.k);
 
-    IVP_DOUBLE center_shift = mass_center.quad_distance_to(center);
-    center_shift = IVP_Inline_Math::sqrtd(center_shift);
+#if IVP_ENABLE_X87_EMULATION
+    IVP_Evaluation fp;
+    IVP_Evaluation::Vector delta;
+    for (int axis = 0; axis < 3; ++axis)
+        delta[axis] = fp.store_extended(fp(mass_center.k[axis]) - fp(center->k[axis]));
+    const IVP_DOUBLE center_shift = fp.store_double(fp.square_root(fp.square<0, 1, 2>(delta)));
+#else
+    const IVP_DOUBLE center_shift = IVP_Inline_Math::sqrtd(mass_center.quad_distance_to(center));
+#endif
     *radius = compact_surface->upper_limit_radius + center_shift;
 #if IVP_ENABLE_X87_EMULATION
     // Win32 keeps the scaled deviation until the center shift is added.

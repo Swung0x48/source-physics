@@ -526,9 +526,20 @@ static int test_surface_deviation()
     IVP_FLOAT radius, deviation;
     IVP_SurfaceManager_Polygon(surface).get_radius_and_radius_dev_to_given_center(
         &center, &radius, &deviation);
-    ivp_free_aligned(surface);
     CHECK(radius == 2.126521110534668f);
     CHECK(deviation == 0.84937411546707153f);
+#if IVP_ENABLE_X87_EMULATION
+    // Rounding the Y difference to float before squaring lowers the radius by one ULP.
+    surface->mass_center.k[0] = -0.0019309795461595058f;
+    surface->mass_center.k[1] = -1.859112024307251f;
+    surface->mass_center.k[2] = -0.10032609105110168f;
+    surface->upper_limit_radius = 7.816598415374756f;
+    center.set(0.0f, 4.0f, 0.0f);
+    IVP_SurfaceManager_Polygon(surface).get_radius_and_radius_dev_to_given_center(
+        &center, &radius, &deviation);
+    CHECK(radius == 13.676569938659668f);
+#endif
+    ivp_free_aligned(surface);
     return 0;
 }
 
