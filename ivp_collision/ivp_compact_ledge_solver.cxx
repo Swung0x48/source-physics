@@ -531,20 +531,21 @@ IVP_RETURN_TYPE IVP_Compact_Ledge_Solver::calc_unscaled_KK_vals(const IVP_KK_Inp
         K_area.calc_cross_product(&in.Kvec_Los, &norm);
         L_area.calc_cross_product(&in.Lvec_Los, &norm);
 
-        IVP_DOUBLE a, b, x, ab;
-        a = K_area.dot_product(in.L_Los[0]);
-        b = K_area.dot_product(in.L_Los[1]);
-        x = K_area.dot_product(&in.K_Los[0]);
-        ab = a - b;
-        result->checks_L[0] = (a - x) * ab;
-        result->checks_L[1] = (x - b) * ab;
+        IVP_Eval eval;
+        typedef IVP_Eval::Value EvalValue;
+        EvalValue a = eval.dot<0, 1, 2>(K_area.k, in.L_Los[0]->k);
+        EvalValue b = eval.dot<0, 1, 2>(K_area.k, in.L_Los[1]->k);
+        EvalValue x = eval.dot<0, 1, 2>(K_area.k, in.K_Los[0].k);
+        EvalValue ab = a - b;
+        result->checks_L[0] = eval.store_double((a - x) * ab);
+        result->checks_L[1] = eval.store_double((x - b) * ab);
 
-        a = L_area.dot_product(&in.K_Los[0]);
-        b = L_area.dot_product(&in.K_Los[1]);
-        x = L_area.dot_product(in.L_Los[0]);
+        a = eval.dot<0, 1, 2>(L_area.k, in.K_Los[0].k);
+        b = eval.dot<0, 1, 2>(L_area.k, in.K_Los[1].k);
+        x = eval.dot<0, 1, 2>(L_area.k, in.L_Los[0]->k);
         ab = a - b;
-        result->checks_K[0] = (a - x) * ab;
-        result->checks_K[1] = (x - b) * ab;
+        result->checks_K[0] = eval.store_double((a - x) * ab);
+        result->checks_K[1] = eval.store_double((x - b) * ab);
 
         return IVP_OK;
     }

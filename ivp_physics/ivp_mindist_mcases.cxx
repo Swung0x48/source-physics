@@ -223,6 +223,21 @@ IVP_MRC_TYPE IVP_Mindist_Minimize_Solver::p_minimize_Leave_PF(const IVP_Compact_
             IVP_U_Point vec_Pos;
 
             vec_Pos.subtract(wenext, we);
+#if IVP_ENABLE_X87_EMULATION
+            IVP_Eval fp;
+            const IVP_Eval::Value dist = fp.dot<0, 1, 2>(hesse_vec_Pos.k, vec_Pos.k);
+            if (dist < fp(0.0))
+            {
+                const IVP_FLOAT e_qlen = fp.store_float(fp.square<0, 1, 2>(vec_Pos.k));
+                const IVP_Eval::Value scaled = dist * fp.isqrt(fp(double(e_qlen)), 2);
+                const IVP_DOUBLE stored_dist = fp.store_double(scaled);
+                if (scaled < fp(min_d_pos))
+                {
+                    min_edge = e;
+                    min_d_pos = stored_dist;
+                }
+            }
+#else
             IVP_DOUBLE dist = hesse_vec_Pos.dot_product(&vec_Pos);
             if (dist < 0)
             {
@@ -234,6 +249,7 @@ IVP_MRC_TYPE IVP_Mindist_Minimize_Solver::p_minimize_Leave_PF(const IVP_Compact_
                     min_d_pos = dist;
                 }
             }
+#endif
             if (e == Pm)
                 break;
         }
@@ -558,7 +574,12 @@ IVP_MRC_TYPE IVP_Mindist_Minimize_Solver::p_minimize_Leave_KK(const IVP_Compact_
         for (int i = 0; i <= 3; i++)
         {
             IVP_CLS.calc_hesse_vec_object_not_normized(c->F, c->F->get_compact_ledge(), &c->hesse_Fos);
+#if IVP_ENABLE_X87_EMULATION
+            IVP_Eval fp;
+            IVP_FLOAT side_check_dist = fp.store_float(fp.dot<0, 1, 2>(c->H_Fos->k, c->hesse_Fos.k));
+#else
             IVP_FLOAT side_check_dist = c->H_Fos->dot_product(&c->hesse_Fos);
+#endif
             int reverse = (*(unsigned int *)&side_check_dist) >> 31;
             reverse ^= (i >> 1) ^ side;
             reverse_side_check[i] = (IVP_BOOL)reverse;
@@ -871,7 +892,12 @@ IVP_MRC_TYPE IVP_Mindist_Minimize_Solver::p_minimize_PP(const IVP_Compact_Edge *
         Pm_P_Pmos.subtract(P_Pmos, Pm_Pmos);
 
         // each edge
+#if IVP_ENABLE_X87_EMULATION
+        IVP_Eval fp_pp;
+        const IVP_DOUBLE dist = fp_pp.store_double(fp_pp.dot<0, 1, 2>(Pm_P_Pmos.k, Pm_Pmos->k));
+#else
         IVP_DOUBLE dist = Pm_P_Pmos.dot_product(Pm_Pmos);
+#endif
 
         Pm = Pm->get_prev();
 
@@ -880,6 +906,28 @@ IVP_MRC_TYPE IVP_Mindist_Minimize_Solver::p_minimize_PP(const IVP_Compact_Edge *
         for (; 1; e = e->get_opposite()->get_prev())
         {
             const IVP_U_Float_Point *tp_next_os = IVP_CLS.give_object_coords(e, m_cache_Pm);
+#if IVP_ENABLE_X87_EMULATION
+            const IVP_Eval::Value grad = fp_pp.dot<0, 1, 2>(Pm_P_Pmos.k, tp_next_os->k) - fp_pp(dist);
+            if (grad > fp_pp(0.0))
+            {
+                IVP_Eval::Vector edge_diff;
+                for (int axis = 0; axis < 3; ++axis)
+                    edge_diff[axis] = fp_pp.store_extended(fp_pp(tp_next_os->k[axis]) - fp_pp(Pm_Pmos->k[axis]));
+                const IVP_FLOAT edge_qdist = fp_pp.store_float(fp_pp.square<0, 1, 2>(edge_diff));
+                const IVP_Eval::Value scaled = grad * fp_pp.isqrt(fp_pp(double(edge_qdist)), 2);
+                const IVP_DOUBLE stored_grad = fp_pp.store_double(scaled);
+                if (scaled > fp_pp(s_grad_max))
+                { // search for greatest step to walk
+                    // now we found a new smax _value, check for espilon
+                    P_Pmos_max = P_Pmos;
+                    s_grad_max = stored_grad;
+                    Kmax = e;
+                    Pmax = Point[ip];
+                    m_cache_K_max = m_cache_Pm;
+                    m_cache_P_max = m_cache[ip];
+                }
+            }
+#else
             IVP_DOUBLE grad = Pm_P_Pmos.dot_product(tp_next_os) - dist;
             if (grad > 0)
             {
@@ -896,6 +944,7 @@ IVP_MRC_TYPE IVP_Mindist_Minimize_Solver::p_minimize_PP(const IVP_Compact_Edge *
                     m_cache_P_max = m_cache[ip];
                 }
             }
+#endif
             if (e == Pm)
                 break;
         }
@@ -1229,6 +1278,21 @@ IVP_MRC_TYPE IVP_Mindist_Minimize_Solver::p_minimize_Leave_PK(const IVP_Compact_
     {
         IVP_U_Point e_vec_Pos;
         e_vec_Pos.subtract(IVP_CLS.give_object_coords(e, m_cache_P), p_os);
+#if IVP_ENABLE_X87_EMULATION
+        IVP_Eval fp;
+        const IVP_Eval::Value angle = fp.dot<0, 1, 2>(e_vec_Pos.k, Lot2.k);
+        if (angle > fp(0.0))
+        {
+            const IVP_FLOAT edge_qlen = fp.store_float(fp.square<0, 1, 2>(e_vec_Pos.k));
+            const IVP_Eval::Value scaled = angle * fp.isqrt(fp(double(edge_qlen)), 2);
+            const IVP_DOUBLE stored_angle = fp.store_double(scaled);
+            if (scaled > fp(max_s_val))
+            {
+                max_s_val = stored_angle;
+                NKmax = e;
+            }
+        }
+#else
         IVP_DOUBLE angle = e_vec_Pos.dot_product(&Lot2);
         if (angle > 0)
         {
@@ -1239,6 +1303,7 @@ IVP_MRC_TYPE IVP_Mindist_Minimize_Solver::p_minimize_Leave_PK(const IVP_Compact_
                 NKmax = e;
             }
         }
+#endif
         if (e == Pm)
             break;
     }
