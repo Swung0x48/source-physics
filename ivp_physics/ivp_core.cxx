@@ -167,30 +167,31 @@ void IVP_Core::get_diff_surface_speed_of_two_cores_on_test(const IVP_Core *this_
 }
 
 #if IVP_ENABLE_X87_EMULATION
-IVP_U_Float80 IVP_Core::calc_virt_mass_worst_case_extended(IVP_X87_Arithmetic &fp,
+IVP_U_Float80 IVP_Core::calc_virt_mass_worst_case_extended(IVP_X87_Arithmetic &context,
     const IVP_U_Float_Point *core_point) const
 {
+    IVP_Evaluation::Borrowed fp(context);
     const IVP_U_Float_Point *inverse = get_inv_rot_inertia();
-    const IVP_U_Float80 square_x = fp.load(fp.store_float(fp.multiply(fp.load(core_point->k[0]), fp.load(core_point->k[0]))));
-    const IVP_U_Float80 square_y = fp.load(fp.store_float(fp.multiply(fp.load(core_point->k[1]), fp.load(core_point->k[1]))));
-    const IVP_U_Float80 square_z = fp.multiply(fp.load(core_point->k[2]), fp.load(core_point->k[2]));
-    IVP_U_Float80 sums[3] = {
-        fp.load(fp.store_float(fp.add(square_y, square_z))),
-        fp.load(fp.store_float(fp.add(square_x, square_z))), fp.add(square_x, square_y) };
-    for (int axis = 0; axis < 3; ++axis)
-        sums[axis] = fp.load(fp.store_float(fp.multiply(sums[axis], fp.load(inverse->k[axis]))));
-    IVP_U_Float80 maximum = sums[0];
-    if (fp.compare(sums[1], maximum) == IVP_X87_Arithmetic::GREATER) maximum = sums[1];
-    if (fp.compare(sums[2], maximum) == IVP_X87_Arithmetic::GREATER) maximum = sums[2];
-    return fp.divide(fp.load(1.0), fp.add(maximum, fp.load(pinned ? 1.0f : get_inv_mass())));
+    const IVP_Evaluation::Value x = fp(core_point->k[0]), y = fp(core_point->k[1]), z = fp(core_point->k[2]);
+    const IVP_Evaluation::Value xx = fp.spill_float(x * x), yy = fp.spill_float(y * y), zz = z * z;
+
+    // X and Y spill before inertia scaling. All three products spill before comparison.
+    const IVP_Evaluation::Value sums[3] = { fp.spill_float(yy + zz), fp.spill_float(xx + zz), xx + yy };
+    IVP_Evaluation::Value maximum = fp.spill_float(sums[0] * fp(inverse->k[0]));
+    for (int axis = 1; axis < 3; ++axis)
+    {
+        const IVP_Evaluation::Value value = fp.spill_float(sums[axis] * fp(inverse->k[axis]));
+        if (value > maximum) maximum = value;
+    }
+    return fp.store_extended(fp(1.0) / (maximum + fp(pinned ? 1.0f : get_inv_mass())));
 }
 #endif
 
 IVP_DOUBLE IVP_Core::calc_virt_mass_worst_case(const IVP_U_Float_Point *core_point) const
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    return fp.return_double(calc_virt_mass_worst_case_extended(fp, core_point));
+    IVP_Evaluation fp;
+    return fp.return_double(fp(calc_virt_mass_worst_case_extended(fp.context(), core_point)));
 #else
     IVP_U_Float_Point worst_direction;
     worst_direction.k[0] = core_point->k[1] * core_point->k[1] + core_point->k[2] * core_point->k[2];

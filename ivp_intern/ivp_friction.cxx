@@ -10,9 +10,6 @@
 
 #include <ivu_memory.hxx>
 #include <ivu_evaluation.hxx>
-#if IVP_ENABLE_X87_EMULATION
-#include <ivu_float.hxx>
-#endif
 #include <ivp_great_matrix.hxx>
 #include <ivp_sim_unit.hxx>
 #include <ivp_physic_private.hxx>
@@ -1670,40 +1667,24 @@ void IVP_Friction_Core_Pair::remove_energy_gained_by_real_friction()
 
 IVP_DOUBLE IVP_Mutual_Energizer::calc_impulse_to_reduce_energy_level(IVP_DOUBLE speed_pot, IVP_DOUBLE inv_mass0, IVP_DOUBLE inv_mass1, IVP_DOUBLE delta_e)
 {
-#if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_X87_Value mass_sum = IVP_X87_Value(fp, inv_mass0) + IVP_X87_Value(fp, inv_mass1);
-    const IVP_X87_Value energy(fp, delta_e), speed(fp, speed_pot), one(fp, 1.0);
-    const IVP_X87_Value discriminant = speed * speed - (energy + energy) * mass_sum;
-    const IVP_X87_Value root(fp, fp.square_root(fp.absolute(discriminant.value)));
-    return fp.return_double(((speed - root) * (one / mass_sum)).value);
-#else
-    IVP_DOUBLE inv_mass_sum=inv_mass0+inv_mass1;
-    IVP_DOUBLE root=IVP_Inline_Math::sqrtd(IVP_Inline_Math::fabsd(speed_pot*speed_pot-(delta_e+delta_e)*inv_mass_sum));
-    return (speed_pot-root)*(1.0/inv_mass_sum);
-#endif
+    IVP_Evaluation fp;
+    const IVP_Evaluation::Value mass_sum = fp(inv_mass0) + fp(inv_mass1);
+    const IVP_Evaluation::Value energy = fp(delta_e), speed = fp(speed_pot);
+    const IVP_Evaluation::Value discriminant = speed * speed - (energy + energy) * mass_sum;
+    const IVP_Evaluation::Value root = fp.square_root(fp.absolute(discriminant));
+    return fp.return_double((speed - root) * (fp(1.0) / mass_sum));
 }
 
 IVP_DOUBLE IVP_Mutual_Energizer::calc_energy_potential(IVP_DOUBLE speed_pot, IVP_DOUBLE mass0, IVP_DOUBLE mass1, IVP_DOUBLE inv_mass0, IVP_DOUBLE inv_mass1)
 {
-#if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_X87_Value speed(fp, speed_pot), inv0(fp, inv_mass0), inv1(fp, inv_mass1);
-    const IVP_X87_Value m0(fp, mass0), m1(fp, mass1), half(fp, 0.5);
-    const IVP_X87_Value impulse = speed / (inv0 + inv1);
-    const IVP_X87_Value speed1 = speed - impulse * inv1;
-    const IVP_X87_Value energy1(fp, fp.store_double((speed1 * speed1 * m1).value));
-    const IVP_X87_Value speed0 = impulse * inv0;
-    const IVP_X87_Value energy0 = speed0 * speed0 * m0;
-    return fp.return_double(((speed * speed * m1 - energy0 - energy1) * half).value);
-#else
-    IVP_DOUBLE x=speed_pot/(inv_mass0+inv_mass1);
-    IVP_DOUBLE speed1=speed_pot-x*inv_mass1;
-    IVP_DOUBLE E1=speed1*speed1*mass1;
-    IVP_DOUBLE speed0=x*inv_mass0;
-    IVP_DOUBLE E0=speed0*speed0*mass0;
-    return 0.5*(speed_pot*speed_pot*mass1-E0-E1);
-#endif
+    IVP_Evaluation fp;
+    const IVP_Evaluation::Value speed = fp(speed_pot), inv0 = fp(inv_mass0), inv1 = fp(inv_mass1);
+    const IVP_Evaluation::Value impulse = speed / (inv0 + inv1);
+    const IVP_Evaluation::Value speed1 = speed - impulse * inv1;
+    const IVP_Evaluation::Value energy1 = fp.spill_double(speed1 * speed1 * fp(mass1));
+    const IVP_Evaluation::Value speed0 = impulse * inv0;
+    const IVP_Evaluation::Value energy0 = speed0 * speed0 * fp(mass0);
+    return fp.return_double((speed * speed * fp(mass1) - energy0 - energy1) * fp(0.5));
 }
 
 // rot moment in a direction
@@ -1713,14 +1694,13 @@ void IVP_Mutual_Energizer::get_rot_inertia(IVP_Core *core, IVP_U_Float_Point *ro
 	IVP_U_Float_Point rot_vec_abs;
 	rot_vec_abs.set_pairwise_mult(rot_vec_obj, core->get_rot_inertia());
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_U_Float80 length = rot_vec_abs.real_length_extended(fp);
+    IVP_Evaluation fp;
+    const IVP_Evaluation::Value length = fp.real_length(&rot_vec_abs);
     *rot_inertia = fp.store_double(length);
-    const IVP_X87_Arithmetic::Relation relation = fp.compare(length, fp.load(P_DOUBLE_EPS));
-    if (relation == IVP_X87_Arithmetic::LESS || relation == IVP_X87_Arithmetic::UNORDERED)
+    if (!(length >= fp(P_DOUBLE_EPS)))
         *rot_inertia = *inv_rot_inertia = 1.0;
     else
-        *inv_rot_inertia = fp.store_double(fp.divide(fp.load(1.0), length));
+        *inv_rot_inertia = fp.store_double(fp(1.0) / length);
 #else
 	*rot_inertia = rot_vec_abs.real_length();
 	if (*rot_inertia < P_DOUBLE_EPS)
@@ -2041,11 +2021,10 @@ void IVP_Contact_Point::calc_virtual_mass_of_mindist()
         const IVP_U_Float_Point *point = &tmp_contact_info->contact_point_cs[i];
 #if IVP_ENABLE_X87_EMULATION
         // Keep the Win32 return value extended until the inverse is stored as a float.
-        IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-        const IVP_U_Float80 mass = core[i]->calc_virt_mass_worst_case_extended(fp, point);
+        IVP_Evaluation fp;
+        const IVP_Evaluation::Value mass = fp(core[i]->calc_virt_mass_worst_case_extended(fp.context(), point));
         IVP_ASSERT(fp.store_double(mass) < 1e30f);
-        inv_virt_mass_mindist_no_dir = fp.compare(mass, fp.load(P_DOUBLE_EPS)) == IVP_X87_Arithmetic::GREATER
-            ? fp.store_float(fp.divide(fp.load(1.0), mass)) : 0.0f;
+        inv_virt_mass_mindist_no_dir = mass > fp(P_DOUBLE_EPS) ? fp.store_float(fp(1.0) / mass) : 0.0f;
         return;
 #else
         virt_mass_mindist_no_dir = core[i]->calc_virt_mass_worst_case(point);

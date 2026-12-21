@@ -762,6 +762,14 @@ static int test_contact_reaction()
     return 0;
 }
 
+#if IVP_ENABLE_X87_EMULATION
+class Test_Penetration_Manager : public IVP_Anomaly_Manager
+{
+public:
+    IVP_FLOAT get_push_speed_penetration(IVP_Real_Object *, IVP_Real_Object *) { return 0.375f; }
+};
+#endif
+
 static int test_virtual_mass()
 {
     IVP_Environment *environment = make_environment("legacy-virtual-mass-test");
@@ -777,6 +785,23 @@ static int test_virtual_mass()
     const double x = direction.k[0], y = direction.k[1];
     const double expected = 1.0 / std::sqrt(x * x + y * y);
     const double mass = ball->get_core()->calc_correct_virt_mass(&center, &direction, &direction);
+#if IVP_ENABLE_X87_EMULATION
+    IVP_U_Float_Point offset;
+    offset.set(1, 0, 0);
+    IVP_X87_Arithmetic fp(IVP_X87_Arithmetic::PRECISION_64);
+    const IVP_U_Float80 wide = ball->get_core()->calc_virt_mass_worst_case_extended(fp, &offset);
+    const IVP_U_Float80 reference = fp.divide(fp.load(1.0), fp.load(11.0));
+    CHECK(fp.compare(wide, reference) == IVP_X87_Arithmetic::EQUAL);
+    CHECK(fp.compare(wide, fp.load(fp.store_double(wide))) != IVP_X87_Arithmetic::EQUAL);
+    // Force the public result to binary64 even when Win32 returns it in ST(0).
+    const volatile IVP_DOUBLE stored = ball->get_core()->calc_virt_mass_worst_case(&offset);
+    CHECK(stored == fp.store_double(reference));
+    const IVP_FLOAT masses[4] = {2, 3, 4, 5};
+    offset.set(1, 2, 3);
+    CHECK(ivp_contact_inverse_mass(&offset, masses, 0.5f) == 55.5f);
+    Test_Penetration_Manager custom;
+    CHECK(fp.store_float(custom.get_push_speed_penetration_extended(fp, ball, 0)) == 0.375f);
+#endif
     delete environment;
     CHECK(std::fabs(mass - expected) < 1e-15);
     return 0;

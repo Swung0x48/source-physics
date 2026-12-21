@@ -9,19 +9,18 @@
 #include <ivp_physics.hxx>
 
 #include <ivp_anomaly_manager.hxx>
-#if IVP_ENABLE_X87_EMULATION
-#include <ivu_x87.hxx>
-#endif
+#include <ivu_evaluation.hxx>
 
 #include <ivp_cache_object.hxx>
 #include <ivp_compact_ledge.hxx>
 #include <ivp_mindist.hxx>
 
 #if IVP_ENABLE_X87_EMULATION
-static IVP_U_Float80 ivp_gravity_penetration_speed(IVP_X87_Arithmetic &fp, IVP_Real_Object *object)
+static IVP_U_Float80 ivp_gravity_penetration_speed(IVP_X87_Arithmetic &context, IVP_Real_Object *object)
 {
-    const IVP_U_Float80 gravity = object->get_environment()->get_gravity()->real_length_extended(fp);
-    return fp.multiply(fp.add(gravity, gravity), fp.load(object->get_environment()->get_delta_PSI_time()));
+    IVP_Evaluation::Borrowed fp(context);
+    const IVP_Evaluation::Value gravity = fp.real_length(object->get_environment()->get_gravity());
+    return fp.store_extended((gravity + gravity) * fp(object->get_environment()->get_delta_PSI_time()));
 }
 
 // The built-in gravity response supplies an extended result explicitly.
@@ -107,10 +106,10 @@ static void ivp_penetration_impulse(const IVP_U_Float_Point *direction, IVP_FLOA
                                     IVP_DOUBLE speed, IVP_U_Float_Point *impulse)
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_U_Float80 factor = fp.multiply(fp.load(mass), fp.load(speed));
+    IVP_Evaluation fp;
+    const IVP_Evaluation::Value factor = fp(mass) * fp(speed);
     for (int axis = 0; axis < 3; ++axis)
-        impulse->k[axis] = fp.store_float(fp.multiply(fp.load(direction->k[axis]), factor));
+        impulse->k[axis] = fp.store_float(fp(direction->k[axis]) * factor);
 #else
     impulse->set_multiple(direction, mass * speed);
 #endif
@@ -128,11 +127,11 @@ void IVP_Anomaly_Manager::solve_inter_penetration_simple(IVP_Real_Object *obj0, 
 
     IVP_U_Float_Point vec01;
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+    IVP_Evaluation fp;
     for (int axis = 0; axis < 3; ++axis)
     {
-        IVP_U_Float80 difference = fp.subtract(fp.load(m_world_f_core1->vv.k[axis]), fp.load(m_world_f_core0->vv.k[axis]));
-        if (axis == 2) difference = fp.load(fp.store_double(difference));
+        IVP_Evaluation::Value difference = fp(m_world_f_core1->vv.k[axis]) - fp(m_world_f_core0->vv.k[axis]);
+        if (axis == 2) difference = fp.spill_double(difference);
         vec01.k[axis] = fp.store_float(difference);
     }
 #else
@@ -143,7 +142,7 @@ void IVP_Anomaly_Manager::solve_inter_penetration_simple(IVP_Real_Object *obj0, 
     vec01.normize();
     IVP_DOUBLE speed_change;
 #if IVP_ENABLE_X87_EMULATION
-    speed_change = fp.store_double(get_push_speed_penetration_extended(fp, obj0, obj1));
+    speed_change = fp.store_double(fp(get_push_speed_penetration_extended(fp.context(), obj0, obj1)));
 #else
     speed_change=get_push_speed_penetration(obj0,obj1);
 #endif
@@ -254,8 +253,8 @@ void IVP_Anomaly_Manager::inter_penetration(IVP_Mindist *mindist, IVP_Real_Objec
     world_push_vec.set(&world_push_dir);
 
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_U_Float80 speed_change = get_push_speed_penetration_extended(fp, obj0, obj1);
+    IVP_Evaluation fp;
+    const IVP_Evaluation::Value speed_change = fp(get_push_speed_penetration_extended(fp.context(), obj0, obj1));
 #else
     const IVP_DOUBLE speed_change=get_push_speed_penetration(obj0,obj1);
 #endif
@@ -265,8 +264,8 @@ void IVP_Anomaly_Manager::inter_penetration(IVP_Mindist *mindist, IVP_Real_Objec
 #if IVP_ENABLE_X87_EMULATION
         for (int axis = 0; axis < 3; ++axis)
         {
-            IVP_U_Float80 velocity = fp.multiply(fp.load(world_push_vec.k[axis]), speed_change);
-            if (axis == 2) velocity = fp.load(fp.store_double(velocity));
+            IVP_Evaluation::Value velocity = fp(world_push_vec.k[axis]) * speed_change;
+            if (axis == 2) velocity = fp.spill_double(velocity);
             world_push_vec.k[axis] = fp.store_float(velocity);
         }
 #else
@@ -282,8 +281,8 @@ IVP_FLOAT IVP_Anomaly_Manager::get_push_speed_penetration(IVP_Real_Object *obj0,
 {
     IVP_DOUBLE d_time = obj0->get_environment()->get_delta_PSI_time();
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    return fp.return_float(ivp_gravity_penetration_speed(fp, obj0));
+    IVP_Evaluation fp;
+    return fp.return_float(fp(ivp_gravity_penetration_speed(fp.context(), obj0)));
 #else
     IVP_DOUBLE grav = obj0->get_environment()->get_gravity()->real_length();
     IVP_DOUBLE speed_change = (grav * 2.0f) * d_time;
