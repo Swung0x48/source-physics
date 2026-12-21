@@ -113,6 +113,27 @@ adapter to the existing float-valued virtual function. A custom manager can
 override the extended query when it needs to supply a wider result. The default
 environment creates the built-in gravity manager through `create_default`.
 
+## Physics evaluation order
+
+The component indices on `ivp_point_dot`, `ivp_point_square` and
+`ivp_matrix_projection` specify the order of the three terms. Use the
+existing `dot_product_extended` (Z, Y, X) and `quad_length_extended`
+(X, Y, Z) methods when their order and input types match.
+
+| Path | Precision boundary |
+| --- | --- |
+| Point against face | Subtract the Y/Z/X face projection from the Z/X/Y point projection before the float store. Edge selection compares the wide gradient with the stored minimum. |
+| Contact reaction | Spill the world cross product's Z component to float before inverse rotation. Use the unrounded projected Z for the first inverse inertia product. |
+| Tangential friction | The reaction matrix supplies its upper triangle. Store the first inverse diagonal and off-diagonal as double. Keep the last diagonal wide until both impulses are stored as float. |
+| Gyroscopic integration | Store each inertia coefficient as double and each angular acceleration as float. Update all three velocities from the same substep input. Only Z has an intermediate double store. |
+
+The short-circuit checks for near-zero determinants, the friction limit,
+the rotation substep threshold and the time of the next collision all affect
+control flow. Preserve their comparison inputs and the original store sites
+when changing nearby expressions. The focused tests are `ivp_matrix_precision`,
+`ivp_legacy_sphere_grid`, `ivp_legacy_contact_reaction` and
+`ivp_legacy_gyroscopic_step`.
+
 ## Compilation
 
 Scalar API returns and memory writes are separate operations. A 32-bit MSVC ABI
