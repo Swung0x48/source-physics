@@ -287,23 +287,26 @@ IVP_FLOAT IVP_Contact_Point::friction_force_local_constraint_2d(const IVP_Event_
 	tcb.init_reaction_solver_translation_ws(core_a, core_b, info->contact_point_ws, &info->span_friction_v[0], &info->span_friction_v[1], NULL);
 
 	IVP_U_Matrix3 &tpm = tcb.m_velocity_ds_f_impulse_ds;
-	IVP_DOUBLE inv_mat2x2[4];
 	IVP_U_Float_Point impulses;
 #if IVP_ENABLE_X87_EMULATION
     IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_U_Float80 a = fp.subtract(fp.multiply(fp.load(span_friction_s[0]), fp.load(es->i_delta_time)), fp.load(tcb.delta_velocity_ds.k[0]));
-    const IVP_U_Float80 b = fp.subtract(fp.multiply(fp.load(span_friction_s[1]), fp.load(es->i_delta_time)), fp.load(tcb.delta_velocity_ds.k[1]));
-    const IVP_U_Float80 m00 = fp.load(tpm.get_elem(0, 0)), m01 = fp.load(tpm.get_elem(0, 1)), m11 = fp.load(tpm.get_elem(1, 1));
-    const IVP_U_Float80 determinant = fp.subtract(fp.multiply(m00, m11), fp.multiply(m01, m01));
-    const IVP_X87_Arithmetic::Relation relation = fp.compare(fp.multiply(determinant, determinant), fp.load(1e-38));
+    const IVP_X87_Value inverse_step(fp, es->i_delta_time);
+    const IVP_X87_Value a = IVP_X87_Value(fp, span_friction_s[0]) * inverse_step - IVP_X87_Value(fp, tcb.delta_velocity_ds.k[0]);
+    const IVP_X87_Value b = IVP_X87_Value(fp, span_friction_s[1]) * inverse_step - IVP_X87_Value(fp, tcb.delta_velocity_ds.k[1]);
+    const IVP_X87_Value m00(fp, tpm.get_elem(0, 0)), m01(fp, tpm.get_elem(0, 1)), m11(fp, tpm.get_elem(1, 1));
+    const IVP_X87_Value determinant = m00 * m11 - m01 * m01;
+    const IVP_X87_Arithmetic::Relation relation = fp.compare((determinant * determinant).value, fp.load(1e-38));
     if (relation == IVP_X87_Arithmetic::LESS || relation == IVP_X87_Arithmetic::UNORDERED) return 0.0f;
-    const IVP_U_Float80 reciprocal = fp.divide(fp.load(1.0), determinant);
-    inv_mat2x2[0] = fp.store_double(fp.multiply(m11, reciprocal));
-    inv_mat2x2[1] = inv_mat2x2[2] = fp.store_double(fp.negate(fp.multiply(m01, reciprocal)));
-    const IVP_U_Float80 last_inverse = fp.multiply(reciprocal, m00);
-    impulses.k[0] = fp.store_float(fp.add(fp.multiply(fp.load(inv_mat2x2[1]), b), fp.multiply(fp.load(inv_mat2x2[0]), a)));
-    impulses.k[1] = fp.store_float(fp.add(fp.multiply(last_inverse, b), fp.multiply(fp.load(inv_mat2x2[2]), a)));
+
+    // Only the final diagonal stays wide through the impulse calculation.
+    const IVP_X87_Value reciprocal = IVP_X87_Value(fp, 1.0) / determinant;
+    const IVP_X87_Value first(fp, fp.store_double((m11 * reciprocal).value));
+    const IVP_X87_Value off_diagonal(fp, fp.store_double(fp.negate((m01 * reciprocal).value)));
+    const IVP_X87_Value last = reciprocal * m00;
+    impulses.k[0] = fp.store_float((off_diagonal * b + first * a).value);
+    impulses.k[1] = fp.store_float((last * b + off_diagonal * a).value);
 #else
+    IVP_DOUBLE inv_mat2x2[4];
 	IVP_DOUBLE a = span_friction_s[0] * es->i_delta_time - tcb.delta_velocity_ds.k[0];
 	IVP_DOUBLE b = span_friction_s[1] * es->i_delta_time - tcb.delta_velocity_ds.k[1];
 
@@ -1664,10 +1667,11 @@ IVP_DOUBLE IVP_Mutual_Energizer::calc_impulse_to_reduce_energy_level(IVP_DOUBLE 
 {
 #if IVP_ENABLE_X87_EMULATION
     IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_U_Float80 mass_sum = fp.add(fp.load(inv_mass0), fp.load(inv_mass1));
-    const IVP_U_Float80 energy = fp.load(delta_e), speed = fp.load(speed_pot);
-    const IVP_U_Float80 root = fp.square_root(fp.absolute(fp.subtract(fp.multiply(speed, speed), fp.multiply(fp.add(energy, energy), mass_sum))));
-    return fp.return_double(fp.multiply(fp.subtract(speed, root), fp.divide(fp.load(1.0), mass_sum)));
+    const IVP_X87_Value mass_sum = IVP_X87_Value(fp, inv_mass0) + IVP_X87_Value(fp, inv_mass1);
+    const IVP_X87_Value energy(fp, delta_e), speed(fp, speed_pot), one(fp, 1.0);
+    const IVP_X87_Value discriminant = speed * speed - (energy + energy) * mass_sum;
+    const IVP_X87_Value root(fp, fp.square_root(fp.absolute(discriminant.value)));
+    return fp.return_double(((speed - root) * (one / mass_sum)).value);
 #else
     IVP_DOUBLE inv_mass_sum=inv_mass0+inv_mass1;
     IVP_DOUBLE root=IVP_Inline_Math::sqrtd(IVP_Inline_Math::fabsd(speed_pot*speed_pot-(delta_e+delta_e)*inv_mass_sum));
@@ -1679,13 +1683,14 @@ IVP_DOUBLE IVP_Mutual_Energizer::calc_energy_potential(IVP_DOUBLE speed_pot, IVP
 {
 #if IVP_ENABLE_X87_EMULATION
     IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_U_Float80 speed = fp.load(speed_pot);
-    const IVP_U_Float80 impulse = fp.divide(speed, fp.add(fp.load(inv_mass0), fp.load(inv_mass1)));
-    const IVP_U_Float80 speed1 = fp.subtract(speed, fp.multiply(impulse, fp.load(inv_mass1)));
-    const IVP_DOUBLE energy1 = fp.store_double(fp.multiply(fp.multiply(speed1, speed1), fp.load(mass1)));
-    const IVP_U_Float80 speed0 = fp.multiply(impulse, fp.load(inv_mass0));
-    const IVP_U_Float80 energy0 = fp.multiply(fp.multiply(speed0, speed0), fp.load(mass0));
-    return fp.return_double(fp.multiply(fp.subtract(fp.subtract(fp.multiply(fp.multiply(speed, speed), fp.load(mass1)), energy0), fp.load(energy1)), fp.load(0.5)));
+    const IVP_X87_Value speed(fp, speed_pot), inv0(fp, inv_mass0), inv1(fp, inv_mass1);
+    const IVP_X87_Value m0(fp, mass0), m1(fp, mass1), half(fp, 0.5);
+    const IVP_X87_Value impulse = speed / (inv0 + inv1);
+    const IVP_X87_Value speed1 = speed - impulse * inv1;
+    const IVP_X87_Value energy1(fp, fp.store_double((speed1 * speed1 * m1).value));
+    const IVP_X87_Value speed0 = impulse * inv0;
+    const IVP_X87_Value energy0 = speed0 * speed0 * m0;
+    return fp.return_double(((speed * speed * m1 - energy0 - energy1) * half).value);
 #else
     IVP_DOUBLE x=speed_pot/(inv_mass0+inv_mass1);
     IVP_DOUBLE speed1=speed_pot-x*inv_mass1;

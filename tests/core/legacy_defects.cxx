@@ -6,6 +6,7 @@
 #include <ivp_compact_surface.hxx>
 #include <ivp_constraint_car.hxx>
 #include <ivp_environment.hxx>
+#include <ivp_friction.hxx>
 #include <ivp_gridbuild_array.hxx>
 #include <ivp_hull_manager.hxx>
 #include <ivp_hull_manager_macros.hxx>
@@ -13,6 +14,7 @@
 #include <ivp_merge_core.hxx>
 #include <ivp_object_attach.hxx>
 #include <ivp_sphere_solver.hxx>
+#include <ivp_solver_core_reaction.hxx>
 #include <ivp_surman_grid.hxx>
 #include <ivp_surman_polygon.hxx>
 #include <ivp_templates.hxx>
@@ -459,6 +461,34 @@ static int test_slow_damping()
     return 0;
 }
 
+static int test_contact_reaction()
+{
+    IVP_Environment *environment = make_environment("contact-reaction-test");
+    IVP_Material_Simple material(0.5, 0.0);
+    IVP_Core *core = make_ball(environment, &material, 0, 0, 0, IVP_FALSE)->get_core();
+    IVP_U_Point point(0.5, 0.25, 0.125);
+    IVP_U_Float_Point x, y;
+    x.set(1, 0, 0);
+    y.set(0, 1, 0);
+    IVP_Solver_Core_Reaction reaction;
+    reaction.init_reaction_solver_translation_ws(core, 0, point, &x, &y, 0);
+    // Unit mass, inverse inertia 10. The solver fills the upper triangle.
+    const IVP_U_Matrix3 &matrix = reaction.m_velocity_ds_f_impulse_ds;
+    CHECK(matrix.get_elem(0, 0) == 1.78125);
+    CHECK(matrix.get_elem(0, 1) == -1.25);
+    CHECK(matrix.get_elem(1, 1) == 3.65625);
+    delete environment;
+
+    CHECK(IVP_Mutual_Energizer::calc_energy_potential(3, 1, 2, 1, 0.5) == 3);
+#if IVP_ENABLE_X87_EMULATION && !defined(IVP_NO_DOUBLE)
+    IVP_FPU_Precision_Scope precision(64);
+    // The second body's energy is stored as binary64 before subtraction.
+    const volatile double energy = IVP_Mutual_Energizer::calc_energy_potential(1.2345, 2.5, 7.0, 0.4, 1.0 / 7.0);
+    CHECK(energy == 1.4036752302631577);
+#endif
+    return 0;
+}
+
 static int test_virtual_mass()
 {
     IVP_Environment *environment = make_environment("legacy-virtual-mass-test");
@@ -584,6 +614,7 @@ int main(int argc, char **argv)
     if (std::strcmp(argv[1], "collision_speed") == 0) return test_collision_speed();
     if (std::strcmp(argv[1], "slow_damping") == 0) return test_slow_damping();
     if (std::strcmp(argv[1], "virtual_mass") == 0) return test_virtual_mass();
+    if (std::strcmp(argv[1], "contact_reaction") == 0) return test_contact_reaction();
     if (std::strcmp(argv[1], "zero_inertia") == 0) return test_zero_inertia();
     if (std::strcmp(argv[1], "client_data_order") == 0) return test_client_data_order();
     std::fprintf(stderr, "unknown defect: %s\n", argv[1]);

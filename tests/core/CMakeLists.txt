@@ -55,6 +55,7 @@ foreach(defect
     attach_self
     matrix_cache
     sphere_grid
+    contact_reaction
     merged_core
     zero_inertia
     client_data_order
