@@ -205,6 +205,37 @@ int main()
         CHECK(left.k[0] == 1 && left.k[1] == 0 && left.k[2] == -1);
     }
     {
+        // Extended sum lands on the binary64 midpoint and double-rounds to even.
+        const IVP_DOUBLE dt = 105.10215153452009 - 105.10060634464025;
+        IVP_U_Point base, out, ddelta;
+        IVP_U_Float_Point fdelta;
+        base.set(394.46997350047332, 17.183529227102863, -37.985797882108891);
+        fdelta.set(0.48264431953430176f, -0.30915454030036926f, -0.027904031798243523f);
+        ddelta.set(&fdelta);
+        reads = 0;
+        out.add_multiple(&base, &fdelta, dt);
+        CHECK(reads == 1);
+        CHECK(out.k[2] == -37.985840999136428);
+        out.set(&base);
+        reads = 0;
+        out.add_multiple(&fdelta, dt);
+        CHECK(reads == 1);
+        CHECK(out.k[2] == -37.985840999136428);
+        out.set(&base);
+        reads = 0;
+        out.add_multiple(&out, &ddelta, dt);
+        CHECK(reads == 1);
+        CHECK(out.k[2] == -37.985840999136428);
+        out.set(&base);
+        reads = 0;
+        out.add_multiple(&ddelta, dt);
+        CHECK(reads == 1);
+        CHECK(out.k[2] == -37.985840999136428);
+        IVP_FPU_Precision_Scope scope(53);
+        out.add_multiple(&base, &fdelta, dt);
+        CHECK(out.k[2] == -37.985840999136435);
+    }
+    {
         IVP_U_Float_Point left, right;
         IVP_U_Point difference;
         left.set(16777216.0f, -16777216.0f, 1.0f);

@@ -135,8 +135,22 @@ inline void IVP_U_Point::mult(IVP_DOUBLE factor)
     k[2] = c;
 }
 
+#if IVP_ENABLE_X87_EMULATION
+template <class T>
+inline void ivp_point_add_multiple(IVP_DOUBLE *out, const IVP_DOUBLE *base, const T *delta, IVP_DOUBLE factor)
+{
+    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+    const IVP_U_Float80 scale = fp.load(factor);
+    for (int i = 0; i < 3; ++i)
+        out[i] = fp.store_double(fp.add(fp.multiply(fp.load(delta[i]), scale), fp.load(base[i])));
+}
+#endif
+
 inline void IVP_U_Point::add_multiple(const IVP_U_Point *v, IVP_DOUBLE factor)
 {
+#if IVP_ENABLE_X87_EMULATION
+    ivp_point_add_multiple(k, k, v->k, factor);
+#else
     IVP_DOUBLE a, b, c;
     a = v->k[0] * factor;
     b = v->k[1] * factor;
@@ -147,10 +161,14 @@ inline void IVP_U_Point::add_multiple(const IVP_U_Point *v, IVP_DOUBLE factor)
     k[0] = a;
     k[1] = b;
     k[2] = c;
+#endif
 }
 
 inline void IVP_U_Point::add_multiple(const IVP_U_Float_Point *v, IVP_DOUBLE factor)
 {
+#if IVP_ENABLE_X87_EMULATION
+    ivp_point_add_multiple(k, k, v->k, factor);
+#else
     IVP_DOUBLE a, b, c;
     a = v->k[0] * factor;
     b = v->k[1] * factor;
@@ -161,10 +179,14 @@ inline void IVP_U_Point::add_multiple(const IVP_U_Float_Point *v, IVP_DOUBLE fac
     k[0] = a;
     k[1] = b;
     k[2] = c;
+#endif
 }
 
 inline void IVP_U_Point::add_multiple(const IVP_U_Point *v1, const IVP_U_Point *v2, IVP_DOUBLE factor2)
 {
+#if IVP_ENABLE_X87_EMULATION
+    ivp_point_add_multiple(k, v1->k, v2->k, factor2);
+#else
     // vector addition
     IVP_DOUBLE a, b, c;
 
@@ -177,10 +199,14 @@ inline void IVP_U_Point::add_multiple(const IVP_U_Point *v1, const IVP_U_Point *
     k[0] = a;
     k[1] = b;
     k[2] = c;
+#endif
 }
 
 inline void IVP_U_Point::add_multiple(const IVP_U_Point *v1, const IVP_U_Float_Point *v2, IVP_DOUBLE factor2)
 {
+#if IVP_ENABLE_X87_EMULATION
+    ivp_point_add_multiple(k, v1->k, v2->k, factor2);
+#else
     // vector addition
     IVP_DOUBLE a, b, c;
 
@@ -193,6 +219,7 @@ inline void IVP_U_Point::add_multiple(const IVP_U_Point *v1, const IVP_U_Float_P
     k[0] = a;
     k[1] = b;
     k[2] = c;
+#endif
 }
 
 inline void IVP_U_Point::set_pairwise_mult(const IVP_U_Point *v1, const IVP_U_Point *v2)
