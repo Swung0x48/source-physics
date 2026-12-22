@@ -190,10 +190,11 @@ IVP_DOUBLE IVP_3D_Solver_S_VALS::get_value(IVP_U_Matrix *A_w_f_c, IVP_U_Matrix *
     B_w_f_c->vmult4(&t->K_object, &K_world);
     B_w_f_c->vmult3(&t->K_vec_object, &K_vec_world);
 
-    IVP_U_Point PK;
-    PK.subtract(&K_world, &P_world);
-    IVP_DOUBLE res = PK.dot_product(&K_vec_world);
-    return res;
+    IVP_Eval fp;
+    IVP_Eval::Vector pk;
+    for (int axis = 0; axis < 3; ++axis)
+        pk[axis] = fp.store_extended(fp(K_world.k[axis]) - fp(P_world.k[axis]));
+    return fp.return_double(fp.dot<0, 1, 2>(pk, K_vec_world.k));
 }
 
 class IVP_3D_Solver_PK_KK : public IVP_3D_Solver
@@ -300,12 +301,11 @@ IVP_DOUBLE IVP_3D_Solver_PK_COLL::get_value(IVP_U_Matrix *A_w_f_c, IVP_U_Matrix 
     PK.subtract(&K_world, &P_world);
     IVP_U_Point H;
     H.calc_cross_product(&PK, &K_vec_world);
-    IVP_DOUBLE res = H.real_length();
+    IVP_Eval fp;
+    const IVP_Eval::Value res = fp.real_length(&H);
     // check distance to plane two
-    IVP_DOUBLE res2 = H.dot_product(&K_Lot_world) + plane_offset;
-    if (res2 < res)
-        return res2;
-    return res;
+    const IVP_Eval::Value res2 = fp.dot<0, 1, 2>(H.k, K_Lot_world.k) + fp(plane_offset);
+    return fp.return_double(res2 < res ? res2 : res);
 }
 
 class IVP_3D_Solver_PF_NPF : public IVP_3D_Solver
@@ -327,8 +327,8 @@ IVP_DOUBLE IVP_3D_Solver_PF_NPF::get_value(IVP_U_Matrix *A_w_f_c, IVP_U_Matrix *
     B_w_f_c->vmult3(&hesse_of_area_object, &hesse_world);
     A_w_f_c->vimult3(&hesse_world, &hesse_other_object);
 
-    IVP_DOUBLE res = hesse_other_object.dot_product(&vec_object);
-    return res;
+    IVP_Eval fp;
+    return fp.return_double(fp.dot<0, 1, 2>(hesse_other_object.k, vec_object.k));
 }
 
 void IVP_Mindist_Event_Solver::calc_next_event_PF(const IVP_Compact_Edge *P, const IVP_Compact_Edge *F, IVP_Cache_Ledge_Point *m_cache_P, IVP_Cache_Ledge_Point *m_cache_F)
@@ -487,10 +487,10 @@ IVP_DOUBLE IVP_3D_Solver_KK_COLL::get_value(IVP_U_Matrix *K_w_f_c, IVP_U_Matrix 
     IVP_U_Point H;
     H.calc_cross_product(&k_vec_world, &l_vec_world); // unscaled normal
 
-    IVP_DOUBLE res = H.dot_product(&k_point_world) - H.dot_product(&l_point_world);
-    IVP_DOUBLE iH_len = IVP_Inline_Math::isqrt_float(H.quad_length()); // bad, but allows good estimate for first deviation
-    res *= iH_len;
-    return res * side;
+    IVP_Eval fp;
+    const IVP_Eval::Value res = fp.dot<0, 1, 2>(H.k, k_point_world.k) - fp.dot<0, 1, 2>(H.k, l_point_world.k);
+    const IVP_DOUBLE iH_len = IVP_Inline_Math::isqrt_float(fp.store_float(fp.quad_length(&H))); // bad, but allows good estimate for first deviation
+    return fp.return_double(res * fp(iH_len) * fp(side));
 }
 
 class IVP_3D_Solver_KK_PARALLEL : public IVP_3D_Solver
@@ -514,8 +514,8 @@ IVP_DOUBLE IVP_3D_Solver_KK_PARALLEL::get_value(IVP_U_Matrix *K_w_f_c, IVP_U_Mat
 
     IVP_U_Point H;
     H.calc_cross_product(&k_vec_world, &l_vec_world); // unscaled normal
-    IVP_DOUBLE res = H.quad_length();                 // see comment on calc max_deviation
-    return res;
+    IVP_Eval fp;
+    return fp.return_double(fp.quad_length(&H));
 }
 
 void IVP_Mindist_Event_Solver::calc_next_event_KK(const IVP_Compact_Edge *K,

@@ -21,6 +21,8 @@
 #include <ivp_solver_core_reaction.hxx>
 #include <ivp_surman_grid.hxx>
 #include <ivp_surman_polygon.hxx>
+#include <ivp_surbuild_ledge_soup.hxx>
+#include <ivp_surbuild_pointsoup.hxx>
 #include <ivp_templates.hxx>
 #include <ivp_time.hxx>
 #include <ivu_memory.hxx>
@@ -370,6 +372,19 @@ static int test_collision_candidates()
     return 0;
 }
 
+#if IVP_ENABLE_X87_EMULATION
+class Grid_Contact : public IVP_Listener_Collision
+{
+public:
+    double time;
+    Grid_Contact() : IVP_Listener_Collision(IVP_LISTENER_COLLISION_CALLBACK_PRE_COLLISION), time(-1.0) {}
+    void event_pre_collision(IVP_Event_Collision *event) override
+    {
+        if (time < 0.0) time = event->environment->get_current_time().get_time();
+    }
+};
+#endif
+
 static int test_collision_steps()
 {
 #ifndef IVP_NO_DOUBLE
@@ -399,6 +414,62 @@ static int test_collision_steps()
     CHECK(solver.sample == &cache.matrizes[2]);
     object->remove_reference();
     delete environment;
+
+#if IVP_ENABLE_X87_EMULATION
+    // Edge-edge (KK) collision timing far from the origin suffers catastrophic
+    // cancellation in H.dot(k_point) - H.dot(l_point) if evaluated in binary64.
+    {
+        IVP_Environment *kk_env = make_environment("kk-collision-precision-test");
+        IVP_U_Point zero_gravity(0, 0, 0);
+        kk_env->set_gravity(&zero_gravity);
+        IVP_Material_Simple kk_mat(0.5, 0.0);
+
+        IVP_U_Point a0(-1.0, 0.0, 0.0), a1(1.0, 0.0, 0.0), a2(0.0, -1.0, 0.0);
+        IVP_U_Point b0(0.0, 0.0, -1.0), b1(0.0, 0.0, 1.0), b2(0.0, 1.0, 0.0);
+        IVP_SurfaceBuilder_Ledge_Soup soup_a, soup_b;
+        soup_a.insert_ledge(IVP_SurfaceBuilder_Pointsoup::convert_triangle_to_compace_ledge(&a0, &a1, &a2));
+        soup_b.insert_ledge(IVP_SurfaceBuilder_Pointsoup::convert_triangle_to_compace_ledge(&b0, &b1, &b2));
+        IVP_Compact_Surface *surf_a = soup_a.compile();
+        IVP_Compact_Surface *surf_b = soup_b.compile();
+        CHECK(surf_a && surf_b);
+
+        IVP_SurfaceManager_Polygon sm_a(surf_a), sm_b(surf_b);
+        IVP_Template_Real_Object tmpl;
+        tmpl.material = &kk_mat;
+        tmpl.mass = 1.0;
+        tmpl.rot_inertia_is_factor = IVP_FALSE;
+        tmpl.rot_inertia.set(0.1f, 0.1f, 0.1f);
+        tmpl.physical_unmoveable = IVP_TRUE;
+
+        IVP_U_Quat rot_a, rot_b;
+        rot_a.x = 0.05; rot_a.y = 0.1; rot_a.z = 0.15; rot_a.w = 1.0;
+        rot_a.normize_quat();
+        rot_b.x = -0.07; rot_b.y = 0.12; rot_b.z = -0.03; rot_b.w = 1.0;
+        rot_b.normize_quat();
+        IVP_U_Point pos_a(65536.125, -17.375, -16384.625);
+        IVP_U_Point pos_b(65536.125, -17.375 + 0.01055, -16384.625);
+
+        IVP_Polygon *poly_a = kk_env->create_polygon(&sm_a, &tmpl, &rot_a, &pos_a);
+        tmpl.physical_unmoveable = IVP_FALSE;
+        IVP_Polygon *poly_b = kk_env->create_polygon(&sm_b, &tmpl, &rot_b, &pos_b);
+        poly_b->ensure_in_simulation_now();
+        poly_b->get_core()->speed_damp_factor = 0.0f;
+        poly_b->get_core()->rot_speed_damp_factor.set_to_zero();
+        poly_b->get_core()->speed.set(0.0f, -2.0f, 0.0f);
+
+        Grid_Contact kk_contact;
+        kk_env->add_listener_collision_global(&kk_contact);
+        poly_a->enable_collision_detection();
+        poly_b->enable_collision_detection();
+        kk_env->simulate_dtime(0.02);
+        kk_env->remove_listener_collision_global(&kk_contact);
+        CHECK(kk_contact.time == 3.4543202218628721e-06);
+
+        delete kk_env;
+        ivp_free_aligned(surf_a);
+        ivp_free_aligned(surf_b);
+    }
+#endif
 #endif
     return 0;
 }
@@ -421,19 +492,6 @@ static int test_matrix_cache()
     delete environment;
     return 0;
 }
-
-#if IVP_ENABLE_X87_EMULATION
-class Grid_Contact : public IVP_Listener_Collision
-{
-public:
-    double time;
-    Grid_Contact() : IVP_Listener_Collision(IVP_LISTENER_COLLISION_CALLBACK_PRE_COLLISION), time(-1.0) {}
-    void event_pre_collision(IVP_Event_Collision *event) override
-    {
-        if (time < 0.0) time = event->environment->get_current_time().get_time();
-    }
-};
-#endif
 
 static int test_sphere_grid(bool anisotropic)
 {
