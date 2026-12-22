@@ -478,6 +478,19 @@ int main()
             const volatile IVP_DOUBLE diff53 = q1.inline_estimate_q_diff_to(&qf);
             CHECK(diff53 == 4.0 * d);
         }
+
+        IVP_U_Quat q_inv;
+        q1.x = 0.0; q1.y = 1.0 + d; q1.z = 0.0; q1.w = 1.0;
+        q2.x = 0.0; q2.y = 1.0; q2.z = 0.0; q2.w = 1.0 - d;
+        reads = 0;
+        q_inv.set_invert_mult(&q1, &q2);
+        CHECK(reads == 1);
+        CHECK(q_inv.y == d * d);
+        {
+            IVP_FPU_Precision_Scope scope(53);
+            q_inv.set_invert_mult(&q1, &q2);
+            CHECK(q_inv.y == 0.0);
+        }
     }
     {
         IVP_FPU_Precision_Scope scope(53);
