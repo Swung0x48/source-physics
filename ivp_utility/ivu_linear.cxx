@@ -894,7 +894,7 @@ void IVP_U_Matrix::interpolate(const IVP_U_Matrix *m1, const IVP_U_Matrix *m2, I
 }
 
 #if IVP_ENABLE_X87_EMULATION && !defined(IVP_NO_DOUBLE)
-template <bool Inverse = false>
+template <bool Inverse>
 static void ivp_vmult3_extended(IVP_X87_Arithmetic &fp, const IVP_U_Matrix3 *matrix,
     const IVP_U_Point *p_in, IVP_U_Point *p_out);
 #endif
@@ -931,7 +931,7 @@ IVP_RETURN_TYPE IVP_U_Matrix::real_invert(IVP_DOUBLE epsilon)
         for (int col = 0; col < 3; ++col)
             set_elem(col, row, fp.store_double(fp.multiply(cofactors[row][col], inverse_determinant)));
     IVP_U_Point position;
-    ivp_vmult3_extended(fp, this, &vv, &position);
+    ivp_vmult3_extended<false>(fp, this, &vv, &position);
     vv.set_negative(&position);
     return IVP_OK;
 #else
@@ -1278,7 +1278,7 @@ void IVP_U_Matrix::init_rot_multiple(const IVP_U_Point *angles, IVP_DOUBLE facto
 }
 
 #if IVP_ENABLE_X87_EMULATION
-template <bool Transpose, bool LeftTranspose = false>
+template <bool Transpose, bool LeftTranspose>
 static void ivp_matrix_product(IVP_X87_Arithmetic &fp, const IVP_U_Matrix3 *left,
     const IVP_U_Matrix3 *right, IVP_U_Matrix3 *output)
 {
@@ -1344,7 +1344,7 @@ void IVP_U_Matrix::mmult4(const IVP_U_Matrix *mb, IVP_U_Matrix *m_out) const
     IVP_X87_Arithmetic fp(IVP_X87_Control::current());
     IVP_U_Point v_shift_korr;
     ivp_vmult3_extended<false>(fp, this, &mb->vv, &v_shift_korr);
-    ivp_matrix_product<false>(fp, this, mb, m_out);
+    ivp_matrix_product<false, false>(fp, this, mb, m_out);
     for (int axis = 0; axis < 3; ++axis)
         m_out->vv.k[axis] = fp.store_double(fp.add(fp.load(vv.k[axis]), fp.load(v_shift_korr.k[axis])));
 #else
@@ -1370,7 +1370,7 @@ void IVP_U_Matrix3::mmult3(const IVP_U_Matrix3 *mb, IVP_U_Matrix3 *m_out) const
 {
 #if IVP_ENABLE_X87_EMULATION
     IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    ivp_matrix_product<false>(fp, this, mb, m_out);
+    ivp_matrix_product<false, false>(fp, this, mb, m_out);
 #else
     inline_mmult3(mb,m_out);
 #endif
@@ -1391,9 +1391,9 @@ void IVP_U_Matrix::mi2mult4(const IVP_U_Matrix *mb, IVP_U_Matrix *m_out) const
     /* m_out = this * mb^T */
 #if IVP_ENABLE_X87_EMULATION && !defined(IVP_NO_DOUBLE)
     IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    ivp_matrix_product<true>(fp, this, mb, m_out);
+    ivp_matrix_product<true, false>(fp, this, mb, m_out);
     IVP_U_Point v_shift_korr;
-    ivp_vmult3_extended(fp, m_out, &mb->vv, &v_shift_korr);
+    ivp_vmult3_extended<false>(fp, m_out, &mb->vv, &v_shift_korr);
 #else
     this->mi2mult3(mb, m_out);
     IVP_U_Point v_shift_korr;
@@ -1406,7 +1406,7 @@ void IVP_U_Matrix3::mi2mult3(const IVP_U_Matrix3 *mb, IVP_U_Matrix3 *m_out) cons
 {
 #if IVP_ENABLE_X87_EMULATION
     IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    ivp_matrix_product<true>(fp, this, mb, m_out);
+    ivp_matrix_product<true, false>(fp, this, mb, m_out);
 #else
     IVP_U_Point row[3];
     for(int r=0;r<3;++r) mb->inline_vmult3(&rows[r],&row[r]);
