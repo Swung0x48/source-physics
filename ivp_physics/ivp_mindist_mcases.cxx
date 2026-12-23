@@ -122,7 +122,8 @@ IVP_MRC_TYPE IVP_Mindist_Minimize_Solver::p_minimize_BF(IVP_Cache_Ball *m_cache_
             fp.add(fp.add(fp.multiply(fp.load(p_Fos.k[2]), h2), fp.multiply(fp.load(p_Fos.k[1]), h1)), fp.multiply(fp.load(p_Fos.k[0]), h0)),
             fp.add(fp.add(fp.multiply(fp.load(F_O_os->k[2]), h2), fp.multiply(fp.load(F_O_os->k[1]), h1)), fp.multiply(fp.load(F_O_os->k[0]), h0)));
         m_cache_F->tmp.synapse->update_synapse(F, IVP_ST_TRIANGLE);
-        if (fp.compare(dist_plus_radius, fp.load(0.0)) == IVP_X87_Arithmetic::LESS)
+        const IVP_X87_Arithmetic::Relation side = fp.compare(dist_plus_radius, fp.load(0.0));
+        if (side == IVP_X87_Arithmetic::LESS || side == IVP_X87_Arithmetic::UNORDERED) // retail fcom; test ah,1
         { // check for backside
             m_cache_F->tmp.synapse->update_synapse(F, IVP_ST_BACKSIDE);
             this->pos_opposite_BacksideOs.set(&p_Fos);

@@ -310,7 +310,10 @@ void IVP_Contact_Point::p_calc_friction_s_PK(const IVP_U_Point *pp, const IVP_Co
             const IVP_U_Float80 s = fp.multiply(fp.add(fp.add(fp.multiply(fp.load(vec1.k[2]), fp.load(vec2.k[2])),
                 fp.multiply(fp.load(vec2.k[1]), fp.load(vec1.k[1]))), fp.multiply(fp.load(vec2.k[0]), fp.load(vec1.k[0]))),
                 fp.multiply(fp.load(i_len), fp.load(i_len)));
-            if (fp.compare(s, fp.load(0.0)) == IVP_X87_Arithmetic::LESS || fp.compare(s, fp.load(1.0)) == IVP_X87_Arithmetic::GREATER)
+            // retail fcom 0.0; test ah,1: an unordered compare breaks the friction too
+            const IVP_X87_Arithmetic::Relation before = fp.compare(s, fp.load(0.0));
+            if (before == IVP_X87_Arithmetic::LESS || before == IVP_X87_Arithmetic::UNORDERED
+                || fp.compare(s, fp.load(1.0)) == IVP_X87_Arithmetic::GREATER)
             {
                 info->friction_is_broken = IVP_TRUE;
             }

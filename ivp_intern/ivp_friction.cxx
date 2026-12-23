@@ -265,7 +265,8 @@ void IVP_Contact_Point::static_friction_single(const IVP_Event_Sim *es, IVP_FLOA
 			                             c1->speed.dot_product_extended(fp, &info->surf_normal)));
 		const IVP_U_Float80 gap_diff = fp.subtract(fp.load(desired_gap), fp.load(this->get_gap_length()));
 		IVP_U_Float80 delay = fp.load(speedup_factor);
-		if (fp.compare(gap_diff, fp.load(0.0)) == IVP_X87_Arithmetic::LESS)
+		const IVP_X87_Arithmetic::Relation negative = fp.compare(gap_diff, fp.load(0.0));
+		if (negative == IVP_X87_Arithmetic::LESS || negative == IVP_X87_Arithmetic::UNORDERED) // retail fcomp; test ah,1
 			delay = fp.multiply(delay, fp.load((double)IVP_DESCENDING_SPEEDUP));
 		const IVP_DOUBLE impulse = fp.store_double(fp.multiply(fp.add(fp.multiply(delay, gap_diff), closing), fp.load(info->virtual_mass)));
 		if (impulse > 0.0)
