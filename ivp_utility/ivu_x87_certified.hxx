@@ -117,7 +117,7 @@ public:
     {
         double rest;
         const double sum = two_sum(value->hi, value->lo, &rest);
-        value->hi = sum == value->hi ? value->hi : sum;
+        value->hi = value->lo == 0 ? value->hi : sum; // not sum == hi ? hi : sum: with /arch:AVX, MSVC makes that sum
         value->lo = rest;
     }
 

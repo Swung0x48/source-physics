@@ -228,6 +228,25 @@ struct Cubes
         out.d[1] = fp.store_double(fp.multiply(cube, fp.load(in.d[4])));
     }
 };
+struct Zero_Signs // a determinant's cofactor times an inverse, with many zeros: the sign of a zero result
+{
+    static const char *name() { return "zeros' signs"; }
+    template <class Fp> void operator()(Fp &fp, const Input &in, Output &out) const
+    {
+        float v[5];
+        for (int i = 0; i < 5; ++i) // +-0, +-1/4, +-1/2
+        {
+            uint64_t bits;
+            memcpy(&bits, &in.d[i], sizeof(bits));
+            v[i] = static_cast<float>(bits % 1000003 % 3) / 4 * (bits >> 63 ? -1.0f : 1.0f);
+        }
+        const auto third = fp.divide(fp.load(1.0f), fp.load(3.0f));
+        const auto minor = fp.subtract(fp.multiply(fp.load(v[0]), fp.load(v[1])), fp.multiply(fp.load(v[2]), fp.load(v[3])));
+        out.f[0] = fp.store_float(fp.multiply(minor, third));
+        out.f[1] = fp.store_float(fp.negate(fp.multiply(minor, third)));
+        out.d[0] = fp.store_double(fp.add(fp.multiply(fp.load(v[4]), third), fp.multiply(fp.load(v[0]), third)));
+    }
+};
 struct Rows // the row functions: each element decided by itself
 {
     static bool same(const Input &in, bool reciprocal, int size, int way) // 0 lanes, 1 one at a time, 2 elimination
@@ -471,6 +490,7 @@ int main(int argc, char **argv)
     run<Before_Cancelling>(cases);
     run<Float_Edges>(cases, 75); // sums of a few bits more than 53 end at ties
     run<Cubes>(cases);
+    run<Zero_Signs>(cases, 85); // thirds that cancel are left to the model
     run<Float_Difference>(cases);
     run<Quat_Sums>(cases);
     run<Quat_Sum_Few>(cases);
