@@ -11,6 +11,7 @@
  ********************************************************************************/
 
 #include <ivp_anomaly_manager.hxx>
+#include <ivu_x87_certified.hxx>
 
 // Retail inlines both (e.g. update_cache_object, RVA 0x18A40) with the time
 // difference left in ST: the interpolation parameter and each coordinate
@@ -18,10 +19,11 @@
 void IVP_Core::inline_calc_at_quaternion(IVP_Time current_time, IVP_U_Quat *quat) const
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_U_Float80 d_time = fp.subtract(fp.load(current_time.get_seconds()), fp.load(time_of_last_psi.get_seconds()));
-    quat->set_interpolate_smoothly(&q_world_f_core_last_psi, &q_world_f_core_next_psi,
-                                   fp.store_double(fp.multiply(d_time, fp.load(i_delta_time))));
+    const double part = ivp_x87_evaluate<double>("part of a time step", [&](auto &fp, double &out) {
+        const auto d_time = fp.subtract(fp.load(current_time.get_seconds()), fp.load(time_of_last_psi.get_seconds()));
+        out = fp.store_double(fp.multiply(d_time, fp.load(i_delta_time)));
+    });
+    quat->set_interpolate_smoothly(&q_world_f_core_last_psi, &q_world_f_core_next_psi, part);
 #else
     IVP_DOUBLE d_time = current_time - time_of_last_psi;
     quat->set_interpolate_smoothly(&q_world_f_core_last_psi, &q_world_f_core_next_psi, d_time * i_delta_time);
@@ -31,11 +33,14 @@ void IVP_Core::inline_calc_at_quaternion(IVP_Time current_time, IVP_U_Quat *quat
 void IVP_Core::inline_calc_at_position(IVP_Time current_time, IVP_U_Point *pos) const
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_U_Float80 d_time = fp.subtract(fp.load(current_time.get_seconds()), fp.load(time_of_last_psi.get_seconds()));
+    const IVP_X87_Vector<double> result = ivp_x87_evaluate<IVP_X87_Vector<double> >("position at a time", [&](auto &fp, IVP_X87_Vector<double> &out) {
+        const auto d_time = fp.subtract(fp.load(current_time.get_seconds()), fp.load(time_of_last_psi.get_seconds()));
+        for (int axis = 0; axis < 3; ++axis)
+            out.k[axis] = fp.store_double(fp.add(fp.multiply(fp.load(delta_world_f_core_psis.k[axis]), d_time),
+                                                 fp.load(pos_world_f_core_last_psi.k[axis])));
+    });
     for (int axis = 0; axis < 3; ++axis)
-        pos->k[axis] = fp.store_double(fp.add(fp.multiply(fp.load(delta_world_f_core_psis.k[axis]), d_time),
-                                              fp.load(pos_world_f_core_last_psi.k[axis])));
+        pos->k[axis] = result.k[axis];
 #else
     IVP_DOUBLE d_time = current_time - time_of_last_psi;
     pos->add_multiple(&pos_world_f_core_last_psi, &delta_world_f_core_psis, d_time);

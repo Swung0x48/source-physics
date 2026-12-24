@@ -96,6 +96,14 @@ class IVP_X87_Certified
         *rest = (((a_high * b_high - product) + a_high * b_low) + a_low * b_high) + a_low * b_low;
         return product;
     }
+    static IVP_X87_FORCEINLINE double two_product(double a, float b, double *rest)
+    {
+        double low;
+        const double wide_b = b, product = a * wide_b, high = split(a, &low);
+        *rest = (high * wide_b - product) + low * wide_b;
+        return product;
+    }
+    static IVP_X87_FORCEINLINE double two_product(float a, double b, double *rest) { return two_product(b, a, rest); }
     // hi and lo such that hi is the double nearest to hi + lo; a zero keeps the sign it has in hi
     static IVP_X87_FORCEINLINE void normalize(IVP_X87_Pair *value)
     {
@@ -155,9 +163,9 @@ public:
     IVP_X87_FORCEINLINE double multiply(float a, float b) { return static_cast<double>(a) * b; }
     IVP_X87_FORCEINLINE IVP_X87_Pair multiply(double a, float b)
     {
-        double low;
-        const double wide_b = b, product = a * wide_b, high = split(a, &low);
-        return rounded(product, (high * wide_b - product) + low * wide_b, 0);
+        double rest;
+        const double product = two_product(a, b, &rest);
+        return rounded(product, rest, 0);
     }
     IVP_X87_FORCEINLINE IVP_X87_Pair multiply(float a, double b) { return multiply(b, a); }
     IVP_X87_FORCEINLINE IVP_X87_Pair multiply(double a, double b)
@@ -222,6 +230,28 @@ public:
         return result;
     }
     IVP_X87_FORCEINLINE float negate(float a) { return -a; }
+
+    // (a0 * b0 + a1 * b1) + a2 * b2 of loaded values with one bound: the model rounds three products and two sums, each by
+    // at most 2^-64 of itself; the four roundings of lo are 2^-105 of the same numbers.
+    template <class A, class B>
+    IVP_X87_FORCEINLINE IVP_X87_Pair dot3(A a0, B b0, A a1, B b1, A a2, B b2)
+    {
+        double rest0, rest1, rest2, rest3, rest4;
+        const double product0 = two_product(a0, b0, &rest0), product1 = two_product(a1, b1, &rest1),
+            product2 = two_product(a2, b2, &rest2);
+        const double part = two_sum(product0, product1, &rest3), sum = two_sum(part, product2, &rest4);
+        IVP_X87_Pair result;
+        result.hi = sum;
+        result.lo = ((rest0 + rest1) + rest3) + (rest2 + rest4);
+        result.error = half_ulp() * (((magnitude(product0) + magnitude(product1)) + magnitude(product2))
+            + (magnitude(part) + magnitude(sum)));
+        return result;
+    }
+    // Products of floats are exact: the sum is followed exactly.
+    IVP_X87_FORCEINLINE IVP_X87_Sum dot3(float a0, float b0, float a1, float b1, float a2, float b2)
+    {
+        return add(add(multiply(a0, b0), multiply(a1, b1)), multiply(a2, b2));
+    }
 
     // IVP_Fast_Math::isqrt_extended as one expression: the inverse root, the iteration's own error (left after two or
     // three steps from the integer seed) and three roundings of its last correction.
@@ -352,10 +382,37 @@ void ivp_x87_certificate_differs(const char *place);                     // repo
 #endif
 #endif
 
+template <class T>
+struct IVP_X87_Vector // a result of three numbers
+{
+    T k[3];
+};
+
 template <class Fp, class V>
 IVP_X87_FORCEINLINE void ivp_x87_store(Fp &fp, const V &value, float *to) { *to = fp.store_float(value); }
 template <class Fp, class V>
 IVP_X87_FORCEINLINE void ivp_x87_store(Fp &fp, const V &value, double *to) { *to = fp.store_double(value); }
+
+// (a0 * b0 + a1 * b1) + a2 * b2
+template <class Fp, class A, class B>
+IVP_X87_FORCEINLINE auto ivp_x87_dot3(Fp &fp, const A &a0, const B &b0, const A &a1, const B &b1, const A &a2, const B &b2)
+{
+    return fp.add(fp.add(fp.multiply(a0, b0), fp.multiply(a1, b1)), fp.multiply(a2, b2));
+}
+#if IVP_X87_CERTIFICATES
+IVP_X87_FORCEINLINE auto ivp_x87_dot3(IVP_X87_Certified &fp, double a0, double b0, double a1, double b1, double a2, double b2)
+{
+    return fp.dot3(a0, b0, a1, b1, a2, b2);
+}
+IVP_X87_FORCEINLINE auto ivp_x87_dot3(IVP_X87_Certified &fp, double a0, float b0, double a1, float b1, double a2, float b2)
+{
+    return fp.dot3(a0, b0, a1, b1, a2, b2);
+}
+IVP_X87_FORCEINLINE auto ivp_x87_dot3(IVP_X87_Certified &fp, float a0, double b0, float a1, double b1, float a2, double b2)
+{
+    return fp.dot3(b0, a0, b1, a1, b2, a2);
+}
+#endif
 
 // The model alone: a place where the certificates gave up, or that never tries them.
 template <class Result, class Sequence>

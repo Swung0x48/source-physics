@@ -104,6 +104,26 @@ struct Sums
         out.relation[0] = fp.compare(sum, a);
     }
 };
+struct Dots
+{
+    static const char *name() { return "dot products"; }
+    template <class Fp> void operator()(Fp &fp, const Input &in, Output &out) const
+    {
+        const auto wide = ivp_x87_dot3(fp, fp.load(in.d[0]), fp.load(in.d[1]), fp.load(in.d[2]), fp.load(in.d[3]),
+            fp.load(in.d[4]), fp.load(in.d[7]));
+        const auto mixed = ivp_x87_dot3(fp, fp.load(in.d[0]), fp.load(in.f[1]), fp.load(in.d[2]), fp.load(in.f[3]),
+            fp.load(in.d[4]), fp.load(in.f[5]));
+        const auto swapped = ivp_x87_dot3(fp, fp.load(in.f[3]), fp.load(in.d[2]), fp.load(in.f[1]), fp.load(in.d[0]),
+            fp.load(in.f[6]), fp.load(in.d[5]));
+        out.d[0] = fp.store_double(wide);
+        out.d[1] = fp.store_double(mixed);
+        out.d[2] = fp.store_double(swapped);
+        out.d[3] = fp.store_double(fp.add(wide, fp.load(in.d[5])));
+        out.f[0] = fp.store_float(wide);
+        out.f[1] = fp.store_float(fp.add(mixed, fp.load(in.f[6])));
+        out.relation[0] = fp.compare(wide, mixed);
+    }
+};
 struct Float_Sums
 {
     static const char *name() { return "sums of float products"; }
@@ -236,6 +256,7 @@ int main(int argc, char **argv)
     const int cases = argc > 1 ? std::atoi(argv[1]) : 400000;
     if (argc > 2) state = std::strtoull(argv[2], 0, 0);
     run<Sums>(cases);
+    run<Dots>(cases);
     run<Float_Sums>(cases);
     run<Pairs>(cases);
     run<Exact_Ties>(cases);

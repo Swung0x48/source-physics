@@ -163,15 +163,16 @@ void IVP_Cache_Object::transform_position_to_object_coords(const IVP_U_Point *P_
 #if IVP_ENABLE_X87_EMULATION
     // Retail RVA 0x18CA0: the offsets stay extended; each axis sums the rows
     // from the last one and is rounded once, at its double store.
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    IVP_U_Float80 d[3];
-    for (int i = 0; i < 3; ++i)
-        d[i] = fp.subtract(fp.load(P_world->k[i]), fp.load(m_world_f_object.vv.k[i]));
+    const IVP_X87_Vector<double> result = ivp_x87_evaluate<IVP_X87_Vector<double> >("cache object position", [&](auto &fp, IVP_X87_Vector<double> &out) {
+        const auto x = fp.subtract(fp.load(P_world->k[0]), fp.load(m_world_f_object.vv.k[0]));
+        const auto y = fp.subtract(fp.load(P_world->k[1]), fp.load(m_world_f_object.vv.k[1]));
+        const auto z = fp.subtract(fp.load(P_world->k[2]), fp.load(m_world_f_object.vv.k[2]));
+        for (int axis = 0; axis < 3; ++axis)
+            out.k[axis] = fp.store_double(ivp_x87_dot3(fp, fp.load(m_world_f_object.get_elem(2, axis)), z,
+                fp.load(m_world_f_object.get_elem(1, axis)), y, fp.load(m_world_f_object.get_elem(0, axis)), x));
+    });
     for (int axis = 0; axis < 3; ++axis)
-        P_object_out->k[axis] = fp.store_double(fp.add(fp.add(
-            fp.multiply(fp.load(m_world_f_object.get_elem(2, axis)), d[2]),
-            fp.multiply(fp.load(m_world_f_object.get_elem(1, axis)), d[1])),
-            fp.multiply(fp.load(m_world_f_object.get_elem(0, axis)), d[0])));
+        P_object_out->k[axis] = result.k[axis];
 #else
     this->m_world_f_object.inline_vimult4(P_world, P_object_out);
 #endif

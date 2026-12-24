@@ -95,21 +95,22 @@ void IVP_Core::get_surface_speed_on_test(const IVP_U_Float_Point *point_cs,
                                          IVP_U_Float_Point *speed_out_ws) const
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    IVP_U_Float80 cross[3], world[3];
-    ivp_core_cross_extended(fp, rot_speed_cs, point_cs, cross);
+    const IVP_X87_Vector<float> result = ivp_x87_evaluate<IVP_X87_Vector<float> >("surface speed", [&](auto &fp, IVP_X87_Vector<float> &out) {
+        const auto rx = fp.load(rot_speed_cs->k[0]), ry = fp.load(rot_speed_cs->k[1]), rz = fp.load(rot_speed_cs->k[2]);
+        const auto px = fp.load(point_cs->k[0]), py = fp.load(point_cs->k[1]), pz = fp.load(point_cs->k[2]);
+        const auto x = fp.subtract(fp.multiply(ry, pz), fp.multiply(py, rz));
+        const auto y = fp.subtract(fp.multiply(rz, px), fp.multiply(pz, rx));
+        const auto z = fp.round_float(fp.subtract(fp.multiply(rx, py), fp.multiply(px, ry)));
+        const auto world = [&](int axis) {
+            const auto row = [&](int col) { return fp.load(m_world_f_core_last_psi.get_elem(axis, col)); };
+            return fp.add(fp.add(fp.multiply(z, row(2)), fp.multiply(y, row(1))), fp.multiply(x, row(0)));
+        };
+        out.k[0] = fp.store_float(fp.add(fp.round_float(world(0)), fp.load(center_speed_ws->k[0])));
+        out.k[1] = fp.store_float(fp.add(fp.round_float(world(1)), fp.load(center_speed_ws->k[1])));
+        out.k[2] = fp.store_float(fp.round_double(fp.add(world(2), fp.load(center_speed_ws->k[2]))));
+    });
     for (int axis = 0; axis < 3; ++axis)
-    {
-        world[axis] = fp.add(fp.add(
-            fp.multiply(cross[2], fp.load(m_world_f_core_last_psi.get_elem(axis, 2))),
-            fp.multiply(cross[1], fp.load(m_world_f_core_last_psi.get_elem(axis, 1)))),
-            fp.multiply(cross[0], fp.load(m_world_f_core_last_psi.get_elem(axis, 0))));
-        if (axis != 2) world[axis] = fp.round_float(world[axis]);
-        world[axis] = fp.add(world[axis], fp.load(center_speed_ws->k[axis]));
-        if (axis == 2) world[axis] = fp.round_double(world[axis]);
-    }
-    for (int axis = 0; axis < 3; ++axis)
-        speed_out_ws->k[axis] = fp.store_float(world[axis]);
+        speed_out_ws->k[axis] = result.k[axis];
 #else
     IVP_U_Float_Point speed_cs;
     speed_cs.inline_calc_cross_product(rot_speed_cs, point_cs);

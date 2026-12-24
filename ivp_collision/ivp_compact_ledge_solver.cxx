@@ -255,27 +255,23 @@ void IVP_Compact_Ledge_Solver::calc_radius_to_given_center(const IVP_Compact_Sur
 static void ivp_transform_collision_point(const IVP_U_Float_Point *point,
     const IVP_U_Matrix *forward, const IVP_U_Matrix *inverse, IVP_U_Point *output)
 {
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    IVP_U_Float80 translated[3];
-    const IVP_U_Float80 p[3] = {fp.load(point->k[0]), fp.load(point->k[1]), fp.load(point->k[2])}; // exact, once
+    const IVP_X87_Vector<double> result = ivp_x87_evaluate<IVP_X87_Vector<double> >("collision point", [&](auto &fp, IVP_X87_Vector<double> &out) {
+        const auto x = fp.load(point->k[0]), y = fp.load(point->k[1]), z = fp.load(point->k[2]);
+        const auto product = [&](int row, int col, const auto &factor) { return fp.multiply(fp.load(forward->get_elem(row, col)), factor); };
+        const auto translate = [&](int row, const auto &sum) {
+            return fp.subtract(fp.round_double(fp.add(sum, fp.load(forward->vv.k[row]))), fp.load(inverse->vv.k[row]));
+        };
+        const auto spilled = [&](int row) {
+            return fp.add(product(row, 2, z), fp.round_double(fp.add(product(row, 1, y), fp.round_double(product(row, 0, x)))));
+        };
+        const auto x_translated = translate(0, spilled(0)), y_translated = translate(1, spilled(1));
+        const auto z_translated = translate(2, fp.add(product(2, 2, z), fp.add(product(2, 1, y), product(2, 0, x))));
+        for (int axis = 0; axis < 3; ++axis)
+            out.k[axis] = fp.store_double(ivp_x87_dot3(fp, fp.load(inverse->get_elem(2, axis)), z_translated,
+                fp.load(inverse->get_elem(1, axis)), y_translated, fp.load(inverse->get_elem(0, axis)), x_translated));
+    });
     for (int axis = 0; axis < 3; ++axis)
-    {
-        IVP_U_Float80 sum = fp.multiply(fp.load(forward->get_elem(axis, 0)), p[0]);
-        if (axis != 2) sum = fp.round_double(sum);
-        sum = fp.add(fp.multiply(fp.load(forward->get_elem(axis, 1)), p[1]), sum);
-        if (axis != 2) sum = fp.round_double(sum);
-        sum = fp.add(fp.multiply(fp.load(forward->get_elem(axis, 2)), p[2]), sum);
-        const IVP_DOUBLE world = fp.store_double(fp.add(sum, fp.load(forward->vv.k[axis])));
-        translated[axis] = fp.subtract(fp.load(world), fp.load(inverse->vv.k[axis]));
-    }
-    for (int axis = 0; axis < 3; ++axis)
-    {
-        const IVP_U_Float80 projection = fp.add(fp.add(
-            fp.multiply(fp.load(inverse->get_elem(2, axis)), translated[2]),
-            fp.multiply(fp.load(inverse->get_elem(1, axis)), translated[1])),
-            fp.multiply(fp.load(inverse->get_elem(0, axis)), translated[0]));
-        output->k[axis] = fp.store_double(projection);
-    }
+        output->k[axis] = result.k[axis];
 }
 #endif
 
