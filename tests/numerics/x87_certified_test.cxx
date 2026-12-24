@@ -50,19 +50,27 @@ struct Input
     float f[8];
 };
 
-enum Kind { ORDINARY, FEW_BITS, WIDE, CANCELLING, TIES, SPECIAL, KINDS };
-const char *const kind_names[KINDS] = {"ordinary", "few bits", "wide", "cancelling", "ties", "special"};
+enum Kind { ORDINARY, FEW_BITS, WIDE, CANCELLING, TIES, SPECIAL, TINY, KINDS };
+const char *const kind_names[KINDS] = {"ordinary", "few bits", "wide", "cancelling", "ties", "special", "tiny"};
 
 Input input(Kind kind)
 {
     Input in;
     for (int i = 0; i < 8; ++i)
         in.d[i] = kind == WIDE ? random_double(53, 60) : kind == FEW_BITS ? random_double(1 + next() % 30, 3) : random_double(53, 3);
-    if (kind == CANCELLING) // d0 * d1 + d2 * d3 and d4 - d5 lose most of their bits
+    if (kind == CANCELLING || kind == TINY) // d0 * d1 + d2 * d3 and d4 - d5 lose most of their bits
     {
         in.d[2] = -in.d[0] * (1 + ldexp(static_cast<double>(next() % 9) - 4, -52 + static_cast<int>(next() % 40)));
         in.d[3] = in.d[1] * (1 + ldexp(static_cast<double>(next() % 9) - 4, -52));
         in.d[5] = in.d[4] * (1 + ldexp(static_cast<double>(next() % 9) - 4, -52));
+        if (next() % 8 == 0) // the two products differ by less than the model's rounding of either
+        {
+            const double little = ldexp(1.0, -33 - static_cast<int>(next() % 8));
+            in.d[0] = random_double(10, 3);
+            in.d[1] = random_double(10, 3);
+            in.d[2] = -in.d[0] * (1 + little);
+            in.d[3] = in.d[1] * (1 - little);
+        }
     }
     if (kind == TIES) // d4 + d5 at, or a little beside, the middle of two doubles; d6 + d7 the same for floats
     {
@@ -84,6 +92,12 @@ Input input(Kind kind)
             in.d[4] = in.d[6] = 0;
             in.d[5] = next() & 1 ? in.d[0] : in.d[5];
         }
+    }
+    if (kind == TINY) // near the smallest numbers that are loaded, some below
+    {
+        const int scale[4] = {static_cast<int>(next() % 100), static_cast<int>(next() % 100), static_cast<int>(next() % 100),
+            static_cast<int>(next() % 100)};
+        for (int i = 0; i < 8; ++i) in.d[i] = ldexp(in.d[i], -100 - scale[i < 4 ? i % 2 : i / 2]);
     }
     if (kind == SPECIAL)
         for (int i = 0; i < 8; ++i)
@@ -169,6 +183,25 @@ struct Pairs
         out.f[1] = fp.store_float(fp.round_float(fp.subtract(fp.load(in.d[7]), fp.load(in.d[6]))));
         out.relation[0] = fp.compare(sum, fp.load(in.d[4]));
         out.relation[1] = fp.compare(fp.load(in.d[4]), fp.load(in.f[4]));
+    }
+};
+struct Float_Difference // alone: an undecided neighbour would hide it
+{
+    static const char *name() { return "difference to a float"; }
+    template <class Fp> void operator()(Fp &fp, const Input &in, Output &out) const
+    {
+        out.f[0] = fp.store_float(fp.add(fp.multiply(fp.load(in.d[0]), fp.load(in.d[1])), fp.multiply(fp.load(in.d[2]), fp.load(in.d[3]))));
+    }
+};
+struct Cubes
+{
+    static const char *name() { return "cubes of sums"; }
+    template <class Fp> void operator()(Fp &fp, const Input &in, Output &out) const
+    {
+        const auto sum = fp.add(fp.multiply(fp.load(in.d[0]), fp.load(in.d[1])), fp.multiply(fp.load(in.d[2]), fp.load(in.d[3])));
+        const auto cube = fp.multiply(fp.multiply(sum, sum), sum);
+        out.d[0] = fp.store_double(cube);
+        out.d[1] = fp.store_double(fp.multiply(cube, fp.load(in.d[4])));
     }
 };
 struct Exact_Ties
@@ -280,6 +313,8 @@ int main(int argc, char **argv)
     run<Float_Sums>(cases);
     run<Pairs>(cases);
     run<Exact_Ties>(cases);
+    run<Cubes>(cases);
+    run<Float_Difference>(cases);
     run<Quotient>(cases);
     run<Root>(cases);
     run<Inverse_Root<2> >(cases);

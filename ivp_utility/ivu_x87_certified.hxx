@@ -13,9 +13,9 @@
 //   the object's control is 64-bit precision, nearest rounding (else the model runs);
 //   the compiler evaluates double as double: no fast-math, no contraction (the build passes -ffp-contract=off), no x87;
 //   the thread's SSE / NEON control word is the default one (nearest, no flush to zero), as every other double here needs;
-//   a loaded double is zero or within 2^-120 ... 2^120, and a sequence multiplies at most five loaded values together
-//   between two roundings, or more only where a comparison has kept them away from zero: no product, error term or bound
-//   then leaves the normal range.
+//   a loaded double is zero or within 2^-190 ... 2^120, a sequence multiplies at most five loaded values together
+//   between two roundings, or more only where a comparison bounds them, and a product of extended values that falls below
+//   2^-900 is undecided: no product, rest or bound then leaves the normal range.
 // The model's exception flags are not raised; nothing outside the tests reads them.
 
 #include <ivu_x87.hxx>
@@ -62,13 +62,19 @@ struct IVP_X87_Sum
 
 class IVP_X87_Certified
 {
-    // not 0: a loaded value was out of range or an answer undecided
+    // not 0: a loaded value was out of range (2) or an answer undecided (1)
     unsigned undecided;
 
     static double smaller(double a, double b) { return a < b ? a : b; }
     static double magnitude(double x) { return fabs(x); }
     static double half_ulp() { return 1.0 / 18446744073709551616.0; } // 2^-64: the model's rounding, relative
 
+    // A product of numbers that are not 0 must stay above 2^-900: then the rests, 2^-106 of it, do not underflow.
+    IVP_X87_FORCEINLINE void vanishing(double size, const IVP_X87_Pair &a, bool b_not_zero)
+    {
+        undecided |= static_cast<unsigned>(size < 1.1830521861667747e-271) & static_cast<unsigned>(a.hi != 0 || a.error != 0)
+            & static_cast<unsigned>(b_not_zero);
+    }
     static bool in_range(double x) // 2^-240 ... 2^240
     {
         return magnitude(x) > 5.6597994242667e-73 && magnitude(x) < 1.7668470647783843e72;
@@ -146,6 +152,7 @@ public:
 
     IVP_X87_Certified() : undecided(0) {}
     bool decided() const { return undecided == 0; }
+    bool out_of_range() const { return (undecided & 2) != 0; } // a loaded value
     void give_up() { undecided = 1; }
 
     // Loaded values stay plain: a float has 24 bits and a product of two is a double.
@@ -156,7 +163,7 @@ public:
         uint64_t bits;
         memcpy(&bits, &value, sizeof(bits));
         const unsigned exponent = static_cast<unsigned>(bits >> 52) & 0x7ff;
-        undecided |= static_cast<unsigned>(exponent - (1023 - 120) > 240) & static_cast<unsigned>((bits << 1) != 0);
+        undecided |= (static_cast<unsigned>(exponent - (1023 - 190) > 310) & static_cast<unsigned>((bits << 1) != 0)) << 1;
         return value;
     }
 
@@ -178,8 +185,9 @@ public:
     {
         double rest;
         normalize(&a);
-        const double product = two_product(a.hi, b, &rest);
-        return rounded(product, rest + a.lo * b, a.error * magnitude(b));
+        const double product = two_product(a.hi, b, &rest), error = a.error * magnitude(b);
+        vanishing(magnitude(product) + error, a, b != 0);
+        return rounded(product, rest + a.lo * b, error);
     }
     IVP_X87_FORCEINLINE IVP_X87_Pair multiply(double a, const IVP_X87_Pair &b) { return multiply(b, a); }
     IVP_X87_FORCEINLINE IVP_X87_Pair multiply(const IVP_X87_Pair &a, float b) { return multiply(a, static_cast<double>(b)); }
@@ -189,9 +197,10 @@ public:
         double rest;
         normalize(&a);
         normalize(&b);
-        const double product = two_product(a.hi, b.hi, &rest);
-        return rounded(product, rest + (a.hi * b.lo + a.lo * b.hi),
-            magnitude(a.hi) * b.error + (magnitude(b.hi) + b.error) * a.error);
+        const double product = two_product(a.hi, b.hi, &rest),
+            error = magnitude(a.hi) * b.error + (magnitude(b.hi) + b.error) * a.error;
+        vanishing(magnitude(product) + error, a, b.hi != 0 || b.error != 0);
+        return rounded(product, rest + (a.hi * b.lo + a.lo * b.hi), error);
     }
 
     IVP_X87_FORCEINLINE IVP_X87_Sum add(double a, double b)
@@ -351,8 +360,9 @@ public:
         const double reach = (magnitude(value.lo) + value.error) * (1.0 + 1.0 / 1048576.0),
             slack = reach == 0 ? 0 : reach + magnitude(value.hi) * (1.0 / 4503599627370496.0);
         const float low = static_cast<float>(value.hi - slack), high = static_cast<float>(value.hi + slack);
-        undecided |= static_cast<unsigned>(!(low == high)) | static_cast<unsigned>(slack != 0 && low == 0);
-        return static_cast<float>(value.hi); // not an end: a zero keeps its sign
+        // A value too small for a float becomes a zero of its sign, which hi has when the ends do.
+        undecided |= static_cast<unsigned>(!(low == high)) | static_cast<unsigned>(!(magnitude(value.hi) >= slack));
+        return static_cast<float>(value.hi);
     }
     template <class V> IVP_X87_FORCEINLINE double round_double(const V &value) { return load(store_double(value)); }
     template <class V> IVP_X87_FORCEINLINE float round_float(const V &value) { return store_float(value); }
@@ -377,7 +387,7 @@ public:
 struct IVP_X87_Certificate_Count
 {
     const char *place;
-    unsigned long long calls, undecided;
+    unsigned long long calls, undecided, out_of_range; // the last are among the undecided
 };
 extern IVP_X87_Certificate_Count ivp_x87_certificate_counts[256];
 IVP_X87_Certificate_Count *ivp_x87_certificate_count(const char *place); // the place's entry, made when first asked for
@@ -457,6 +467,7 @@ IVP_X87_FORCEINLINE Result ivp_x87_evaluate(const char *place, const Sequence &s
         static IVP_X87_Certificate_Count *const count = ivp_x87_certificate_count(place);
         ++count->calls;
         count->undecided += !fp.decided();
+        count->out_of_range += fp.out_of_range();
 #endif
 #if IVP_X87_CERTIFICATES == IVP_X87_CERTIFICATES_CHECK
         const Result model = ivp_x87_evaluate_model<Result>(sequence);
