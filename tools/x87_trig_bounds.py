@@ -1,6 +1,6 @@
 """The bounds of sine and arctangent in ivu_x87_certified.hxx, in exact rational arithmetic.
 
-Reads the model's constants from third_party/softfloat, follows the roundings of the model and of the double arithmetic
+Reads the model's constants from libx87 (third_party/libx87/src/trans.c), follows the roundings of the model and of the double arithmetic
 through the same steps as the sources, and prints each bound in units of 2^-64 beside the one the header uses.
 Exits with 1 when the header's is smaller. With --table it prints the header's arctangent table and constants.
 """
@@ -14,18 +14,12 @@ ROOT = Path(__file__).resolve().parent.parent
 U, CHOP, D = Q(1, 2**64), Q(1, 2**66), Q(1, 2**53)  # nearest to 64 bits, cut to 67 bits, a double's rounding
 
 
-def float128(high, low):
-    exponent, bits = high >> 48 & 0x7fff, (high & (1 << 48) - 1 | 1 << 48) << 64 | low
-    return (-1 if high >> 63 else 1) * Q(bits) * Q(2)**(exponent - 16383 - 112) if high << 1 & (1 << 64) - 1 else Q(0)
-
-
 def constants(name):
-    text = (ROOT / 'third_party/softfloat/cpu/fpu' / name).read_text()
-    value = {n + s: int(v, 16) for n, s, v in re.findall(r'#define \w+?_(\w+)_(HI|LO) BX_CONST64\((\w+)\)', text)}
-    single = {n[:-2]: float128(value[n], value[n[:-2] + 'LO']) for n in value if n.endswith('HI')}
-    tables = {n: [int(v, 16) for v in re.findall(r'BX_CONST64\((\w+)\)', body)]
-              for n, body in re.findall(r'Bit64u (\w+)\[\d+\] = \{(.*?)\};', text, re.S)}
-    return single, tables
+    """The WIDE(neg, exp, hi, last) entries of a constant or a table: (-1)^neg * hi.last / 2^63 * 2^exp, 67 bits."""
+    text = (ROOT / 'third_party/libx87/src/trans.c').read_text(encoding='utf-8')
+    body = re.search(r'static const wide_t %s(?:\[\d+\])? = (.*?);' % name, text, re.S).group(1)
+    entries = re.findall(r'WIDE\((\d), (-?\d+), 0x(\w+), (\d)\)', body)
+    return [(-1)**int(n) * Q(int(hi, 16) * 8 + int(last)) / 2**66 * Q(2)**int(e) for n, e, hi, last in entries]
 
 
 class Value:
@@ -98,8 +92,7 @@ def approximation(c, z):
     return max(abs(sum(Q(comb(j, i), comb(n, i)) * a[i] for i in range(j + 1))) for j in range(n + 1)) + z**(2 * n + 2) / (2 * n + 3)
 
 
-def arctangent_bound(single, table, truth, pi):
-    A, B = [single[f'A{i}'] for i in range(1, 5)], [single[f'B{i}'] for i in range(1, 7)]
+def arctangent_bound(A, B, table, truth, pi, model_pi, model_half_pi):
     worst = Q(0)                                              # the model's w = atan(v / u) before the closing add, relative to w
     # 32 v / u < 1.5: the long polynomial, relative to z
     z = Q(3, 64)
@@ -134,19 +127,18 @@ def arctangent_bound(single, table, truth, pi):
     ours = max((low.error + z**13 / 13) / (z * (1 - z * z / 3)),
                (low.error + z**13 / 13 + 8 * D * D + 4 * D * D) / (truth[1] - z))
     low_sum = 8 * D * D / Q(1, 32)                            # the low parts of T(k) and the constant, added in doubles
-    constant = max(abs(single['PI'] - pi) / (pi - pi / 4), abs(single['PIBY2'] - pi / 2) / (pi / 4))
+    constant = max(abs(model_pi - pi) / (pi - pi / 4), abs(model_half_pi - pi / 2) / (pi / 4))
     return (worst + ours + low_sum + constant + U * (1 + Q(1, 2**48)) * (1 + 4 * U)) / U
 
 
 def main():
-    sincos, _ = constants('fsincos_constants.h')
-    atan, tables = constants('fpatan_constants.h')
-    A = [sincos[f'A{i}'] for i in range(1, 7)]
+    A = constants('SIN_A')
     truth = [Q(0)]
     for k in range(1, 33):
         truth.append(truth[-1] + arctangent(Q(32, 1024 + k * (k - 1))))
     pi = 4 * truth[32]
-    table = [float128(h, l) for h, l in zip(tables['fpatan_atan_hi'], tables['fpatan_atan_lo'])]
+    table = constants('ATAN_K')
+    assert (len(A), len(table)) == (6, 33)
     assert sum(map(Q, double_pair(A[0]))) == A[0]  # the two parts are the model's constant
     if '--table' in sys.argv:
         print(*map(repr, (*double_pair(A[0]), *map(float, A[1:]))))
@@ -158,7 +150,8 @@ def main():
     failed = numbers != [part for x in truth + [pi / 2, pi] for part in double_pair(x)]
     failed |= ', '.join(repr(x) for x in (*double_pair(A[0]), *map(float, A[1:]))) not in re.sub(r'\s+', ' ', header)
     print('constants of the header', 'DIFFERENT' if failed else 'as derived')
-    for name, bound in (('sine', sine_bound(A)), ('arctangent', arctangent_bound(atan, table, truth, pi))):
+    for name, bound in (('sine', sine_bound(A)), ('arctangent', arctangent_bound(constants('ATAN_A'), constants('ATAN_B'), table, truth, pi,
+                                                                                           *constants('WIDE_PI'), *constants('WIDE_PI_HALF')))):
         used = re.search(r'\b%s_bound = ([\d.]+)' % name, header)
         print(f'{name:11s} derived {float(bound):.4f}  used {used.group(1) if used else "-"}')
         failed |= bool(used) and Q(used.group(1)) < bound

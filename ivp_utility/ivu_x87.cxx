@@ -3,7 +3,6 @@
 #include <ivu_x87.hxx>
 #include <ivu_x87_certified.hxx>
 
-#include <ivp_softfloat.hxx>
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -132,33 +131,6 @@ void IVP_X87_Control::reset()
 #endif
     ivp_x87_control_is_explicit = false;
 }
-
-// The transcendental instructions still run on the vendored Bochs model.
-static extFloat80_t ivp_x87_softfloat(const IVP_U_Float80 &value)
-{
-    extFloat80_t result;
-    result.signif = value.get_significand();
-    result.signExp = value.get_sign_exponent();
-    return result;
-}
-
-struct IVP_X87_Softfloat
-{
-    x87_state_t &state;
-    softfloat_status_t status;
-
-    explicit IVP_X87_Softfloat(x87_state_t &state_) : state(state_), status()
-    {
-        status.softfloat_exceptionMasks = softfloat_all_exceptions_mask;
-        status.extF80_roundingPrecision = state.ctx.prec == X87_PREC_24 ? 32 : state.ctx.prec == X87_PREC_53 ? 64 : 80;
-        status.softfloat_roundingMode = state.ctx.round;
-    }
-    IVP_U_Float80 result(extFloat80_t value)
-    {
-        x87_state_raise_exceptions(&state, static_cast<unsigned>(status.softfloat_exceptionFlags));
-        return IVP_U_Float80::from_bits(value.signExp, value.signif);
-    }
-};
 
 IVP_U_Float80 IVP_U_Float80::from_bytes(const unsigned char *bytes)
 {
@@ -341,11 +313,7 @@ IVP_U_Float80 IVP_X87_Arithmetic::sine(const IVP_U_Float80 &value, bool *out_of_
         return ivp_x87_native_sine(value);
     }
 #endif
-    IVP_X87_Softfloat model(software());
-    extFloat80_t result = ivp_x87_softfloat(value);
-    const int range = fsin(result, model.status);
-    if(out_of_range) *out_of_range = range != 0;
-    return model.result(result);
+    return ivp_x87_output(x87_state_sin(&software(), ivp_x87_input(value), out_of_range));
 }
 
 IVP_U_Float80 IVP_X87_Arithmetic::cosine(const IVP_U_Float80 &value, bool *out_of_range)
@@ -357,11 +325,7 @@ IVP_U_Float80 IVP_X87_Arithmetic::cosine(const IVP_U_Float80 &value, bool *out_o
         return ivp_x87_native_cosine(value);
     }
 #endif
-    IVP_X87_Softfloat model(software());
-    extFloat80_t result = ivp_x87_softfloat(value);
-    const int range = fcos(result, model.status);
-    if(out_of_range) *out_of_range = range != 0;
-    return model.result(result);
+    return ivp_x87_output(x87_state_cos(&software(), ivp_x87_input(value), out_of_range));
 }
 
 IVP_U_Float80 IVP_X87_Arithmetic::arctangent(const IVP_U_Float80 &y, const IVP_U_Float80 &x)
@@ -369,8 +333,7 @@ IVP_U_Float80 IVP_X87_Arithmetic::arctangent(const IVP_U_Float80 &y, const IVP_U
 #if IVP_X87_ARITHMETIC_TRANSCENDENTAL == IVP_X87_HARD
     if(native_path) return ivp_x87_native_arctangent(y, x);
 #endif
-    IVP_X87_Softfloat model(software());
-    return model.result(fpatan(ivp_x87_softfloat(x), ivp_x87_softfloat(y), model.status));
+    return ivp_x87_output(x87_state_atan2(&software(), ivp_x87_input(y), ivp_x87_input(x)));
 }
 
 // The runtime classifies the binary64 copy of its argument and evaluates the
@@ -452,8 +415,7 @@ IVP_U_Float80 IVP_X87_Arithmetic::power2_minus1(const IVP_U_Float80 &value)
 #if IVP_X87_ARITHMETIC_TRANSCENDENTAL == IVP_X87_HARD
     if(native_path) return ivp_x87_native_power2_minus1(value);
 #endif
-    IVP_X87_Softfloat model(software());
-    return model.result(f2xm1(ivp_x87_softfloat(value), model.status));
+    return ivp_x87_output(x87_state_f2xm1(&software(), ivp_x87_input(value)));
 }
 
 IVP_U_Float80 IVP_X87_Arithmetic::log2_multiply(const IVP_U_Float80 &x, const IVP_U_Float80 &y)
@@ -461,8 +423,7 @@ IVP_U_Float80 IVP_X87_Arithmetic::log2_multiply(const IVP_U_Float80 &x, const IV
 #if IVP_X87_ARITHMETIC_TRANSCENDENTAL == IVP_X87_HARD
     if(native_path) return ivp_x87_native_log2_multiply(x, y);
 #endif
-    IVP_X87_Softfloat model(software());
-    return model.result(fyl2x(ivp_x87_softfloat(x), ivp_x87_softfloat(y), model.status));
+    return ivp_x87_output(x87_state_fyl2x(&software(), ivp_x87_input(x), ivp_x87_input(y)));
 }
 
 IVP_U_Float80 IVP_X87_Arithmetic::round_integer(const IVP_U_Float80 &value)

@@ -606,7 +606,11 @@ set(IVP_PUBLIC_PACKAGE_TARGETS
 
 set(IVP_PACKAGE_TARGETS ${IVP_PUBLIC_PACKAGE_TARGETS})
 if(IVP_X87_LIBRARY)
-    list(APPEND IVP_PACKAGE_TARGETS ivp_x87_arithmetic ivp_softfloat)
+    list(APPEND IVP_PACKAGE_TARGETS ivp_x87_arithmetic)
+    # The export set carries libx87, unless libx87 installs itself.
+    if(NOT LIBX87_INSTALL)
+        list(APPEND IVP_PACKAGE_TARGETS libx87)
+    endif()
 endif()
 
 set(IVP_PUBLIC_HEADER_DIRS
@@ -725,12 +729,9 @@ if(IVP_INSTALL)
     )
 
     if(IVP_X87_LIBRARY)
-        install(FILES
-            "${IVP_DIR}/third_party/softfloat/BOCHS-COPYING"
-            "${IVP_DIR}/third_party/softfloat/BOCHS-LICENSE"
-            "${IVP_DIR}/third_party/softfloat/cpu/softfloat3e/COPYING.txt"
-            DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/ivp/softfloat
-        )
+        get_target_property(IVP_LIBX87_DIR libx87::x87 SOURCE_DIR)
+        install(DIRECTORY "${IVP_LIBX87_DIR}/include/" DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+        install(FILES "${IVP_LIBX87_DIR}/LICENSE" DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/ivp/libx87)
     endif()
 
     if(IVP_INCLUDE_QHULL AND IVP_REENTRANT_QHULL)

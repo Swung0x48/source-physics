@@ -32,8 +32,10 @@ cmake --build build --config Release
 - Contact, collision, mass integration, controller and solver algorithms remain
   in their existing subsystem files. Local helpers share repeated calculations
   within those subsystems.
-- `third_party/softfloat` embeds the pinned integer numerical sources and their
-  licenses. The source manifest records the unmodified upstream files.
+- `third_party/libx87` computes every x87 operation in software. A target
+  `libx87::x87` that the including project already has is used instead.
+- `third_party/softfloat` embeds pinned integer numerical sources that only the
+  numerical tests use, to compare with.
 
 ## Values, rounding and control
 
@@ -47,12 +49,10 @@ status. Operations allocate no memory. `load` converts an input exactly;
 Keep a register-width intermediate as `IVP_U_Float80` when a later comparison or
 operation uses it. Return it explicitly across internal numerical calls.
 
-With 64-bit precision and nearest-even rounding, `load`, `store_float`,
-`store_double`, `add`, `subtract`, `multiply` and `divide` evaluate normal and
-zero operands inline with integer arithmetic (`ivu_x87_fast.hxx`) when the
-result is normal or zero. Every other case, precision and rounding uses the
-SoftFloat implementation. Both paths produce the same values and exception
-flags; `tests/numerics/x87_fast_path_test.cxx` compares them.
+The software operations are libx87's `x87_state_t` operations; the class only
+gives them its names and types. `tests/numerics/x87_fast_path_test.cxx` compares
+values and exception flags with the vendored SoftFloat. The transcendental
+instructions follow Intel processors.
 
 With `IVP_X87_ARITHMETIC=HARD`, the same operations, `square_root`,
 `round_integer` and `scale` run on the host x87 while the executing FPU also

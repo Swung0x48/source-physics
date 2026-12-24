@@ -388,7 +388,7 @@ public:
     IVP_X87_FORCEINLINE IVP_X87_Pair divide(const A &a, const B &b) { return divide(pair(a), pair(b)); }
 
     // The model's sine below 1/4, where it has neither its table nor multiples of pi / 2 to subtract: a + a * (A1 s + A2 s^2
-    // + ... + A6 s^6), s = a * a, with the model's own coefficients (third_party/softfloat/cpu/fpu/fsincos.cc), evaluated
+    // + ... + A6 s^6), s = a * a, with the model's own coefficients (third_party/libx87/src/trans.c), evaluated
     // closer than the model does. tools/x87_trig_bounds.py derives the bound, the roundings of both sides, in units of
     // 2^-64 of the result. An error of the angle passes with a factor of at most 1.
     IVP_X87_FORCEINLINE IVP_X87_Pair sine(IVP_X87_Pair angle)
@@ -414,7 +414,7 @@ public:
     }
     IVP_X87_FORCEINLINE IVP_X87_Pair sine(double angle) { return sine(pair(angle)); }
 
-    // The angle of (x, y), as fpatan.cc gives it. With v / u the smaller of |y / x| and |x / y| and k near 32 v / u it is
+    // The angle of (x, y), as libx87 gives it. With v / u the smaller of |y / x| and |x / y| and k near 32 v / u it is
     // atan(k / 32) + atan((32 v - k u) / (32 u + k v)), and that from pi / 2 or pi where the quadrant asks for it. Both
     // sides are bounded against the true angle, so the choices (which is smaller, k) need not be the model's.
     IVP_X87_FORCEINLINE IVP_X87_Pair arctangent(IVP_X87_Pair y, IVP_X87_Pair x)

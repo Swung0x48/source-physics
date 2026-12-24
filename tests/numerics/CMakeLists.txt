@@ -8,6 +8,12 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     ivp_configure_x87_arithmetic(ivp_x87_arithmetic)
 endif()
 
+# The vendored Bochs SoftFloat: what the tests compare with.
+if(NOT TARGET ivp_softfloat)
+    add_subdirectory("${IVP_DIR}/third_party/softfloat" "${CMAKE_CURRENT_BINARY_DIR}/softfloat")
+    ivp_enable_numerical_ipo(ivp_softfloat)
+endif()
+
 if(IVP_NUMERICS_WASM)
     add_executable(ivp_softfloat_wasm softfloat_wasm.cxx)
     target_link_libraries(ivp_softfloat_wasm PRIVATE ivp_softfloat ivp_x87_arithmetic)
