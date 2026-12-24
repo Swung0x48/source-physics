@@ -107,6 +107,9 @@ function(add_ivp_library LIBRARY_NAME SOURCE_DIR DEPENDENCIES SOURCES)
     if(DEPENDENCIES)
         target_link_libraries(${LIBRARY_NAME} PUBLIC ${DEPENDENCIES})
     endif()
+    if(IVP_X87_LIBRARY)
+        target_link_libraries(${LIBRARY_NAME} PUBLIC libx87::x87) # the header ivu_x87.hxx includes
+    endif()
     
     # Platform-specific configurations
     if(WIN32)

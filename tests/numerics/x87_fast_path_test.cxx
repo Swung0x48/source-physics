@@ -1,6 +1,5 @@
-// The inline fast path of IVP_X87_Arithmetic against the SoftFloat operations
-// it short-cuts: results and exception flags must be identical for every
-// operand class, including the cases the fast path declines.
+// IVP_X87_Arithmetic, which libx87 computes, against the vendored SoftFloat:
+// results and exception flags must be identical for every operand class.
 #include <ivu_x87.hxx>
 #include <ivp_softfloat.hxx>
 
@@ -206,24 +205,6 @@ int main(int argc, char **argv)
         check(same(fp.load(value), f64_to_extF80(double_bits, &status))
             && IVP_FLAGS_MATCH(fp, status),
             "load(double)", a, a);
-    }
-
-    // The nearest-even increment against its definition at the boundaries and at random.
-    {
-        const uint64_t half = 1ull << 63;
-        const uint64_t edges[] = {0, 1, half - 1, half, half + 1, ~0ull, 0x7fffffff00000000ull, 0x80000000ffffffffull,
-            0x8000000100000000ull, 0x7fffffffffffffffull};
-        for(int i = 0; i < 10 + cases / 10; ++i)
-        {
-            const uint64_t rest = i < 10 ? edges[i] : next();
-            for(uint64_t kept = 0; kept < 2; ++kept)
-            {
-                const uint64_t expected = static_cast<uint64_t>(rest > half) | (static_cast<uint64_t>(rest == half) & kept);
-                if(ivp_x87_fast_round_increment(rest, kept | 0x10) != expected && ++failures <= 10)
-                    std::printf("round increment mismatch: %016llx %d\n", static_cast<unsigned long long>(rest),
-                        static_cast<int>(kept));
-            }
-        }
     }
 
     // Other precision and rounding selections do not take the fast path.

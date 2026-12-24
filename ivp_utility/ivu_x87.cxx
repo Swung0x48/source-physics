@@ -5,7 +5,6 @@
 
 #include <ivp_softfloat.hxx>
 #include <assert.h>
-#include <new>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -25,8 +24,6 @@
 #if IVP_X87_NATIVE_ABI
 #include <float.h>
 #endif
-
-typedef char IVP_X87_Status_Size_Check[sizeof(softfloat_status_t) <= 16 ? 1 : -1];
 
 #if IVP_X87_HARD_LONG_DOUBLE
 thread_local bool ivp_x87_control_is_explicit = false;
@@ -136,7 +133,8 @@ void IVP_X87_Control::reset()
     ivp_x87_control_is_explicit = false;
 }
 
-static extFloat80_t ivp_x87_input(const IVP_U_Float80 &value)
+// The transcendental instructions still run on the vendored Bochs model.
+static extFloat80_t ivp_x87_softfloat(const IVP_U_Float80 &value)
 {
     extFloat80_t result;
     result.signif = value.get_significand();
@@ -144,10 +142,23 @@ static extFloat80_t ivp_x87_input(const IVP_U_Float80 &value)
     return result;
 }
 
-static IVP_U_Float80 ivp_x87_output(extFloat80_t value)
+struct IVP_X87_Softfloat
 {
-    return IVP_U_Float80::from_bits(value.signExp, value.signif);
-}
+    x87_state_t &state;
+    softfloat_status_t status;
+
+    explicit IVP_X87_Softfloat(x87_state_t &state_) : state(state_), status()
+    {
+        status.softfloat_exceptionMasks = softfloat_all_exceptions_mask;
+        status.extF80_roundingPrecision = state.ctx.prec == X87_PREC_24 ? 32 : state.ctx.prec == X87_PREC_53 ? 64 : 80;
+        status.softfloat_roundingMode = state.ctx.round;
+    }
+    IVP_U_Float80 result(extFloat80_t value)
+    {
+        x87_state_raise_exceptions(&state, static_cast<unsigned>(status.softfloat_exceptionFlags));
+        return IVP_U_Float80::from_bits(value.signExp, value.signif);
+    }
+};
 
 IVP_U_Float80 IVP_U_Float80::from_bytes(const unsigned char *bytes)
 {
@@ -168,26 +179,12 @@ void IVP_U_Float80::to_bytes(unsigned char *bytes) const
     bytes[9] = static_cast<unsigned char>(sign_exponent >> 8);
 }
 
-#if IVP_X87_HARD_LONG_DOUBLE
-void IVP_X87_Arithmetic::init_status() const
-{
-    softfloat_status_t *status = new(status_storage.bytes) softfloat_status_t();
-    status->softfloat_exceptionMasks = softfloat_all_exceptions_mask;
-    const unsigned precision = object_control & 0x0300;
-    status->extF80_roundingPrecision = precision == 0x0000 ? 32 : precision == 0x0200 ? 64 : 80;
-    status->softfloat_roundingMode = static_cast<uint8_t>((object_control >> 10) & 3);
-    status_ready = true;
-}
-#endif
-
 #if !IVP_X87_HARD_LONG_DOUBLE
 IVP_X87_Arithmetic::IVP_X87_Arithmetic(Precision precision, Rounding rounding)
-    : fast_path(false), fast_inexact(false), native_path(false)
+    : native_path(false)
 {
-    softfloat_status_t *status = new(get_status()) softfloat_status_t();
-    status->softfloat_exceptionMasks = softfloat_all_exceptions_mask;
-    set_precision(precision);
-    set_rounding(rounding);
+    x87_state_init(&state, static_cast<x87_prec_t>(precision), static_cast<x87_round_t>(rounding));
+    update_native_path();
 }
 #endif
 
@@ -201,29 +198,22 @@ IVP_X87_Arithmetic::IVP_X87_Arithmetic(const IVP_X87_Control &control)
 #if !IVP_X87_HARD_LONG_DOUBLE
 void IVP_X87_Arithmetic::set_precision(Precision precision)
 {
-    assert(precision == PRECISION_24 || precision == PRECISION_53 || precision == PRECISION_64);
-    static_cast<softfloat_status_t *>(get_status())->extF80_roundingPrecision =
-        precision == PRECISION_24 ? 32 : precision == PRECISION_53 ? 64 : 80;
-    update_fast_path();
+    x87_state_set_precision(&state, static_cast<x87_prec_t>(precision));
+    update_native_path();
 }
 #endif
 
 #if !IVP_X87_HARD_LONG_DOUBLE
 void IVP_X87_Arithmetic::set_rounding(Rounding rounding)
 {
-    assert(rounding >= ROUND_NEAREST && rounding <= ROUND_TO_ZERO);
-    static_cast<softfloat_status_t *>(get_status())->softfloat_roundingMode =
-        static_cast<uint8_t>(rounding);
-    update_fast_path();
+    x87_state_set_rounding(&state, static_cast<x87_round_t>(rounding));
+    update_native_path();
 }
 #endif
 
 #if !IVP_X87_HARD_LONG_DOUBLE
-void IVP_X87_Arithmetic::update_fast_path()
+void IVP_X87_Arithmetic::update_native_path()
 {
-    const softfloat_status_t *status = static_cast<const softfloat_status_t *>(get_status());
-    fast_path = status->extF80_roundingPrecision == 80
-        && status->softfloat_roundingMode == softfloat_round_near_even;
 #if (IVP_X87_ARITHMETIC == IVP_X87_HARD || IVP_X87_ARITHMETIC_TRANSCENDENTAL == IVP_X87_HARD)
     // The host evaluates with its own control word: use it only when it agrees.
     unsigned short control;
@@ -232,9 +222,8 @@ void IVP_X87_Arithmetic::update_fast_path()
 #else
     __asm__ __volatile__("fnstcw %0" : "=m"(control));
 #endif
-    const unsigned precision = status->extF80_roundingPrecision == 32 ? 0x0000u
-        : status->extF80_roundingPrecision == 64 ? 0x0200u : 0x0300u;
-    native_path = (control & 0x0f00) == (precision | (static_cast<unsigned>(status->softfloat_roundingMode) << 10));
+    const unsigned precision = state.ctx.prec == X87_PREC_24 ? 0x0000u : state.ctx.prec == X87_PREC_53 ? 0x0200u : 0x0300u;
+    native_path = (control & 0x0f00) == (precision | (static_cast<unsigned>(state.ctx.round) << 10));
 #endif
 }
 #endif
@@ -242,55 +231,23 @@ void IVP_X87_Arithmetic::update_fast_path()
 #if !IVP_X87_HARD_LONG_DOUBLE
 unsigned IVP_X87_Arithmetic::get_exception_flags() const
 {
-    return (static_cast<unsigned>(static_cast<const softfloat_status_t *>(get_status())->softfloat_exceptionFlags) & 0x3f)
-        | (fast_inexact ? static_cast<unsigned>(EXCEPTION_INEXACT_RESULT) : 0u);
+    return x87_state_get_exceptions(&state);
 }
 #endif
 
 #if !IVP_X87_HARD_LONG_DOUBLE
 void IVP_X87_Arithmetic::clear_exception_flags()
 {
-    static_cast<softfloat_status_t *>(get_status())->softfloat_exceptionFlags = 0;
-    fast_inexact = false;
+    x87_state_clear_exceptions(&state);
 }
 #endif
-
-IVP_U_Float80 IVP_X87_Arithmetic::load_general(float value)
-{
-    uint32_t bits;
-    memcpy(&bits, &value, sizeof(bits));
-    return ivp_x87_output(f32_to_extF80(bits, static_cast<softfloat_status_t *>(get_status())));
-}
-
-IVP_U_Float80 IVP_X87_Arithmetic::load_general(double value)
-{
-    uint64_t bits;
-    memcpy(&bits, &value, sizeof(bits));
-    return ivp_x87_output(f64_to_extF80(bits, static_cast<softfloat_status_t *>(get_status())));
-}
 
 #if !IVP_X87_HARD_LONG_DOUBLE
 IVP_U_Float80 IVP_X87_Arithmetic::load(int32_t value)
 {
-    return ivp_x87_output(i32_to_extF80(value));
+    return ivp_x87_output(x87_state_load_i32(&state, value));
 }
 #endif
-
-float IVP_X87_Arithmetic::store_float_general(const IVP_U_Float80 &value)
-{
-    const uint32_t bits = extF80_to_f32(ivp_x87_input(value), static_cast<softfloat_status_t *>(get_status()));
-    float result;
-    memcpy(&result, &bits, sizeof(result));
-    return result;
-}
-
-double IVP_X87_Arithmetic::store_double_general(const IVP_U_Float80 &value)
-{
-    const uint64_t bits = extF80_to_f64(ivp_x87_input(value), static_cast<softfloat_status_t *>(get_status()));
-    double result;
-    memcpy(&result, &bits, sizeof(result));
-    return result;
-}
 
 #if IVP_X87_NATIVE_ABI
 // Only transport uses the native ABI; arithmetic remains in the integer
@@ -340,37 +297,13 @@ float IVP_X87_Arithmetic::return_float(const IVP_U_Float80 &value)
 }
 #endif
 
-IVP_U_Float80 IVP_X87_Arithmetic::add_general(const IVP_U_Float80 &first, const IVP_U_Float80 &second)
-{
-    return ivp_x87_output(extF80_add(ivp_x87_input(first), ivp_x87_input(second),
-        static_cast<softfloat_status_t *>(get_status())));
-}
-
-IVP_U_Float80 IVP_X87_Arithmetic::subtract_general(const IVP_U_Float80 &first, const IVP_U_Float80 &second)
-{
-    return ivp_x87_output(extF80_sub(ivp_x87_input(first), ivp_x87_input(second),
-        static_cast<softfloat_status_t *>(get_status())));
-}
-
-IVP_U_Float80 IVP_X87_Arithmetic::multiply_general(const IVP_U_Float80 &first, const IVP_U_Float80 &second)
-{
-    return ivp_x87_output(extF80_mul(ivp_x87_input(first), ivp_x87_input(second),
-        static_cast<softfloat_status_t *>(get_status())));
-}
-
-IVP_U_Float80 IVP_X87_Arithmetic::divide_general(const IVP_U_Float80 &first, const IVP_U_Float80 &second)
-{
-    return ivp_x87_output(extF80_div(ivp_x87_input(first), ivp_x87_input(second),
-        static_cast<softfloat_status_t *>(get_status())));
-}
-
 #if !IVP_X87_HARD_LONG_DOUBLE
 IVP_U_Float80 IVP_X87_Arithmetic::square_root(const IVP_U_Float80 &value)
 {
 #if IVP_X87_ARITHMETIC == IVP_X87_HARD
     if(native_path) return ivp_x87_native_square_root(value);
 #endif
-    return ivp_x87_output(extF80_sqrt(ivp_x87_input(value), static_cast<softfloat_status_t *>(get_status())));
+    return ivp_x87_output(x87_state_sqrt(&state, ivp_x87_input(value)));
 }
 #endif
 
@@ -392,10 +325,10 @@ IVP_U_Float80 IVP_X87_Arithmetic::negate(const IVP_U_Float80 &value)
 IVP_X87_Arithmetic::Relation IVP_X87_Arithmetic::compare(
     const IVP_U_Float80 &first, const IVP_U_Float80 &second, bool quiet)
 {
-    int relation;
-    if(ivp_x87_fast_compare(first, second, &relation)) return static_cast<Relation>(relation);
-    return static_cast<Relation>(extF80_compare(ivp_x87_input(first), ivp_x87_input(second), quiet,
-        static_cast<softfloat_status_t *>(get_status())));
+    const x87_float80_t a = ivp_x87_input(first), b = ivp_x87_input(second);
+    x87_rel_t relation;
+    if(!x87_fast_compare(a, b, &relation)) relation = x87_state_compare(&state, a, b, quiet);
+    return static_cast<Relation>(relation);
 }
 #endif
 
@@ -408,10 +341,11 @@ IVP_U_Float80 IVP_X87_Arithmetic::sine(const IVP_U_Float80 &value, bool *out_of_
         return ivp_x87_native_sine(value);
     }
 #endif
-    extFloat80_t result = ivp_x87_input(value);
-    const int range = fsin(result, *static_cast<softfloat_status_t *>(get_status()));
+    IVP_X87_Softfloat model(software());
+    extFloat80_t result = ivp_x87_softfloat(value);
+    const int range = fsin(result, model.status);
     if(out_of_range) *out_of_range = range != 0;
-    return ivp_x87_output(result);
+    return model.result(result);
 }
 
 IVP_U_Float80 IVP_X87_Arithmetic::cosine(const IVP_U_Float80 &value, bool *out_of_range)
@@ -423,10 +357,11 @@ IVP_U_Float80 IVP_X87_Arithmetic::cosine(const IVP_U_Float80 &value, bool *out_o
         return ivp_x87_native_cosine(value);
     }
 #endif
-    extFloat80_t result = ivp_x87_input(value);
-    const int range = fcos(result, *static_cast<softfloat_status_t *>(get_status()));
+    IVP_X87_Softfloat model(software());
+    extFloat80_t result = ivp_x87_softfloat(value);
+    const int range = fcos(result, model.status);
     if(out_of_range) *out_of_range = range != 0;
-    return ivp_x87_output(result);
+    return model.result(result);
 }
 
 IVP_U_Float80 IVP_X87_Arithmetic::arctangent(const IVP_U_Float80 &y, const IVP_U_Float80 &x)
@@ -434,8 +369,8 @@ IVP_U_Float80 IVP_X87_Arithmetic::arctangent(const IVP_U_Float80 &y, const IVP_U
 #if IVP_X87_ARITHMETIC_TRANSCENDENTAL == IVP_X87_HARD
     if(native_path) return ivp_x87_native_arctangent(y, x);
 #endif
-    return ivp_x87_output(fpatan(ivp_x87_input(x), ivp_x87_input(y),
-        *static_cast<softfloat_status_t *>(get_status())));
+    IVP_X87_Softfloat model(software());
+    return model.result(fpatan(ivp_x87_softfloat(x), ivp_x87_softfloat(y), model.status));
 }
 
 // The runtime classifies the binary64 copy of its argument and evaluates the
@@ -472,24 +407,18 @@ static const uint64_t ivp_x87_pi_significand = UINT64_C(0xc90fdaa22168c235);
 // the caller's control word is the default (53-bit, nearest), its exit hands an
 // inexact result to the exception path, which stores and reloads it as
 // binary64; the precision flag is sticky, so a running program always takes it.
-static IVP_X87_Arithmetic::Precision ivp_x87_precision(const softfloat_status_t *status)
-{
-    return status->extF80_roundingPrecision == 32 ? IVP_X87_Arithmetic::PRECISION_24
-        : status->extF80_roundingPrecision == 64 ? IVP_X87_Arithmetic::PRECISION_53 : IVP_X87_Arithmetic::PRECISION_64;
-}
-
-static IVP_U_Float80 ivp_x87_runtime_result(const softfloat_status_t *caller, IVP_X87_Arithmetic &runtime,
+static IVP_U_Float80 ivp_x87_runtime_result(x87_ctx_t caller, IVP_X87_Arithmetic &runtime,
     const IVP_U_Float80 &result)
 {
-    if(caller->extF80_roundingPrecision == 64 && caller->softfloat_roundingMode == softfloat_round_near_even)
+    if(caller.prec == X87_PREC_53 && caller.round == X87_ROUND_NEAREST)
         return result;
     return runtime.load(runtime.store_double(result));
 }
 
 IVP_U_Float80 IVP_X87_Arithmetic::arcsine(const IVP_U_Float80 &value)
 {
-    const softfloat_status_t *status = static_cast<const softfloat_status_t *>(get_status());
-    IVP_X87_Arithmetic runtime(ivp_x87_precision(status), ROUND_NEAREST);
+    const x87_ctx_t control = context();
+    IVP_X87_Arithmetic runtime(static_cast<Precision>(control.prec), ROUND_NEAREST);
     IVP_U_Float80 result;
     switch(ivp_x87_unit_domain(runtime, value))
     {
@@ -499,13 +428,13 @@ IVP_U_Float80 IVP_X87_Arithmetic::arcsine(const IVP_U_Float80 &value)
     case IVP_X87_NAN: return ivp_x87_quiet(value);
     default: return IVP_U_Float80::from_bits(0xffff, UINT64_C(0xc000000000000000));
     }
-    return ivp_x87_runtime_result(status, runtime, result);
+    return ivp_x87_runtime_result(control, runtime, result);
 }
 
 IVP_U_Float80 IVP_X87_Arithmetic::arccosine(const IVP_U_Float80 &value)
 {
-    const softfloat_status_t *status = static_cast<const softfloat_status_t *>(get_status());
-    IVP_X87_Arithmetic runtime(ivp_x87_precision(status), ROUND_NEAREST);
+    const x87_ctx_t control = context();
+    IVP_X87_Arithmetic runtime(static_cast<Precision>(control.prec), ROUND_NEAREST);
     IVP_U_Float80 result;
     switch(ivp_x87_unit_domain(runtime, value))
     {
@@ -515,7 +444,7 @@ IVP_U_Float80 IVP_X87_Arithmetic::arccosine(const IVP_U_Float80 &value)
     case IVP_X87_NAN: return ivp_x87_quiet(value);
     default: return IVP_U_Float80::from_bits(0xffff, UINT64_C(0xc000000000000000));
     }
-    return ivp_x87_runtime_result(status, runtime, result);
+    return ivp_x87_runtime_result(control, runtime, result);
 }
 
 IVP_U_Float80 IVP_X87_Arithmetic::power2_minus1(const IVP_U_Float80 &value)
@@ -523,7 +452,8 @@ IVP_U_Float80 IVP_X87_Arithmetic::power2_minus1(const IVP_U_Float80 &value)
 #if IVP_X87_ARITHMETIC_TRANSCENDENTAL == IVP_X87_HARD
     if(native_path) return ivp_x87_native_power2_minus1(value);
 #endif
-    return ivp_x87_output(f2xm1(ivp_x87_input(value), *static_cast<softfloat_status_t *>(get_status())));
+    IVP_X87_Softfloat model(software());
+    return model.result(f2xm1(ivp_x87_softfloat(value), model.status));
 }
 
 IVP_U_Float80 IVP_X87_Arithmetic::log2_multiply(const IVP_U_Float80 &x, const IVP_U_Float80 &y)
@@ -531,8 +461,8 @@ IVP_U_Float80 IVP_X87_Arithmetic::log2_multiply(const IVP_U_Float80 &x, const IV
 #if IVP_X87_ARITHMETIC_TRANSCENDENTAL == IVP_X87_HARD
     if(native_path) return ivp_x87_native_log2_multiply(x, y);
 #endif
-    return ivp_x87_output(fyl2x(ivp_x87_input(x), ivp_x87_input(y),
-        *static_cast<softfloat_status_t *>(get_status())));
+    IVP_X87_Softfloat model(software());
+    return model.result(fyl2x(ivp_x87_softfloat(x), ivp_x87_softfloat(y), model.status));
 }
 
 IVP_U_Float80 IVP_X87_Arithmetic::round_integer(const IVP_U_Float80 &value)
@@ -540,7 +470,7 @@ IVP_U_Float80 IVP_X87_Arithmetic::round_integer(const IVP_U_Float80 &value)
 #if IVP_X87_ARITHMETIC == IVP_X87_HARD
     if(native_path) return ivp_x87_native_round_integer(value);
 #endif
-    return ivp_x87_output(extF80_roundToInt(ivp_x87_input(value), static_cast<softfloat_status_t *>(get_status())));
+    return ivp_x87_output(x87_state_round_int(&software(), ivp_x87_input(value)));
 }
 
 IVP_U_Float80 IVP_X87_Arithmetic::scale(const IVP_U_Float80 &value, const IVP_U_Float80 &exponent)
@@ -548,26 +478,19 @@ IVP_U_Float80 IVP_X87_Arithmetic::scale(const IVP_U_Float80 &value, const IVP_U_
 #if IVP_X87_ARITHMETIC == IVP_X87_HARD
     if(native_path) return ivp_x87_native_scale(value, exponent);
 #endif
-    return ivp_x87_output(extF80_scale(ivp_x87_input(value), ivp_x87_input(exponent),
-        static_cast<softfloat_status_t *>(get_status())));
+    return ivp_x87_output(x87_state_scale(&software(), ivp_x87_input(value), ivp_x87_input(exponent)));
 }
 
 // Constant loads round the internal constants according to RC, independently
 // of arithmetic precision, and do not raise the inexact-result flag.
 IVP_U_Float80 IVP_X87_Arithmetic::natural_logarithm_of_two() const
 {
-    const unsigned mode = static_cast<const softfloat_status_t *>(get_status())->softfloat_roundingMode;
-    const uint64_t significand = UINT64_C(0xb17217f7d1cf79ac) -
-        (mode == ROUND_DOWN || mode == ROUND_TO_ZERO);
-    return IVP_U_Float80::from_bits(0x3ffe, significand);
+    return ivp_x87_output(x87_ln2(context()));
 }
 
 IVP_U_Float80 IVP_X87_Arithmetic::logarithm2_of_e() const
 {
-    const unsigned mode = static_cast<const softfloat_status_t *>(get_status())->softfloat_roundingMode;
-    const uint64_t significand = UINT64_C(0xb8aa3b295c17f0bc) -
-        (mode == ROUND_DOWN || mode == ROUND_TO_ZERO);
-    return IVP_U_Float80::from_bits(0x3fff, significand);
+    return ivp_x87_output(x87_log2e(context()));
 }
 
 IVP_U_Float80 IVP_X87_Arithmetic::exponential(const IVP_U_Float80 &value)
