@@ -18,12 +18,11 @@ IVP_FLOAT IVP_Mindist_Minimize_Solver::calc_contact_center_projection(const IVP_
     const IVP_U_Point *b, const IVP_U_Float_Point *normal)
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    IVP_U_Float80 differences[3];
-    for (int i = 0; i < 3; ++i)
-        differences[i] = fp.subtract(fp.load(a->k[i]), fp.load(b->k[i]));
-    return fp.store_float(fp.add(fp.add(fp.multiply(differences[1], fp.load(normal->k[1])),
-        fp.multiply(differences[2], fp.load(normal->k[2]))), fp.multiply(differences[0], fp.load(normal->k[0]))));
+    return ivp_x87_evaluate<float>("contact center projection", [&](auto &fp, float &out) {
+        const auto difference = [&](int i) { return fp.subtract(fp.load(a->k[i]), fp.load(b->k[i])); };
+        out = fp.store_float(fp.add(fp.add(fp.multiply(difference(1), fp.load(normal->k[1])),
+            fp.multiply(difference(2), fp.load(normal->k[2]))), fp.multiply(difference(0), fp.load(normal->k[0]))));
+    });
 #else
     return static_cast<IVP_FLOAT>((a->k[1] - b->k[1]) * normal->k[1] +
         (a->k[2] - b->k[2]) * normal->k[2] + (a->k[0] - b->k[0]) * normal->k[0]);
