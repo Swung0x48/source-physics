@@ -66,10 +66,9 @@ protected:
 
 public:
     void calculate_speed_bounds(const IVP_Core *core0, const IVP_Core *core1);
-    void calculate_projected_speed(const IVP_U_Float_Point *plane, const IVP_Core *core0, const IVP_Core *core1,
-                                   IVP_U_Float80 *maximum_extended = 0);
-    bool collision_is_possible(const IVP_U_Float80 *maximum_extended, IVP_DOUBLE now, IVP_DOUBLE next,
-                               IVP_FLOAT length, IVP_FLOAT collision_distance) const;
+    // projected_center_speed and max_coll_speed; false: no collision at that speed before t_max
+    bool calculate_projected_speed(const IVP_U_Float_Point *plane, const IVP_Core *core0, const IVP_Core *core1,
+                                   IVP_FLOAT current_length, IVP_FLOAT collision_distance);
     static void init_mim_function_table();
 
     // get the next interesting event e.g. collision ....

@@ -1,0 +1,4 @@
+[submodule "third_party/libx87"]
+	path = third_party/libx87
+	url = https://github.com/Swung0x48/libx87.git
+	branch = bmmo

@@ -66,29 +66,38 @@ void IVP_Mindist_Event_Solver::calculate_speed_bounds(const IVP_Core *core0, con
 #endif
 }
 
-void IVP_Mindist_Event_Solver::calculate_projected_speed(const IVP_U_Float_Point *plane,
-                                                        const IVP_Core *core0, const IVP_Core *core1,
-                                                        IVP_U_Float80 *maximum_extended)
+bool IVP_Mindist_Event_Solver::calculate_projected_speed(const IVP_U_Float_Point *plane, const IVP_Core *core0,
+                                                        const IVP_Core *core1, IVP_FLOAT current_length,
+                                                        IVP_FLOAT collision_distance)
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_U_Float_Point *vectors[4] = { &core1->speed, &core0->speed,
-        &core0->rotation_axis_world_space, &core1->rotation_axis_world_space };
-    IVP_U_Float80 projections[4];
-    for (int i = 0; i < 4; ++i)
-        projections[i] = fp.add(fp.add(
-            fp.multiply(fp.load(plane->k[2]), fp.load(vectors[i]->k[2])),
-            fp.multiply(fp.load(plane->k[1]), fp.load(vectors[i]->k[1]))),
-            fp.multiply(fp.load(plane->k[0]), fp.load(vectors[i]->k[0])));
-    const IVP_U_Float80 projected = fp.subtract(projections[0], projections[1]);
-    projected_center_speed = fp.store_double(projected);
-    const IVP_U_Float80 rotation0 = fp.multiply(fp.square_root(fp.subtract(fp.load(1.001f),
-        fp.multiply(projections[2], projections[2]))), fp.load(core0->max_surface_rot_speed));
-    const IVP_U_Float80 rotation1 = fp.multiply(fp.square_root(fp.subtract(fp.load(1.001f),
-        fp.multiply(projections[3], projections[3]))), fp.load(core1->max_surface_rot_speed));
-    const IVP_U_Float80 max_coll_speed_extended = fp.add(projected, fp.add(rotation0, rotation1));
-    max_coll_speed = fp.store_double(max_coll_speed_extended);
-    if (maximum_extended) *maximum_extended = max_coll_speed_extended;
+    struct Speed { double center, maximum; int64_t possible; };
+    const Speed speed = ivp_x87_evaluate<Speed>("projected speed", [&](auto &fp, Speed &out) {
+        const auto along_plane = [&](const IVP_U_Float_Point &v) {
+            return ivp_x87_dot3(fp, fp.load(plane->k[2]), fp.load(v.k[2]), fp.load(plane->k[1]), fp.load(v.k[1]),
+                fp.load(plane->k[0]), fp.load(v.k[0]));
+        };
+        const auto rotation = [&](const IVP_Core *core) {
+            const auto axis = along_plane(core->rotation_axis_world_space);
+            return fp.multiply(fp.square_root(fp.subtract(fp.load(1.001f), fp.multiply(axis, axis))),
+                fp.load(core->max_surface_rot_speed));
+        };
+        const auto below = [&](const auto &a, const auto &b) {
+            const auto relation = fp.compare(a, b);
+            return relation == IVP_X87_Arithmetic::LESS || relation == IVP_X87_Arithmetic::UNORDERED;
+        };
+        const auto center = fp.subtract(along_plane(core1->speed), along_plane(core0->speed));
+        out.center = fp.store_double(center);
+        const auto rotation0 = rotation(core0);
+        const auto maximum = fp.add(center, fp.add(rotation0, rotation(core1)));
+        out.maximum = fp.store_double(maximum);
+        out.possible = !(below(maximum, fp.load(ivp_mindist_settings.speed_after_keeper_dist)) && below(maximum, fp.load(P_DOUBLE_EPS)))
+            && below(fp.load(current_length), fp.add(fp.multiply(fp.subtract(fp.load(t_max.get_time()), fp.load(t_now.get_time())), maximum),
+                fp.load(collision_distance)));
+    });
+    projected_center_speed = speed.center;
+    max_coll_speed = speed.maximum;
+    return speed.possible != 0;
 #else
     projected_center_speed=core1->speed.dot_product(plane)-core0->speed.dot_product(plane);
     IVP_DOUBLE rot0=plane->dot_product(&core0->rotation_axis_world_space);
@@ -98,25 +107,8 @@ void IVP_Mindist_Event_Solver::calculate_projected_speed(const IVP_U_Float_Point
     rot1*=rot1;
     rot1=IVP_Inline_Math::ivp_sqrtf(1.001f-rot1)*core1->max_surface_rot_speed;
     max_coll_speed=rot0+rot1+projected_center_speed;
-#endif
-}
-
-bool IVP_Mindist_Event_Solver::collision_is_possible(const IVP_U_Float80 *maximum_extended, IVP_DOUBLE now, IVP_DOUBLE next, IVP_FLOAT current_length, IVP_FLOAT collision_distance) const
-{
-#if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_X87_Arithmetic::Relation speed = fp.compare(*maximum_extended, fp.load(ivp_mindist_settings.speed_after_keeper_dist));
-    if (speed == IVP_X87_Arithmetic::LESS || speed == IVP_X87_Arithmetic::UNORDERED)
-    {
-        const IVP_X87_Arithmetic::Relation epsilon = fp.compare(*maximum_extended, fp.load(P_DOUBLE_EPS));
-        if (epsilon == IVP_X87_Arithmetic::LESS || epsilon == IVP_X87_Arithmetic::UNORDERED) return false;
-    }
-    const IVP_U_Float80 bound = fp.add(fp.multiply(fp.subtract(fp.load(next), fp.load(now)), *maximum_extended), fp.load(collision_distance));
-    const IVP_X87_Arithmetic::Relation relation = fp.compare(fp.load(current_length), bound);
-    return relation == IVP_X87_Arithmetic::LESS || relation == IVP_X87_Arithmetic::UNORDERED;
-#else
     if(max_coll_speed<ivp_mindist_settings.speed_after_keeper_dist && max_coll_speed<P_DOUBLE_EPS) return false;
-    return current_length<collision_distance+(next-now)*max_coll_speed;
+    return current_length<collision_distance+(t_max.get_time()-t_now.get_time())*max_coll_speed;
 #endif
 }
 
@@ -1111,11 +1103,6 @@ void IVP_Mindist::update_exact_mindist_events(IVP_BOOL allow_hull_conversion, IV
 
     // speed is speed toward each other
     IVP_Mindist_Event_Solver mim;
-    IVP_U_Float80 *maximum_extended = 0;
-#if IVP_ENABLE_X87_EMULATION
-    IVP_U_Float80 maximum_value;
-    maximum_extended = &maximum_value;
-#endif
     mim.calculate_speed_bounds(core0,core1);
 
     if (this->index != IVP_U_MINLIST_UNUSED)
@@ -1143,16 +1130,12 @@ void IVP_Mindist::update_exact_mindist_events(IVP_BOOL allow_hull_conversion, IV
         }
     }
 
-    {
-        mim.calculate_projected_speed(&contact_plane,core0,core1,maximum_extended);
-        mim.t_now = env->get_current_time();
-        mim.t_max = env->get_next_PSI_time();
-    }
+    mim.t_now = env->get_current_time();
+    mim.t_max = env->get_next_PSI_time();
 
     IVP_DOUBLE len = get_length();
 
-    if(!mim.collision_is_possible(maximum_extended,mim.t_now.get_time(),mim.t_max.get_time(),
-                                  static_cast<IVP_FLOAT>(len),static_cast<IVP_FLOAT>(get_coll_dist())))
+    if(!mim.calculate_projected_speed(&contact_plane,core0,core1,static_cast<IVP_FLOAT>(len),static_cast<IVP_FLOAT>(get_coll_dist())))
         return;
 
     IVP_IF(ivp_check_debug_mindist(this))
@@ -1377,40 +1360,48 @@ void IVP_Mindist::mindist_hull_limit_exceeded_event(IVP_HTIME hull_intrusion_val
         // (0x12470) with the time difference passed as a double; the halfspace
         // estimate in ST (float terms unrounded), stored as a double; the hull
         // updates add dist_factor * speed_i in ST before the float.
-        IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-        const IVP_U_Float80 now = fp.load(current_time.get_seconds());
-        IVP_U_Float80 c0[3], c1[3];
+        struct Estimate
         {
-            const IVP_U_Float80 dt0 = fp.round_double(fp.subtract(now, fp.load(core0->time_of_last_psi.get_seconds())));
-            const IVP_U_Float80 dt1 = fp.round_double(fp.subtract(now, fp.load(core1->time_of_last_psi.get_seconds())));
-            for (int i = 0; i < 3; ++i)
-            {
-                c0[i] = fp.round_double(fp.add(fp.multiply(fp.load(core0->delta_world_f_core_psis.k[i]), dt0), fp.load(core0->pos_world_f_core_last_psi.k[i])));
-                c1[i] = fp.round_double(fp.add(fp.multiply(fp.load(core1->delta_world_f_core_psis.k[i]), dt1), fp.load(core1->pos_world_f_core_last_psi.k[i])));
-            }
-        }
-        IVP_U_Float80 d[3];
-        for (int i = 0; i < 3; ++i)
-            d[i] = fp.round_double(fp.subtract(c0[i], c1[i]));
-        const IVP_U_Float80 eps = fp.load(P_DOUBLE_EPS);
-        const IVP_U_Float80 speed0 = fp.add(fp.add(fp.load(core0->max_surface_rot_speed), fp.load(core0->current_speed)), eps);
-        const IVP_U_Float80 speed1 = fp.add(fp.add(fp.load(core1->max_surface_rot_speed), fp.load(core1->current_speed)), eps);
-        const IVP_U_Float80 speed = fp.add(speed0, speed1);
-        const IVP_U_Float80 new_dot = fp.add(fp.add(fp.multiply(fp.load(contact_plane.k[1]), d[1]), fp.multiply(fp.load(contact_plane.k[2]), d[2])),
-                                             fp.multiply(fp.load(contact_plane.k[0]), d[0]));
-        const IVP_U_Float80 sum_angular = fp.add(m0->get_angular_hull_time_x87(fp, now), m1->get_angular_hull_time_x87(fp, now));
-        const IVP_U_Float80 estimated = fp.add(fp.subtract(fp.subtract(fp.load(this->get_length()), fp.subtract(sum_angular, fp.load(this->sum_angular_hull_time))),
-                                                           fp.subtract(fp.load(contact_dot_diff_center), new_dot)), fp.load(hull_intrusion_value));
-        const IVP_DOUBLE estimated_distance = fp.store_double(estimated);
-        const IVP_U_Float80 limit = fp.multiply(fp.multiply(fp.load(obj0->get_environment()->get_delta_PSI_time()), speed), fp.load(6.0));
-        if (fp.compare(estimated, limit) == IVP_X87_Arithmetic::GREATER)
+            double sum_angular;
+            float dot, length, key0, key1;
+            int64_t far_enough;
+        };
+        const Estimate estimate = ivp_x87_evaluate<Estimate>("hull limit", [&](auto &fp, Estimate &out) {
+            const auto now = fp.load(current_time.get_seconds());
+            const auto center = [&](const IVP_Core *core, const auto &dt, int i) {
+                return fp.round_double(fp.add(fp.multiply(fp.load(core->delta_world_f_core_psis.k[i]), dt), fp.load(core->pos_world_f_core_last_psi.k[i])));
+            };
+            const auto dt0 = fp.round_double(fp.subtract(now, fp.load(core0->time_of_last_psi.get_seconds())));
+            const auto dt1 = fp.round_double(fp.subtract(now, fp.load(core1->time_of_last_psi.get_seconds())));
+            const auto dx = fp.round_double(fp.subtract(center(core0, dt0, 0), center(core1, dt1, 0)));
+            const auto dy = fp.round_double(fp.subtract(center(core0, dt0, 1), center(core1, dt1, 1)));
+            const auto dz = fp.round_double(fp.subtract(center(core0, dt0, 2), center(core1, dt1, 2)));
+            const auto eps = fp.load(P_DOUBLE_EPS);
+            const auto speed0 = fp.add(fp.add(fp.load(core0->max_surface_rot_speed), fp.load(core0->current_speed)), eps);
+            const auto speed1 = fp.add(fp.add(fp.load(core1->max_surface_rot_speed), fp.load(core1->current_speed)), eps);
+            const auto speed = fp.add(speed0, speed1);
+            const auto new_dot = ivp_x87_dot3(fp, fp.load(contact_plane.k[1]), dy, fp.load(contact_plane.k[2]), dz, fp.load(contact_plane.k[0]), dx);
+            const auto sum_angular = fp.add(m0->get_angular_hull_time_x87(fp, now), m1->get_angular_hull_time_x87(fp, now));
+            const auto estimated = fp.add(fp.subtract(fp.subtract(fp.load(this->get_length()), fp.subtract(sum_angular, fp.load(this->sum_angular_hull_time))),
+                                                      fp.subtract(fp.load(contact_dot_diff_center), new_dot)), fp.load(hull_intrusion_value));
+            const auto limit = fp.multiply(fp.multiply(fp.load(obj0->get_environment()->get_delta_PSI_time()), speed), fp.load(6.0));
+            if (fp.compare(estimated, limit) != IVP_X87_Arithmetic::GREATER) return;
+            const auto estimated_distance = fp.round_double(estimated);
+            out.sum_angular = fp.store_double(sum_angular);
+            out.dot = fp.store_float(new_dot);
+            out.length = fp.store_float(fp.subtract(estimated_distance, fp.load(hull_intrusion_value)));
+            const auto dist_factor = fp.round_double(fp.divide(estimated_distance, speed));
+            out.key0 = m0->get_synapse_key_x87(fp, now, fp.multiply(dist_factor, fp.round_double(speed0)));
+            out.key1 = m1->get_synapse_key_x87(fp, now, fp.multiply(dist_factor, fp.round_double(speed1)));
+            out.far_enough = 1;
+        });
+        if (estimate.far_enough)
         {
-            this->sum_angular_hull_time = fp.store_double(sum_angular);
-            this->contact_dot_diff_center = fp.store_float(new_dot);
-            this->len_numerator = fp.store_float(fp.subtract(fp.load(estimated_distance), fp.load(hull_intrusion_value)));
-            const IVP_U_Float80 dist_factor = fp.round_double(fp.divide(fp.load(estimated_distance), speed));
-            m0->update_synapse_x87(fp, syn0, current_time, fp.multiply(dist_factor, fp.round_double(speed0)));
-            m1->update_synapse_x87(fp, syn1, current_time, fp.multiply(dist_factor, fp.round_double(speed1)));
+            this->sum_angular_hull_time = estimate.sum_angular;
+            this->contact_dot_diff_center = estimate.dot;
+            this->len_numerator = estimate.length;
+            m0->update_synapse_key(syn0, estimate.key0);
+            m1->update_synapse_key(syn1, estimate.key1);
             return;
         }
     }

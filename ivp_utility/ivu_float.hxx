@@ -7,6 +7,7 @@
 #include <ivu_linear.hxx>
 #if IVP_ENABLE_X87_EMULATION
 #include <ivu_x87.hxx>
+#include <ivu_x87_certified.hxx>
 #endif
 
 template <class TBitLayout, class TValue>
@@ -139,6 +140,13 @@ public:
     {
         return isqrt_extended(fp, fp.load(square), resolution_steps);
     }
+#if IVP_X87_CERTIFICATES
+    template <class V>
+    static IVP_X87_Pair isqrt_extended(IVP_X87_Certified &fp, const V &square, int resolution_steps)
+    {
+        return fp.inverse_root(square, resolution_steps);
+    }
+#endif
 #endif
 #if defined(PSXII)
     /// Calculates the dot product of the calling vector with v.
@@ -186,8 +194,7 @@ public:
     static double isqrt(double square, int resolution_steps)
     {
 #if IVP_ENABLE_X87_EMULATION
-        IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-        return fp.return_double(isqrt_extended(fp, square, resolution_steps));
+        return ivp_x87_evaluate_returned("isqrt", [&](auto &fp) { return isqrt_extended(fp, fp.load(square), resolution_steps); });
 #else
         IVP_ASSERT(IVP_Inline_Math::fabsd(square) > 0.0f);
         p_double_ieee ie = ivp_bit_cast_layout<p_double_ieee>(square);

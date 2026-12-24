@@ -32,8 +32,10 @@ cmake --build build --config Release
 - Contact, collision, mass integration, controller and solver algorithms remain
   in their existing subsystem files. Local helpers share repeated calculations
   within those subsystems.
-- `third_party/softfloat` embeds the pinned integer numerical sources and their
-  licenses. The source manifest records the unmodified upstream files.
+- `third_party/libx87` computes every x87 operation in software. A target
+  `libx87::x87` that the including project already has is used instead.
+- `third_party/softfloat` embeds pinned integer numerical sources that only the
+  numerical tests use, to compare with.
 
 ## Values, rounding and control
 
@@ -47,12 +49,10 @@ status. Operations allocate no memory. `load` converts an input exactly;
 Keep a register-width intermediate as `IVP_U_Float80` when a later comparison or
 operation uses it. Return it explicitly across internal numerical calls.
 
-With 64-bit precision and nearest-even rounding, `load`, `store_float`,
-`store_double`, `add`, `subtract`, `multiply` and `divide` evaluate normal and
-zero operands inline with integer arithmetic (`ivu_x87_fast.hxx`) when the
-result is normal or zero. Every other case, precision and rounding uses the
-SoftFloat implementation. Both paths produce the same values and exception
-flags; `tests/numerics/x87_fast_path_test.cxx` compares them.
+The software operations are libx87's `x87_state_t` operations; the class only
+gives them its names and types. `tests/numerics/x87_fast_path_test.cxx` compares
+values and exception flags with the vendored SoftFloat. The transcendental
+instructions follow Intel processors.
 
 With `IVP_X87_ARITHMETIC=HARD`, the same operations, `square_root`,
 `round_integer` and `scale` run on the host x87 while the executing FPU also
@@ -86,6 +86,131 @@ speed through `get_push_speed_penetration_extended`. Custom managers inherit an
 adapter to the existing float-valued virtual function. A custom manager can
 override the extended query when it needs to supply a wider result. The default
 environment creates the built-in gravity manager through `create_default`.
+
+## Certified double arithmetic
+
+With `SOFT` on a 64-bit target the frequently used sequences run in ordinary
+double arithmetic first, together with a bound on the distance from the value
+the model would have, and each store, spill or comparison is taken only when
+every number within the bound gives the same answer. Otherwise the whole
+sequence (in a row operation, the one element) is discarded and evaluated by
+`IVP_X87_Arithmetic`. The results are the model's in every case. The CMake
+setting `IVP_X87_CERTIFICATES` selects `OFF`, `ON` (the default), `COUNT` (calls
+and fallbacks per place) or `CHECK` (both ways for every call, abort on the
+first difference); `COUNT` and `CHECK` are for single-threaded tests.
+
+`ivu_x87_certified.hxx` holds the arithmetic. A sequence is written once, as a
+generic function of its arithmetic, and `ivp_x87_evaluate` runs it.
+
+### Bounds
+
+`u` is 2^-64: the model rounds each operation to 64 significant bits, by at most
+`u` of the result. A value is held as `hi + lo` and `error`, and the model's
+value lies within `error * (1 + 2^-20)` of `hi + lo`.
+
+- **Product, sum.** The exact product (Dekker) or sum (Knuth) of two doubles is a
+  pair of doubles without error. The operation adds the errors of its operands
+  (a product scales them) and one rounding of the model. That rounding is at
+  most `u |hi|`, and also at most the distance to any number of 64 bits, for
+  which `hi` serves: `|lo| + error`. So an exact result keeps error 0. The
+  roundings of `lo` itself are 2^-53 of `lo`, which is at most 2^14 errors: they
+  are inside the factor `1 + 2^-20`.
+- **Sums of products of floats.** A product of two floats is a double. Their sums
+  follow `lo` exactly; the closer 64-bit number `hi + grid`, `grid` being `lo`
+  cut to 2^-62 of `hi`, bounds the model's rounding.
+- **Three or four products** (`dot3`, `dot4`). One bound for the whole sum: `u`
+  times the sizes of all products and partial sums, three products and two sums
+  or four and three. The model's roundings are also bounded by the rests of the
+  products and sums. With `r` the rests and each rounding at most the distance
+  to the double beside it, three products give at most 7 times the rests and
+  four at most 15; 8 and 16 are used.
+- **Quotient, square root.** One correction step from the double result, the
+  operands' errors carried through the derivative, one rounding of the model.
+- **Inverse square root** (`isqrt`, two or three Newton steps in extended
+  arithmetic). The last step computes `r (1 + c)`, `c = 1/2 - (s/2) r r`. Two
+  roundings on a number near 1/2, the rounding of `1 + c` and the final product
+  give 3 `u` (`c` itself is a difference of close numbers and exact); 3.01 is
+  used. What the iteration leaves after two steps is not a rounding: it is
+  computed from the seed, which depends on the high word of the square alone.
+  An error of the square enters with half its relative size (0.51 is used). A
+  square whose error could change that word, or fewer than two steps, is left
+  to the model.
+- **Sine** below 1/4, where the model uses one polynomial, `a + a F(a^2)`, without
+  its table and without reducing the angle. The certified value is the same
+  polynomial with the model's coefficients, so only roundings separate the two:
+  the model's inside `F` count for little because `|F|` is below 1/90, its
+  closing one is `u`. 1.8 `u` is used. The polynomial's slope is at most 1: an
+  error of the angle passes unchanged. Larger angles go to the model.
+- **Arctangent** of `(x, y)`. The model's choices (which operand is larger, which
+  of 33 table entries, which of two polynomials) need not be repeated: both
+  sides are bounded against the true angle, the model with the errors of its
+  table, of its polynomials and of its `pi`, and 4.7 `u` covers both. `asin` and
+  `acos` are the arctangent of a certified root, rounded once as a double like
+  the runtime's.
+- **A product before a cancellation** (`multiply_exactly`). The exact product is
+  known, so the model's rounded one can be made: the rest cut to a multiple of
+  the last of 64 bits, ties to even. It has error 0, and `1 - c c` with `c`
+  near 1 keeps its precision.
+- **Store as a double.** `hi` is the nearest double to `hi + lo`. The store is
+  decided when adding `lo + error` and `lo - error` to `hi` both give `hi`. The
+  model's value has 64 bits, so one that lies beyond the tie lies beyond it by
+  at least 2^-64 of `hi`, more than the roundings in this test.
+- **Store as a float.** Rounding is monotonic: when both ends of the interval,
+  widened by 2^-52 of `hi`, give one float, every value between does. An
+  interval that contains zero is not decided (the sign of a zero result).
+- **Comparison.** Decided when the difference exceeds its bound, or is exactly
+  zero.
+
+### Exact roundings
+
+A bound decides nothing in two cases that the engine's data has all the time.
+Numbers of few bits give sums that end exactly between two doubles, and where
+nearly everything cancels (the pivot column of an elimination) the first
+operations' roundings are the result. Where a place has many of them, the
+product before the sum is rounded as the model rounds it
+(`ivp_x87_multiply_exactly`), the sum follows its parts exactly, and the
+difference of two floats is taken as one double where that is exact
+(`ivp_x87_exact_difference`, undecided otherwise). Doing this for every
+operation of a sequence decides nearly everything, but costs more than the model.
+
+### Range
+
+A loaded double is zero or between 2^-190 and 2^121 in size; others go to the
+model, as do NaNs. A product of extended values below 2^-900 that is not zero is
+undecided. No product, rest or bound then underflows or overflows.
+
+### Rows of the solver
+
+`ivu_x87_rows.cxx` computes `to += factor * from` and `row *= 1 / divisor` four
+elements at a time with AVX2 and FMA, detected at run time, or two at a time with
+NEON, and otherwise one at a time in portable code. The formulas are the ones
+above; the fused operation only produces the rest of a product, which is exact
+either way. (`a * b + c` fused to one rounding would not be the model's result: the
+model rounds the product, the sum and the store.) The elimination of the dense
+solver is the same operation with the products rounded exactly, because its pivot
+column cancels to the rounding of the product.
+
+### Conditions
+
+The object's control selects 64-bit precision and nearest rounding (checked per
+call). The compiler keeps the order of operations and does not contract
+`a * b + c`: no fast-math (checked), `-ffp-contract=off` with GCC and Clang. The
+thread's SSE or NEON control word is the default one, nearest rounding without
+flushing to zero, as all other double arithmetic of the library expects; this
+is not checked. The object's exception flags are not raised by a certified
+sequence; the library does not read them.
+
+`tests/numerics/x87_certified_test.cxx` compares every kind of sequence with the
+model on random operands, on constructed ones at and beside ties, with
+cancellation, near the ends of the range, and on special values. For the sine and
+the arctangent it also measures the distance between the model and the certified
+value and requires it to stay inside the bound. Their bounds are computed by
+`tools/x87_trig_bounds.py` in exact rational arithmetic from the constants in
+`third_party`; the script fails when a bound or a constant in the header is not
+what it derives. The other derivations above were made by hand and are not
+machine-checked. The factors 8 and 16 of
+the rests are one part the test cannot falsify: a sum with rests that small is
+decided the same way with a smaller factor.
 
 ## Compilation
 

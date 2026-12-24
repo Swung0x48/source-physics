@@ -255,27 +255,23 @@ void IVP_Compact_Ledge_Solver::calc_radius_to_given_center(const IVP_Compact_Sur
 static void ivp_transform_collision_point(const IVP_U_Float_Point *point,
     const IVP_U_Matrix *forward, const IVP_U_Matrix *inverse, IVP_U_Point *output)
 {
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    IVP_U_Float80 translated[3];
-    const IVP_U_Float80 p[3] = {fp.load(point->k[0]), fp.load(point->k[1]), fp.load(point->k[2])}; // exact, once
+    const IVP_X87_Vector<double> result = ivp_x87_evaluate<IVP_X87_Vector<double> >("collision point", [&](auto &fp, IVP_X87_Vector<double> &out) {
+        const auto x = fp.load(point->k[0]), y = fp.load(point->k[1]), z = fp.load(point->k[2]);
+        const auto product = [&](int row, int col, const auto &factor) { return fp.multiply(fp.load(forward->get_elem(row, col)), factor); };
+        const auto translate = [&](int row, const auto &sum) {
+            return fp.subtract(fp.round_double(fp.add(sum, fp.load(forward->vv.k[row]))), fp.load(inverse->vv.k[row]));
+        };
+        const auto spilled = [&](int row) {
+            return fp.add(product(row, 2, z), fp.round_double(fp.add(product(row, 1, y), fp.round_double(product(row, 0, x)))));
+        };
+        const auto x_translated = translate(0, spilled(0)), y_translated = translate(1, spilled(1));
+        const auto z_translated = translate(2, fp.add(product(2, 2, z), fp.add(product(2, 1, y), product(2, 0, x))));
+        for (int axis = 0; axis < 3; ++axis)
+            out.k[axis] = fp.store_double(ivp_x87_dot3(fp, fp.load(inverse->get_elem(2, axis)), z_translated,
+                fp.load(inverse->get_elem(1, axis)), y_translated, fp.load(inverse->get_elem(0, axis)), x_translated));
+    });
     for (int axis = 0; axis < 3; ++axis)
-    {
-        IVP_U_Float80 sum = fp.multiply(fp.load(forward->get_elem(axis, 0)), p[0]);
-        if (axis != 2) sum = fp.round_double(sum);
-        sum = fp.add(fp.multiply(fp.load(forward->get_elem(axis, 1)), p[1]), sum);
-        if (axis != 2) sum = fp.round_double(sum);
-        sum = fp.add(fp.multiply(fp.load(forward->get_elem(axis, 2)), p[2]), sum);
-        const IVP_DOUBLE world = fp.store_double(fp.add(sum, fp.load(forward->vv.k[axis])));
-        translated[axis] = fp.subtract(fp.load(world), fp.load(inverse->vv.k[axis]));
-    }
-    for (int axis = 0; axis < 3; ++axis)
-    {
-        const IVP_U_Float80 projection = fp.add(fp.add(
-            fp.multiply(fp.load(inverse->get_elem(2, axis)), translated[2]),
-            fp.multiply(fp.load(inverse->get_elem(1, axis)), translated[1])),
-            fp.multiply(fp.load(inverse->get_elem(0, axis)), translated[0]));
-        output->k[axis] = fp.store_double(projection);
-    }
+        output->k[axis] = result.k[axis];
 }
 #endif
 
@@ -364,16 +360,20 @@ void IVP_Compact_Ledge_Solver::calc_unscaled_s_val_K_space(const IVP_Compact_Led
     {
         // Retail RVA 0x20A10: d0 stays extended, d1 is stored as doubles;
         // both projections sum (z, y, x) in ST and are stored as floats.
-        IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-        IVP_U_Float80 d[3], d0[3], d1[3];
-        for (int i = 0; i < 3; ++i)
+        struct Checks
         {
-            d[i] = fp.subtract(fp.load(p1->k[i]), fp.load(p0->k[i]));
-            d0[i] = fp.subtract(fp.load(p0->k[i]), fp.load(p_object->k[i]));
-            d1[i] = fp.round_double(fp.subtract(fp.load(p1->k[i]), fp.load(p_object->k[i])));
-        }
-        result->checks[0] = fp.store_float(fp.negate(fp.add(fp.add(fp.multiply(d[2], d0[2]), fp.multiply(d[1], d0[1])), fp.multiply(d0[0], d[0]))));
-        result->checks[1] = fp.store_float(fp.add(fp.add(fp.multiply(d[2], d1[2]), fp.multiply(d[1], d1[1])), fp.multiply(d1[0], d[0])));
+            float k[2];
+        };
+        const Checks checks = ivp_x87_evaluate<Checks>("s values", [&](auto &fp, Checks &out) {
+            const auto edge_vector = [&](int i) { return fp.subtract(fp.load(p1->k[i]), fp.load(p0->k[i])); };
+            const auto from_start = [&](int i) { return fp.subtract(fp.load(p0->k[i]), fp.load(p_object->k[i])); };
+            const auto from_end = [&](int i) { return fp.round_double(fp.subtract(fp.load(p1->k[i]), fp.load(p_object->k[i]))); };
+            const auto dx = edge_vector(0), dy = edge_vector(1), dz = edge_vector(2);
+            out.k[0] = fp.store_float(fp.negate(ivp_x87_dot3(fp, dz, from_start(2), dy, from_start(1), dx, from_start(0))));
+            out.k[1] = fp.store_float(ivp_x87_dot3(fp, dz, from_end(2), dy, from_end(1), dx, from_end(0)));
+        });
+        result->checks[0] = checks.k[0];
+        result->checks[1] = checks.k[1];
         return;
     }
 #endif
@@ -478,28 +478,36 @@ void IVP_Compact_Ledge_Solver::calc_unscaled_qr_vals_F_space(const IVP_Compact_L
     // offset, Det, sq and sr are stored as doubles, each summed in ST in
     // this order; q and r stay extended into the float checks.
     {
-        IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-        IVP_U_Float80 Q[3], R[3], P[3];
-        for (int i = 0; i < 3; ++i)
+        struct Values
         {
-            const IVP_U_Float80 next = fp.load(tp_next->k[i]); // exact, once
-            Q[i] = fp.subtract(fp.load(tp->k[i]), next);
-            R[i] = fp.subtract(fp.load(tp_prev->k[i]), next);
-            P[i] = fp.round_double(fp.subtract(fp.load(p_object->k[i]), next));
-        }
-        const IVP_U_Float80 QQ = fp.round_double(fp.add(fp.add(fp.multiply(Q[2], Q[2]), fp.multiply(Q[0], Q[0])), fp.multiply(Q[1], Q[1])));
-        const IVP_U_Float80 RR = fp.round_double(fp.add(fp.add(fp.multiply(R[2], R[2]), fp.multiply(R[1], R[1])), fp.multiply(R[0], R[0])));
-        const IVP_U_Float80 QR = fp.round_double(fp.add(fp.add(fp.multiply(R[2], Q[2]), fp.multiply(R[1], Q[1])), fp.multiply(R[0], Q[0])));
-        const IVP_U_Float80 Det = fp.round_double(fp.subtract(fp.multiply(RR, QQ), fp.multiply(QR, QR)));
-        const IVP_U_Float80 sq = fp.round_double(fp.add(fp.add(fp.multiply(P[2], Q[2]), fp.multiply(P[1], Q[1])), fp.multiply(P[0], Q[0])));
-        const IVP_U_Float80 sr = fp.round_double(fp.add(fp.add(fp.multiply(P[2], R[2]), fp.multiply(P[1], R[1])), fp.multiply(P[0], R[0])));
-        const IVP_U_Float80 q = fp.subtract(fp.multiply(sq, RR), fp.multiply(sr, QR));
-        const IVP_U_Float80 r = fp.subtract(fp.multiply(sr, QQ), fp.multiply(sq, QR));
-        result->scale = fp.store_float(Det);
+            float scale, r, rest, q;
+        };
+        const Values values = ivp_x87_evaluate<Values>("qr values", [&](auto &fp, Values &out) {
+            const auto x = fp.load(tp_next->k[0]), y = fp.load(tp_next->k[1]), z = fp.load(tp_next->k[2]);
+            const auto Qx = ivp_x87_exact_difference(fp, fp.load(tp->k[0]), x), Qy = ivp_x87_exact_difference(fp, fp.load(tp->k[1]), y),
+                Qz = ivp_x87_exact_difference(fp, fp.load(tp->k[2]), z);
+            const auto Rx = ivp_x87_exact_difference(fp, fp.load(tp_prev->k[0]), x), Ry = ivp_x87_exact_difference(fp, fp.load(tp_prev->k[1]), y),
+                Rz = ivp_x87_exact_difference(fp, fp.load(tp_prev->k[2]), z);
+            const auto Px = fp.round_double(fp.subtract(fp.load(p_object->k[0]), x)), Py = fp.round_double(fp.subtract(fp.load(p_object->k[1]), y)),
+                Pz = fp.round_double(fp.subtract(fp.load(p_object->k[2]), z));
+            const auto QQ = fp.round_double(ivp_x87_dot3(fp, Qz, Qz, Qx, Qx, Qy, Qy));
+            const auto RR = fp.round_double(ivp_x87_dot3(fp, Rz, Rz, Ry, Ry, Rx, Rx));
+            const auto QR = fp.round_double(ivp_x87_dot3(fp, Rz, Qz, Ry, Qy, Rx, Qx));
+            const auto Det = fp.round_double(fp.subtract(ivp_x87_multiply_exactly(fp, RR, QQ), ivp_x87_multiply_exactly(fp, QR, QR)));
+            const auto sq = fp.round_double(ivp_x87_dot3(fp, Pz, Qz, Py, Qy, Px, Qx));
+            const auto sr = fp.round_double(ivp_x87_dot3(fp, Pz, Rz, Py, Ry, Px, Rx));
+            const auto q = fp.subtract(ivp_x87_multiply_exactly(fp, sq, RR), ivp_x87_multiply_exactly(fp, sr, QR));
+            const auto r = fp.subtract(ivp_x87_multiply_exactly(fp, sr, QQ), ivp_x87_multiply_exactly(fp, sq, QR));
+            out.scale = fp.store_float(Det);
+            out.r = fp.store_float(r);
+            out.rest = fp.store_float(fp.subtract(fp.subtract(Det, q), r));
+            out.q = fp.store_float(q);
+        });
+        result->scale = values.scale;
         char *res = (char *)&result->checks[0];
-        ((IVP_FLOAT *)(res + ivp_uqr_mod_table[this_edge_index]))[0] = fp.store_float(r);
-        ((IVP_FLOAT *)(res + ivp_uqr_mod_table[this_edge_index + 1]))[0] = fp.store_float(fp.subtract(fp.subtract(Det, q), r));
-        ((IVP_FLOAT *)(res + ivp_uqr_mod_table[this_edge_index + 2]))[0] = fp.store_float(q);
+        ((IVP_FLOAT *)(res + ivp_uqr_mod_table[this_edge_index]))[0] = values.r;
+        ((IVP_FLOAT *)(res + ivp_uqr_mod_table[this_edge_index + 1]))[0] = values.rest;
+        ((IVP_FLOAT *)(res + ivp_uqr_mod_table[this_edge_index + 2]))[0] = values.q;
         return;
     }
 #endif
@@ -541,37 +549,38 @@ void IVP_Compact_Ledge_Solver::calc_unscaled_qr_vals_F_space(const IVP_Compact_L
 // Retail RVA 0x21420: v = p1 - p0 stored as doubles (0x21473-0x21489), w = P - p0 (x, y stored as doubles,
 // z extended); the cross product's x and z are stored as doubles, its y stays extended; the edge e = p0 - p1 is
 // stored as doubles again (0x214E5-0x214F9); times 1 / ((ez^2 + ex^2) + ey^2) with no zero test, returned in ST.
-static IVP_U_Float80 ivp_quad_dist_edge_to_point_extended(IVP_X87_Arithmetic &fp, const IVP_U_Float_Point *p0,
+template <class Fp>
+static IVP_X87_FORCEINLINE typename IVP_X87_Wide<Fp>::type ivp_quad_dist_edge_to_point_extended(Fp &fp, const IVP_U_Float_Point *p0,
                                                           const IVP_U_Float_Point *p1, const IVP_U_Point *object_pos)
 {
-    IVP_U_Float80 v[3], e[3];
-    for (int i = 0; i < 3; ++i)
-    {
-        v[i] = fp.round_double(fp.subtract(fp.load(p1->k[i]), fp.load(p0->k[i])));
-        e[i] = fp.round_double(fp.subtract(fp.load(p0->k[i]), fp.load(p1->k[i])));
-    }
-    const IVP_U_Float80 wx = fp.round_double(fp.subtract(fp.load(object_pos->k[0]), fp.load(p0->k[0])));
-    const IVP_U_Float80 wy = fp.round_double(fp.subtract(fp.load(object_pos->k[1]), fp.load(p0->k[1])));
-    const IVP_U_Float80 wz = fp.subtract(fp.load(object_pos->k[2]), fp.load(p0->k[2]));
-    const IVP_U_Float80 cx = fp.round_double(fp.subtract(fp.multiply(wy, v[2]), fp.multiply(wz, v[1])));
-    const IVP_U_Float80 cy = fp.subtract(fp.multiply(wz, v[0]), fp.multiply(wx, v[2]));
-    const IVP_U_Float80 cz = fp.round_double(fp.subtract(fp.multiply(wx, v[1]), fp.multiply(wy, v[0])));
-    const IVP_U_Float80 edge_ql = fp.add(fp.add(fp.multiply(e[2], e[2]), fp.multiply(e[0], e[0])), fp.multiply(e[1], e[1]));
+    const auto x0 = fp.load(p0->k[0]), y0 = fp.load(p0->k[1]), z0 = fp.load(p0->k[2]);
+    const auto x1 = fp.load(p1->k[0]), y1 = fp.load(p1->k[1]), z1 = fp.load(p1->k[2]);
+    const auto vx = fp.round_double(fp.subtract(x1, x0)), vy = fp.round_double(fp.subtract(y1, y0)), vz = fp.round_double(fp.subtract(z1, z0));
+    const auto ex = fp.round_double(fp.subtract(x0, x1)), ey = fp.round_double(fp.subtract(y0, y1)), ez = fp.round_double(fp.subtract(z0, z1));
+    const auto wx = fp.round_double(fp.subtract(fp.load(object_pos->k[0]), x0));
+    const auto wy = fp.round_double(fp.subtract(fp.load(object_pos->k[1]), y0));
+    const auto wz = fp.subtract(fp.load(object_pos->k[2]), z0);
+    const auto cx = fp.round_double(fp.subtract(fp.multiply(wy, vz), fp.multiply(wz, vy)));
+    const auto cy = fp.subtract(fp.multiply(wz, vx), fp.multiply(wx, vz));
+    const auto cz = fp.round_double(fp.subtract(fp.multiply(wx, vy), fp.multiply(wy, vx)));
+    const auto edge_ql = ivp_x87_dot3(fp, ez, ez, ex, ex, ey, ey);
     return fp.multiply(fp.add(fp.add(fp.multiply(cz, cz), fp.multiply(cy, cy)), fp.multiply(cx, cx)),
                        fp.divide(fp.load(1.0), edge_ql));
 }
 
 // Retail RVA 0x216F0: the offsets and (z*z + y*y) + x*x in ST, returned there.
-static IVP_U_Float80 ivp_qlen_PP_extended(IVP_X87_Arithmetic &fp, const IVP_U_Float_Point *P_os, const IVP_U_Point *P_Pos)
+template <class Fp>
+static IVP_X87_FORCEINLINE typename IVP_X87_Wide<Fp>::type ivp_qlen_PP_extended(Fp &fp, const IVP_U_Float_Point *P_os, const IVP_U_Point *P_Pos)
 {
-    IVP_U_Float80 d[3];
-    for (int i = 0; i < 3; ++i)
-        d[i] = fp.subtract(fp.load(P_Pos->k[i]), fp.load(P_os->k[i]));
-    return fp.add(fp.add(fp.multiply(d[2], d[2]), fp.multiply(d[1], d[1])), fp.multiply(d[0], d[0]));
+    const auto x = fp.subtract(fp.load(P_Pos->k[0]), fp.load(P_os->k[0]));
+    const auto y = fp.subtract(fp.load(P_Pos->k[1]), fp.load(P_os->k[1]));
+    const auto z = fp.subtract(fp.load(P_Pos->k[2]), fp.load(P_os->k[2]));
+    return ivp_x87_dot3(fp, z, z, y, y, x, x);
 }
 
 // Retail RVA 0x21740: the callee's ST0 is returned as is; the point side is chosen by fcomp 0.0f / test ah,1 (C0).
-static IVP_U_Float80 ivp_qlen_PK_extended(IVP_X87_Arithmetic &fp, const IVP_U_Point *P_in_K_space, const IVP_Compact_Ledge *K_ledge,
+template <class Fp>
+static typename IVP_X87_Wide<Fp>::type ivp_qlen_PK_extended(Fp &fp, const IVP_U_Point *P_in_K_space, const IVP_Compact_Ledge *K_ledge,
                                           const IVP_Compact_Edge *K)
 {
     IVP_Unscaled_S_Result sr;
@@ -584,18 +593,17 @@ static IVP_U_Float80 ivp_qlen_PK_extended(IVP_X87_Arithmetic &fp, const IVP_U_Po
 }
 
 // Retail RVA 0x20DA0: the quad length (x, y, z), both projections (z, y, x) and (a - b)^2 / quad all in ST.
-static IVP_U_Float80 ivp_kk_quad_distance_extended(IVP_X87_Arithmetic &fp, const IVP_KK_Input &kkin)
+template <class Fp>
+static typename IVP_X87_Wide<Fp>::type ivp_kk_quad_distance_extended(Fp &fp, const IVP_KK_Input &kkin)
 {
     const IVP_U_Point &c = kkin.cross_KL_Los;
-    const IVP_U_Float80 quad_dist = fp.add(fp.add(fp.multiply(fp.load(c.k[0]), fp.load(c.k[0])),
-        fp.multiply(fp.load(c.k[1]), fp.load(c.k[1]))), fp.multiply(fp.load(c.k[2]), fp.load(c.k[2])));
+    const auto cx = fp.load(c.k[0]), cy = fp.load(c.k[1]), cz = fp.load(c.k[2]);
+    const auto quad_dist = ivp_x87_dot3(fp, cx, cx, cy, cy, cz, cz);
     if (fp.compare(quad_dist, fp.load(P_DOUBLE_RES * P_DOUBLE_RES)) != IVP_X87_Arithmetic::GREATER)
         return ivp_qlen_PK_extended(fp, &kkin.K_Los[0], kkin.L->get_compact_ledge(), kkin.L);
-    const IVP_U_Float80 a = fp.add(fp.add(fp.multiply(fp.load(kkin.K_Los[0].k[2]), fp.load(c.k[2])),
-        fp.multiply(fp.load(kkin.K_Los[0].k[1]), fp.load(c.k[1]))), fp.multiply(fp.load(kkin.K_Los[0].k[0]), fp.load(c.k[0])));
-    const IVP_U_Float80 b = fp.add(fp.add(fp.multiply(fp.load(kkin.L_Los[0]->k[2]), fp.load(c.k[2])),
-        fp.multiply(fp.load(kkin.L_Los[0]->k[1]), fp.load(c.k[1]))), fp.multiply(fp.load(kkin.L_Los[0]->k[0]), fp.load(c.k[0])));
-    const IVP_U_Float80 diff = fp.subtract(a, b);
+    const auto a = ivp_x87_dot3(fp, fp.load(kkin.K_Los[0].k[2]), cz, fp.load(kkin.K_Los[0].k[1]), cy, fp.load(kkin.K_Los[0].k[0]), cx);
+    const auto b = ivp_x87_dot3(fp, fp.load(kkin.L_Los[0]->k[2]), cz, fp.load(kkin.L_Los[0]->k[1]), cy, fp.load(kkin.L_Los[0]->k[0]), cx);
+    const auto diff = fp.subtract(a, b);
     return fp.divide(fp.multiply(diff, diff), quad_dist);
 }
 #endif
@@ -631,8 +639,7 @@ IVP_DOUBLE IVP_KK_Input::calc_quad_distance_edge_edge()
 {
 #if IVP_ENABLE_X87_EMULATION
     {
-        IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-        return fp.return_double(ivp_kk_quad_distance_extended(fp, *this));
+        return ivp_x87_evaluate_returned("edge-edge distance", [&](auto &fp) { return ivp_kk_quad_distance_extended(fp, *this); });
     }
 #endif
     IVP_DOUBLE quad_dist = cross_KL_Los.quad_length();
@@ -775,19 +782,17 @@ void IVP_Compact_Ledge_Solver::calc_hesse_vec_object_not_normized(const IVP_Comp
     // Retail RVA 0x21280: the edge p2 - p0 is stored as doubles and reloaded, the edge p1 - p0 stays on the x87
     // stack (a float difference is not exact in a double when the exponents are far apart); each component's
     // difference of products is rounded in ST, then stored as a double.
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    IVP_U_Float80 a[3], b[3];
+    const IVP_X87_Vector<double> result = ivp_x87_evaluate<IVP_X87_Vector<double> >("triangle normal", [&](auto &fp, IVP_X87_Vector<double> &out) {
+        const auto x = fp.load(p0->k[0]), y = fp.load(p0->k[1]), z = fp.load(p0->k[2]);
+        const auto ax = fp.round_double(fp.subtract(fp.load(p2->k[0]), x)), ay = fp.round_double(fp.subtract(fp.load(p2->k[1]), y)),
+            az = fp.round_double(fp.subtract(fp.load(p2->k[2]), z));
+        const auto bx = fp.subtract(fp.load(p1->k[0]), x), by = fp.subtract(fp.load(p1->k[1]), y), bz = fp.subtract(fp.load(p1->k[2]), z);
+        out.k[0] = fp.store_double(fp.subtract(fp.multiply(by, az), fp.multiply(ay, bz)));
+        out.k[1] = fp.store_double(fp.subtract(fp.multiply(bz, ax), fp.multiply(az, bx)));
+        out.k[2] = fp.store_double(fp.subtract(fp.multiply(bx, ay), fp.multiply(ax, by)));
+    });
     for (int i = 0; i < 3; ++i)
-    {
-        const IVP_U_Float80 origin = fp.load(p0->k[i]); // exact, once
-        a[i] = fp.round_double(fp.subtract(fp.load(p2->k[i]), origin));
-        b[i] = fp.subtract(fp.load(p1->k[i]), origin);
-    }
-    for (int i = 0; i < 3; ++i)
-    {
-        const int y = (i + 1) % 3, z = (i + 2) % 3;
-        out_vec->k[i] = fp.store_double(fp.subtract(fp.multiply(b[y], a[z]), fp.multiply(a[y], b[z])));
-    }
+        out_vec->k[i] = result.k[i];
 #else
     out_vec->inline_set_vert_to_area_defined_by_three_points(p0, p2, p1);
 #endif
@@ -807,8 +812,7 @@ IVP_DOUBLE IVP_Compact_Ledge_Solver::quad_dist_edge_to_point_K_space(const IVP_C
     const IVP_U_Float_Point *p1 = IVP_CLS.give_object_coords(K->get_next(), ledge_K);
 #if IVP_ENABLE_X87_EMULATION
     {
-        IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-        return fp.return_double(ivp_quad_dist_edge_to_point_extended(fp, p0, p1, object_pos));
+        return ivp_x87_evaluate_returned("edge-point distance", [&](auto &fp) { return ivp_quad_dist_edge_to_point_extended(fp, p0, p1, object_pos); });
     }
 #endif
     IVP_U_Point vec_world;
@@ -864,8 +868,7 @@ IVP_DOUBLE IVP_Compact_Ledge_Solver::calc_qlen_PP_P_space(const IVP_Compact_Ledg
 {
     const IVP_U_Float_Point *P_os = give_object_coords(P, P_ledge);
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    return fp.return_double(ivp_qlen_PP_extended(fp, P_os, P_Pos));
+    return ivp_x87_evaluate_returned("point-point distance", [&](auto &fp) { return ivp_qlen_PP_extended(fp, P_os, P_Pos); });
 #else
     return P_Pos->quad_distance_to(P_os);
 #endif
@@ -884,8 +887,7 @@ IVP_DOUBLE IVP_Compact_Ledge_Solver::calc_qlen_PK_K_space(const IVP_U_Point *P_i
 #endif
 #if IVP_ENABLE_X87_EMULATION
     {
-        IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-        return fp.return_double(ivp_qlen_PK_extended(fp, P_in_K_space, K_ledge, K));
+        return ivp_x87_evaluate_returned("point-edge distance", [&](auto &fp) { return ivp_qlen_PK_extended(fp, P_in_K_space, K_ledge, K); });
     }
 #endif
 

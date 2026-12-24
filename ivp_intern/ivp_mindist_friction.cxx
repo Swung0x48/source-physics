@@ -27,23 +27,20 @@ static void contact_normal_cross(const IVP_U_Matrix *matrix,
     IVP_U_Float_Point *cross, bool second_core)
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    IVP_U_Float80 n[3];
-    const int order[3] = { second_core ? 0 : 2, 1, second_core ? 2 : 0 };
-    n[0] = fp.add(fp.add(
-        fp.multiply(fp.load(matrix->get_elem(order[0], 0)), fp.load(normal->k[order[0]])),
-        fp.multiply(fp.load(matrix->get_elem(order[1], 0)), fp.load(normal->k[order[1]]))),
-        fp.multiply(fp.load(matrix->get_elem(order[2], 0)), fp.load(normal->k[order[2]])));
-    for (int axis = 1; axis < 3; ++axis)
-        n[axis] = fp.round_float(fp.add(fp.add(
-            fp.multiply(fp.load(matrix->get_elem(1, axis)), fp.load(normal->k[1])),
-            fp.multiply(fp.load(normal->k[0]), fp.load(matrix->get_elem(0, axis)))),
-            fp.multiply(fp.load(matrix->get_elem(2, axis)), fp.load(normal->k[2]))));
-    const IVP_U_Float80 y_times_x = fp.round_double(fp.multiply(n[1], fp.load(point->k[0])));
-    const IVP_U_Float80 x_times_y = fp.round_double(fp.multiply(n[0], fp.load(point->k[1])));
-    cross->k[0] = fp.store_float(fp.subtract(fp.multiply(n[2], fp.load(point->k[1])), fp.multiply(n[1], fp.load(point->k[2]))));
-    cross->k[1] = fp.store_float(fp.subtract(fp.multiply(n[0], fp.load(point->k[2])), fp.multiply(n[2], fp.load(point->k[0]))));
-    cross->k[2] = fp.store_float(fp.subtract(y_times_x, x_times_y));
+    const IVP_X87_Vector<float> result = ivp_x87_evaluate<IVP_X87_Vector<float> >("normal cross point", [&](auto &fp, IVP_X87_Vector<float> &out) {
+        const int first = second_core ? 0 : 2, last = second_core ? 2 : 0;
+        const auto element = [&](int row, int col) { return fp.load(matrix->get_elem(row, col)); };
+        const auto vx = fp.load(normal->k[0]), vy = fp.load(normal->k[1]), vz = fp.load(normal->k[2]);
+        const auto nx = ivp_x87_dot3(fp, element(first, 0), fp.load(normal->k[first]), element(1, 0), vy, element(last, 0), fp.load(normal->k[last]));
+        const auto ny = fp.round_float(ivp_x87_dot3(fp, element(1, 1), vy, element(0, 1), vx, element(2, 1), vz));
+        const auto nz = fp.round_float(ivp_x87_dot3(fp, element(1, 2), vy, element(0, 2), vx, element(2, 2), vz));
+        const auto px = fp.load(point->k[0]), py = fp.load(point->k[1]), pz = fp.load(point->k[2]);
+        out.k[0] = fp.store_float(fp.subtract(fp.multiply(nz, py), fp.multiply(ny, pz)));
+        out.k[1] = fp.store_float(fp.subtract(fp.multiply(nx, pz), fp.multiply(nz, px)));
+        out.k[2] = fp.store_float(fp.subtract(fp.round_double(fp.multiply(ny, px)), fp.round_double(fp.multiply(nx, py))));
+    });
+    for (int axis = 0; axis < 3; ++axis)
+        cross->k[axis] = result.k[axis];
 #else
     IVP_U_Float_Point n;
     matrix->inline_vimult3(normal, &n);
@@ -63,20 +60,18 @@ static void contact_normal_cross(const IVP_U_Matrix *matrix,
 static void contact_point_to_core(const IVP_U_Matrix *m, const IVP_U_Point *point_ws,
     IVP_U_Float_Point *point_cs, bool second_core)
 {
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    IVP_U_Float80 p[3], t[3];
-    for (int i = 0; i < 3; ++i)
-        p[i] = fp.subtract(fp.load(point_ws->k[i]), fp.load(m->vv.k[i]));
+    const IVP_X87_Vector<float> result = ivp_x87_evaluate<IVP_X87_Vector<float> >("contact point to core", [&](auto &fp, IVP_X87_Vector<float> &out) {
+        const auto x = fp.subtract(fp.load(point_ws->k[0]), fp.load(m->vv.k[0]));
+        const auto y = fp.subtract(fp.load(point_ws->k[1]), fp.load(m->vv.k[1]));
+        const auto z = fp.subtract(fp.load(point_ws->k[2]), fp.load(m->vv.k[2]));
+        const auto element = [&](int row, int col) { return fp.load(m->get_elem(row, col)); };
+        out.k[0] = fp.store_float(ivp_x87_dot3(fp, element(1, 0), y, element(2, 0), z, element(0, 0), x));
+        for (int axis = 1; axis < 3; ++axis)
+            out.k[axis] = fp.store_float(second_core ? ivp_x87_dot3(fp, element(0, axis), x, element(1, axis), y, element(2, axis), z)
+                                                     : ivp_x87_dot3(fp, element(1, axis), y, element(2, axis), z, element(0, axis), x));
+    });
     for (int axis = 0; axis < 3; ++axis)
-        t[axis] = fp.multiply(fp.load(m->get_elem(0, axis)), p[0]);
-    point_cs->k[0] = fp.store_float(fp.add(fp.add(fp.multiply(fp.load(m->get_elem(1, 0)), p[1]),
-        fp.multiply(fp.load(m->get_elem(2, 0)), p[2])), t[0]));
-    for (int axis = 1; axis < 3; ++axis)
-    {
-        const IVP_U_Float80 y = fp.multiply(fp.load(m->get_elem(1, axis)), p[1]);
-        const IVP_U_Float80 z = fp.multiply(fp.load(m->get_elem(2, axis)), p[2]);
-        point_cs->k[axis] = fp.store_float(second_core ? fp.add(fp.add(t[axis], y), z) : fp.add(fp.add(y, z), t[axis]));
-    }
+        point_cs->k[axis] = result.k[axis];
 }
 #endif
 
@@ -120,9 +115,12 @@ void IVP_Contact_Point::p_calc_friction_qr_PF(const IVP_U_Point *pp,
 #if IVP_ENABLE_X87_EMULATION
         // Retail RVA 0x1EF1E: each double * float product is rounded in ST,
         // then stored as a double.
-        IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+        const IVP_X87_Vector<double> result = ivp_x87_evaluate<IVP_X87_Vector<double> >("scaled triangle normal", [&](auto &fp, IVP_X87_Vector<double> &out) {
+            for (int i = 0; i < 3; ++i)
+                out.k[i] = fp.store_double(fp.multiply(fp.load(wHesse_vecF_Fos.k[i]), fp.load(inv_triangle_det)));
+        });
         for (int i = 0; i < 3; ++i)
-            wHesse_vecF_Fos.k[i] = fp.store_double(fp.multiply(fp.load(wHesse_vecF_Fos.k[i]), fp.load(inv_triangle_det)));
+            wHesse_vecF_Fos.k[i] = result.k[i];
 #else
         wHesse_vecF_Fos.mult(inv_triangle_det);
 #endif
@@ -136,12 +134,12 @@ void IVP_Contact_Point::p_calc_friction_qr_PF(const IVP_U_Point *pp,
 #if IVP_ENABLE_X87_EMULATION
         {
             // RVA 0x1EF73: (z, y, x) for the point, (y, x, z) for the face corner.
-            const IVP_U_Float80 h0 = fp.load(wHesse_vecF_Fos.k[0]), h1 = fp.load(wHesse_vecF_Fos.k[1]), h2 = fp.load(wHesse_vecF_Fos.k[2]);
-            const IVP_U_Float80 point = fp.add(fp.add(fp.multiply(h2, fp.load(pp_Fos.k[2])), fp.multiply(h1, fp.load(pp_Fos.k[1]))),
-                                               fp.multiply(fp.load(pp_Fos.k[0]), h0));
-            const IVP_U_Float80 corner = fp.add(fp.add(fp.multiply(fp.load(F_O_Fos->k[1]), h1), fp.multiply(fp.load(F_O_Fos->k[0]), h0)),
-                                                fp.multiply(fp.load(F_O_Fos->k[2]), h2));
-            last_gap_len = fp.store_float(fp.subtract(point, corner));
+            last_gap_len = ivp_x87_evaluate<float>("point-face gap", [&](auto &fp, float &out) {
+                const auto h0 = fp.load(wHesse_vecF_Fos.k[0]), h1 = fp.load(wHesse_vecF_Fos.k[1]), h2 = fp.load(wHesse_vecF_Fos.k[2]);
+                const auto point = ivp_x87_dot3(fp, h2, fp.load(pp_Fos.k[2]), h1, fp.load(pp_Fos.k[1]), h0, fp.load(pp_Fos.k[0]));
+                const auto corner = ivp_x87_dot3(fp, h1, fp.load(F_O_Fos->k[1]), h0, fp.load(F_O_Fos->k[0]), h2, fp.load(F_O_Fos->k[2]));
+                out = fp.store_float(fp.subtract(point, corner));
+            });
         }
 #else
         last_gap_len = wHesse_vecF_Fos.dot_product(&pp_Fos) - wHesse_vecF_Fos.dot_product(F_O_Fos);
@@ -271,28 +269,52 @@ void IVP_Contact_Point::p_calc_friction_s_PK(const IVP_U_Point *pp, const IVP_Co
         // isqrt_double; the distance stays in ST (its float copy is the gap);
         // the rescaled vector stores x and y straight and spills z; the
         // normal is a float cross product normalized by 0xE030.
-        IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+        struct Edge
+        {
+            double quad_length;
+            float k1[3], k2[3];
+        };
+        const Edge edge = ivp_x87_evaluate<Edge>("point-edge vectors", [&](auto &fp, Edge &out) {
+            for (int i = 0; i < 3; ++i)
+            {
+                out.k1[i] = fp.store_float(fp.subtract(fp.load(tp_next.k[i]), fp.load(tp.k[i])));
+                out.k2[i] = fp.store_float(fp.subtract(fp.load(pp->k[i]), fp.load(tp.k[i])));
+            }
+            const auto x = fp.load(out.k1[0]), y = fp.load(out.k1[1]), z = fp.load(out.k1[2]);
+            out.quad_length = fp.store_double(ivp_x87_dot3(fp, z, z, y, y, x, x));
+        });
         IVP_U_Float_Point vec1, vec2;
         for (int i = 0; i < 3; ++i)
         {
-            vec1.k[i] = fp.store_float(fp.subtract(fp.load(tp_next.k[i]), fp.load(tp.k[i])));
-            vec2.k[i] = fp.store_float(fp.subtract(fp.load(pp->k[i]), fp.load(tp.k[i])));
+            vec1.k[i] = edge.k1[i];
+            vec2.k[i] = edge.k2[i];
         }
-        const IVP_DOUBLE vec1_ql = fp.store_double(fp.add(fp.add(fp.multiply(fp.load(vec1.k[2]), fp.load(vec1.k[2])),
-            fp.multiply(fp.load(vec1.k[1]), fp.load(vec1.k[1]))), fp.multiply(fp.load(vec1.k[0]), fp.load(vec1.k[0]))));
+        const IVP_DOUBLE vec1_ql = edge.quad_length;
         const IVP_DOUBLE i_len = (vec1_ql > P_DOUBLE_EPS) ? IVP_Inline_Math::isqrt_double(vec1_ql) : 0.0;
 
         IVP_U_Float_Point vert_12;
         vert_12.inline_calc_cross_product(&vec1, &vec2);
-        const IVP_U_Float80 distance = fp.multiply(vert_12.real_length_extended(fp), fp.load(i_len));
-        last_gap_len = fp.store_float(distance);
-        if (fp.compare(fp.multiply(distance, distance), fp.load(P_DOUBLE_EPS)) == IVP_X87_Arithmetic::GREATER)
+        struct Gap
         {
-            const IVP_U_Float80 f = fp.divide(fp.load(i_len), distance);
-            const IVP_DOUBLE z = fp.store_double(fp.multiply(fp.load(vert_12.k[2]), f));
-            vert_12.k[0] = fp.store_float(fp.multiply(fp.load(vert_12.k[0]), f));
-            vert_12.k[1] = fp.store_float(fp.multiply(fp.load(vert_12.k[1]), f));
-            vert_12.k[2] = fp.store_float(fp.load(z));
+            float k[3], length;
+            int far_enough;
+        };
+        const Gap gap = ivp_x87_evaluate<Gap>("point-edge gap", [&](auto &fp, Gap &out) {
+            const auto x = fp.load(vert_12.k[0]), y = fp.load(vert_12.k[1]), z = fp.load(vert_12.k[2]);
+            const auto distance = fp.multiply(fp.square_root(ivp_x87_dot3(fp, x, x, y, y, z, z)), fp.load(i_len));
+            out.length = fp.store_float(distance);
+            if (fp.compare(fp.multiply(distance, distance), fp.load(P_DOUBLE_EPS)) != IVP_X87_Arithmetic::GREATER) return;
+            const auto f = fp.divide(fp.load(i_len), distance);
+            out.k[0] = fp.store_float(fp.multiply(x, f));
+            out.k[1] = fp.store_float(fp.multiply(y, f));
+            out.k[2] = fp.store_float(fp.round_double(fp.multiply(z, f)));
+            out.far_enough = 1;
+        });
+        last_gap_len = gap.length;
+        if (gap.far_enough)
+        {
+            for (int i = 0; i < 3; ++i)
+                vert_12.k[i] = gap.k[i];
         }
         else
         {
@@ -307,6 +329,7 @@ void IVP_Contact_Point::p_calc_friction_s_PK(const IVP_U_Point *pp, const IVP_Co
         {
             this->cp_status = IVP_CPBS_NORMAL;
             // RVA 0x1F347: (z, y, x), times i_len squared, all in ST.
+            IVP_X87_Arithmetic fp(IVP_X87_Control::current());
             const IVP_U_Float80 s = fp.multiply(fp.add(fp.add(fp.multiply(fp.load(vec1.k[2]), fp.load(vec2.k[2])),
                 fp.multiply(fp.load(vec2.k[1]), fp.load(vec1.k[1]))), fp.multiply(fp.load(vec2.k[0]), fp.load(vec1.k[0]))),
                 fp.multiply(fp.load(i_len), fp.load(i_len)));
@@ -690,13 +713,23 @@ void IVP_Contact_Point::recalc_friction_s_vals()
 #if IVP_ENABLE_X87_EMULATION
         // Retail RVA 0x1FF5D: dt stored as a double; s[i] - dot * dt with the
         // dot ((z + y) + x) and the product in ST, one float store.
-        IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-        const IVP_DOUBLE dt = fp.store_double(fp.subtract(fp.load(ctime.get_seconds()),
-                                                          fp.load(this->last_time_of_recalc_friction_s_vals.get_seconds())));
+        struct Spans
+        {
+            float k[2];
+        };
+        const Spans spans = ivp_x87_evaluate<Spans>("friction spans", [&](auto &fp, Spans &out) {
+            const auto dt = fp.round_double(fp.subtract(fp.load(ctime.get_seconds()), fp.load(this->last_time_of_recalc_friction_s_vals.get_seconds())));
+            for (int i = 0; i < 2; i++)
+            {
+                const IVP_U_Float_Point &v = info->span_friction_v[i];
+                out.k[i] = fp.store_float(fp.subtract(fp.load(this->span_friction_s[i]),
+                    fp.multiply(ivp_x87_dot3(fp, fp.load(delta_velocity_ws.k[2]), fp.load(v.k[2]), fp.load(delta_velocity_ws.k[1]), fp.load(v.k[1]),
+                        fp.load(delta_velocity_ws.k[0]), fp.load(v.k[0])), dt)));
+            }
+        });
         this->last_time_of_recalc_friction_s_vals = ctime;
         for (int i = 0; i < 2; i++)
-            this->span_friction_s[i] = fp.store_float(fp.subtract(fp.load(this->span_friction_s[i]),
-                fp.multiply(delta_velocity_ws.dot_product_extended(fp, &info->span_friction_v[i]), fp.load(dt))));
+            this->span_friction_s[i] = spans.k[i];
 #else
         IVP_DOUBLE dt = ctime - this->last_time_of_recalc_friction_s_vals;
         this->last_time_of_recalc_friction_s_vals = ctime;

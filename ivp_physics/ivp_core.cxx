@@ -95,21 +95,22 @@ void IVP_Core::get_surface_speed_on_test(const IVP_U_Float_Point *point_cs,
                                          IVP_U_Float_Point *speed_out_ws) const
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    IVP_U_Float80 cross[3], world[3];
-    ivp_core_cross_extended(fp, rot_speed_cs, point_cs, cross);
+    const IVP_X87_Vector<float> result = ivp_x87_evaluate<IVP_X87_Vector<float> >("surface speed", [&](auto &fp, IVP_X87_Vector<float> &out) {
+        const auto rx = fp.load(rot_speed_cs->k[0]), ry = fp.load(rot_speed_cs->k[1]), rz = fp.load(rot_speed_cs->k[2]);
+        const auto px = fp.load(point_cs->k[0]), py = fp.load(point_cs->k[1]), pz = fp.load(point_cs->k[2]);
+        const auto x = fp.subtract(fp.multiply(ry, pz), fp.multiply(py, rz));
+        const auto y = fp.subtract(fp.multiply(rz, px), fp.multiply(pz, rx));
+        const auto z = fp.round_float(fp.subtract(fp.multiply(rx, py), fp.multiply(px, ry)));
+        const auto world = [&](int axis) {
+            const auto row = [&](int col) { return fp.load(m_world_f_core_last_psi.get_elem(axis, col)); };
+            return fp.add(fp.add(fp.multiply(z, row(2)), fp.multiply(y, row(1))), fp.multiply(x, row(0)));
+        };
+        out.k[0] = fp.store_float(fp.add(fp.round_float(world(0)), fp.load(center_speed_ws->k[0])));
+        out.k[1] = fp.store_float(fp.add(fp.round_float(world(1)), fp.load(center_speed_ws->k[1])));
+        out.k[2] = fp.store_float(fp.round_double(fp.add(world(2), fp.load(center_speed_ws->k[2]))));
+    });
     for (int axis = 0; axis < 3; ++axis)
-    {
-        world[axis] = fp.add(fp.add(
-            fp.multiply(cross[2], fp.load(m_world_f_core_last_psi.get_elem(axis, 2))),
-            fp.multiply(cross[1], fp.load(m_world_f_core_last_psi.get_elem(axis, 1)))),
-            fp.multiply(cross[0], fp.load(m_world_f_core_last_psi.get_elem(axis, 0))));
-        if (axis != 2) world[axis] = fp.round_float(world[axis]);
-        world[axis] = fp.add(world[axis], fp.load(center_speed_ws->k[axis]));
-        if (axis == 2) world[axis] = fp.round_double(world[axis]);
-    }
-    for (int axis = 0; axis < 3; ++axis)
-        speed_out_ws->k[axis] = fp.store_float(world[axis]);
+        speed_out_ws->k[axis] = result.k[axis];
 #else
     IVP_U_Float_Point speed_cs;
     speed_cs.inline_calc_cross_product(rot_speed_cs, point_cs);
@@ -814,17 +815,26 @@ void IVP_Core::test_push_core(const IVP_U_Float_Point *point_cs,
                               IVP_U_Float_Point *speed_out, IVP_U_Float_Point *rot_out) const
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    IVP_U_Float80 cross[3];
-    ivp_core_cross_extended(fp, point_cs, impulse_in_core, cross);
-    const IVP_U_Float_Point *inverse = get_inv_rot_inertia();
+    // the cross product's z is spilled as a float; of the products the rotation's z and the speed's y and z as doubles
+    struct Speeds { IVP_FLOAT rotation[3], center[3]; };
+    const Speeds speeds = ivp_x87_evaluate<Speeds>("test push", [&](auto &fp, Speeds &result) {
+        const auto a0 = fp.load(point_cs->k[0]), a1 = fp.load(point_cs->k[1]), a2 = fp.load(point_cs->k[2]);
+        const auto b0 = fp.load(impulse_in_core->k[0]), b1 = fp.load(impulse_in_core->k[1]), b2 = fp.load(impulse_in_core->k[2]);
+        const IVP_U_Float_Point *inverse = get_inv_rot_inertia();
+        result.rotation[0] = fp.store_float(fp.multiply(fp.subtract(fp.multiply(a1, b2), fp.multiply(b1, a2)), fp.load(inverse->k[0])));
+        result.rotation[1] = fp.store_float(fp.multiply(fp.subtract(fp.multiply(a2, b0), fp.multiply(b2, a0)), fp.load(inverse->k[1])));
+        const auto cross2 = fp.round_float(fp.subtract(fp.multiply(a0, b1), fp.multiply(b0, a1)));
+        result.rotation[2] = fp.store_float(fp.round_double(fp.multiply(cross2, fp.load(inverse->k[2]))));
+        const auto inverse_mass = fp.load(get_inv_mass());
+        result.center[0] = fp.store_float(fp.multiply(fp.load(impulse_in_world->k[0]), inverse_mass));
+        result.center[1] = fp.store_float(fp.round_double(fp.multiply(fp.load(impulse_in_world->k[1]), inverse_mass)));
+        result.center[2] = fp.store_float(fp.round_double(fp.multiply(fp.load(impulse_in_world->k[2]), inverse_mass)));
+    });
     for (int axis = 0; axis < 3; ++axis)
     {
-        IVP_U_Float80 scaled = fp.multiply(cross[axis], fp.load(inverse->k[axis]));
-        if (axis == 2) scaled = fp.round_double(scaled);
-        rot_out->k[axis] = fp.store_float(scaled);
+        rot_out->k[axis] = speeds.rotation[axis];
+        speed_out->k[axis] = speeds.center[axis];
     }
-    ivp_core_linear_impulse(fp, impulse_in_world, get_inv_mass(), 0, speed_out);
 #else
     IVP_U_Float_Point distances_2d;
     distances_2d.inline_calc_cross_product(point_cs, impulse_in_core);
@@ -1060,11 +1070,13 @@ void IVP_Core::synchronize_with_rot_z()
 #if IVP_ENABLE_X87_EMULATION && IVP_X87_ARITHMETIC_TRANSCENDENTAL != IVP_X87_OFF
         // Retail RVA 0xD0C4: the CRT asin returns in ST0, so each component
         // is rounded once, at its float store.
-        IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-        const IVP_U_Float80 f = fp.round_double(fp.add(fp.load(i_delta_time), fp.load(i_delta_time)));
-        rot_speed.k[0] = fp.store_float(fp.multiply(fp.arcsine(fp.load(q_core_f_core.x)), f));
-        rot_speed.k[1] = fp.store_float(fp.multiply(fp.arcsine(fp.load(q_core_f_core.y)), f));
-        rot_speed.k[2] = fp.store_float(fp.multiply(fp.arcsine(fp.load(q_core_f_core.z)), f));
+        const IVP_X87_Vector<IVP_FLOAT> speed = ivp_x87_evaluate<IVP_X87_Vector<IVP_FLOAT> >("rotation speed", [&](auto &fp, IVP_X87_Vector<IVP_FLOAT> &out) {
+            const auto f = fp.round_double(fp.add(fp.load(i_delta_time), fp.load(i_delta_time)));
+            out.k[0] = fp.store_float(fp.multiply(fp.arcsine(fp.load(q_core_f_core.x)), f));
+            out.k[1] = fp.store_float(fp.multiply(fp.arcsine(fp.load(q_core_f_core.y)), f));
+            out.k[2] = fp.store_float(fp.multiply(fp.arcsine(fp.load(q_core_f_core.z)), f));
+        });
+        rot_speed.set(speed.k[0], speed.k[1], speed.k[2]);
 #else
         IVP_DOUBLE f = 2.0f * i_delta_time;
         rot_speed.set(f * IVP_Inline_Math::asind(q_core_f_core.x),

@@ -71,7 +71,28 @@ public:
 };
 #endif
 
-#include <ivu_x87_fast.hxx>
+#include <libx87/x87.h>
+
+// libx87 computes; these are the names and the class the engine's code uses.
+#if defined(_MSC_VER)
+#define IVP_X87_FORCEINLINE __forceinline
+#define IVP_X87_NOINLINE __declspec(noinline)
+#elif defined(__GNUC__)
+#define IVP_X87_FORCEINLINE inline __attribute__((always_inline))
+#define IVP_X87_NOINLINE __attribute__((noinline))
+#else
+#define IVP_X87_FORCEINLINE inline
+#define IVP_X87_NOINLINE
+#endif
+
+IVP_X87_FORCEINLINE x87_float80_t ivp_x87_input(const IVP_U_Float80 &value)
+{
+    return x87_from_bits(value.get_sign_exponent(), value.get_significand());
+}
+IVP_X87_FORCEINLINE IVP_U_Float80 ivp_x87_output(x87_float80_t value)
+{
+    return IVP_U_Float80::from_bits(value.se, value.sig);
+}
 #if (IVP_X87_ARITHMETIC == IVP_X87_HARD || IVP_X87_ARITHMETIC_TRANSCENDENTAL == IVP_X87_HARD)
 #include <ivu_x87_native.hxx>
 #endif
@@ -81,7 +102,7 @@ public:
 // an object makes the FPU's precision and rounding the object's (IVP_X87_Control::set keeps them so already, so
 // normally nothing changes); the destructor restores the word it found. Results equal the SOFT selection's bit
 // for bit. Only the transcendental operations use the software model (their last bit differs between
-// processor vendors), with a status initialized when they first need it.
+// processor vendors).
 inline unsigned short ivp_x87_host_control()
 {
     unsigned short control;
@@ -96,37 +117,22 @@ inline void ivp_x87_set_host_control(unsigned short control)
 
 class IVP_X87_Arithmetic
 {
-    mutable union StatusStorage
-    {
-        uint64_t alignment;
-        unsigned char bytes[16];
-    } status_storage;
-    mutable bool status_ready;
-    // kept for the out-of-line members shared with the other selections
-    bool fast_path;
-    bool fast_inexact;
-    bool native_path;
+    x87_state_t state; // of the software operations (software())
+    bool native_path;  // for the out-of-line members shared with the other selections
     unsigned short host_control;   // the FPU's word when this object was made
     unsigned short object_control; // host_control with this object's precision and rounding
 
     IVP_X87_Arithmetic(const IVP_X87_Arithmetic &);
     IVP_X87_Arithmetic &operator=(const IVP_X87_Arithmetic &);
-    void init_status() const;
-    void *get_status()
+    x87_ctx_t context() const { return x87_ctx_from_cw(object_control); }
+    x87_state_t &software()
     {
-        if(!status_ready) init_status();
-        return status_storage.bytes;
-    }
-    const void *get_status() const
-    {
-        if(!status_ready) init_status();
-        return status_storage.bytes;
+        const x87_ctx_t control = context();
+        x87_state_init(&state, static_cast<x87_prec_t>(control.prec), static_cast<x87_round_t>(control.round));
+        return state;
     }
     void enter(unsigned bits)
     {
-        status_ready = false;
-        fast_path = bits == 0x0300;
-        fast_inexact = false;
         native_path = true;
         host_control = ivp_x87_host_control();
         object_control = static_cast<unsigned short>((host_control & ~0x0f00u) | bits);
@@ -136,18 +142,7 @@ class IVP_X87_Arithmetic
     {
         object_control = static_cast<unsigned short>((object_control & ~mask) | bits);
         ivp_x87_set_host_control(object_control);
-        status_ready = false;
-        fast_path = (object_control & 0x0f00) == 0x0300;
     }
-
-    IVP_U_Float80 load_general(float value);
-    IVP_U_Float80 load_general(double value);
-    float store_float_general(const IVP_U_Float80 &value);
-    double store_double_general(const IVP_U_Float80 &value);
-    IVP_U_Float80 add_general(const IVP_U_Float80 &first, const IVP_U_Float80 &second);
-    IVP_U_Float80 subtract_general(const IVP_U_Float80 &first, const IVP_U_Float80 &second);
-    IVP_U_Float80 multiply_general(const IVP_U_Float80 &first, const IVP_U_Float80 &second);
-    IVP_U_Float80 divide_general(const IVP_U_Float80 &first, const IVP_U_Float80 &second);
 
 public:
     enum Precision { PRECISION_24 = 24, PRECISION_53 = 53, PRECISION_64 = 64 };
@@ -275,39 +270,23 @@ public:
 #define IVP_X87_SOFT_PATH IVP_X87_FORCEINLINE
 #endif
 
-// Each numerical kernel has explicit precision, rounding and exception status.
+// Each numerical kernel has explicit precision, rounding and exception status: libx87's x87_state_t.
 // Its storage is fixed; constructing or operating on it never allocates.
 class IVP_X87_Arithmetic
 {
-    union StatusStorage
-    {
-        uint64_t alignment;
-        unsigned char bytes[16];
-    } status_storage;
-    // 64-bit precision with nearest-even rounding: normal cases of the
-    // inline operations use ivu_x87_fast.hxx. Their inexact results are
-    // merged into the exception flags.
-    bool fast_path;
-    bool fast_inexact;
-    // HARD selections: fast_path while the executing FPU also uses 64-bit
+    // The precision, the rounding and the exception flags so far.
+    x87_state_t state;
+    // HARD selections: 64-bit precision, nearest rounding, while the executing FPU also uses 64-bit
     // precision and nearest rounding. Those operations then run on the host
     // x87 and raise its exceptions, not the object's.
     bool native_path;
 
     IVP_X87_Arithmetic(const IVP_X87_Arithmetic &);
     IVP_X87_Arithmetic &operator=(const IVP_X87_Arithmetic &);
-    void *get_status() { return status_storage.bytes; }
-    const void *get_status() const { return status_storage.bytes; }
-    void update_fast_path();
+    void update_native_path();
+    x87_ctx_t context() const { return state.ctx; }
+    x87_state_t &software() { return state; }
 
-    IVP_X87_NOINLINE IVP_U_Float80 load_general(float value);
-    IVP_X87_NOINLINE IVP_U_Float80 load_general(double value);
-    IVP_X87_NOINLINE float store_float_general(const IVP_U_Float80 &value);
-    IVP_X87_NOINLINE double store_double_general(const IVP_U_Float80 &value);
-    IVP_X87_NOINLINE IVP_U_Float80 add_general(const IVP_U_Float80 &first, const IVP_U_Float80 &second);
-    IVP_X87_NOINLINE IVP_U_Float80 subtract_general(const IVP_U_Float80 &first, const IVP_U_Float80 &second);
-    IVP_X87_NOINLINE IVP_U_Float80 multiply_general(const IVP_U_Float80 &first, const IVP_U_Float80 &second);
-    IVP_X87_NOINLINE IVP_U_Float80 divide_general(const IVP_U_Float80 &first, const IVP_U_Float80 &second);
 
 public:
     enum Precision { PRECISION_24 = 24, PRECISION_53 = 53, PRECISION_64 = 64 };
@@ -332,74 +311,46 @@ public:
     void clear_exception_flags();
 
 private:
-    // The fast path, else the general one (SOFT: the operation's whole body).
+    // The software operation, inline up to libx87's general case (SOFT: the operation's whole body).
     IVP_X87_SOFT_PATH IVP_U_Float80 load_float_soft(float value)
     {
-        IVP_U_Float80 result;
-        if(!(fast_path && ivp_x87_fast_load_float(value, &result))) result = load_general(value);
-        return result;
+        return ivp_x87_output(x87_state_load_f32(&state, value));
     }
     IVP_X87_SOFT_PATH IVP_U_Float80 load_double_soft(double value)
     {
-        IVP_U_Float80 result;
-        if(!(fast_path && ivp_x87_fast_load_double(value, &result))) result = load_general(value);
-        return result;
+        return ivp_x87_output(x87_state_load_f64(&state, value));
     }
     IVP_X87_SOFT_PATH float store_float_soft(const IVP_U_Float80 &value)
     {
-        float result;
-        if(!(fast_path && ivp_x87_fast_store_float(value, &result, &fast_inexact)))
-            result = store_float_general(value);
-        return result;
+        return x87_state_store_f32(&state, ivp_x87_input(value));
     }
     IVP_X87_SOFT_PATH double store_double_soft(const IVP_U_Float80 &value)
     {
-        double result;
-        if(!(fast_path && ivp_x87_fast_store_double(value, &result, &fast_inexact)))
-            result = store_double_general(value);
-        return result;
+        return x87_state_store_f64(&state, ivp_x87_input(value));
     }
     IVP_X87_SOFT_PATH IVP_U_Float80 round_double_soft(const IVP_U_Float80 &value)
     {
-        IVP_U_Float80 result;
-        if(!(fast_path && ivp_x87_fast_round<53, 1023, 0x7ff>(value, &result, &fast_inexact)))
-            result = load(store_double(value));
-        return result;
+        return ivp_x87_output(x87_state_load_f64(&state, x87_state_store_f64(&state, ivp_x87_input(value))));
     }
     IVP_X87_SOFT_PATH IVP_U_Float80 round_float_soft(const IVP_U_Float80 &value)
     {
-        IVP_U_Float80 result;
-        if(!(fast_path && ivp_x87_fast_round<24, 127, 0xff>(value, &result, &fast_inexact)))
-            result = load(store_float(value));
-        return result;
+        return ivp_x87_output(x87_state_load_f32(&state, x87_state_store_f32(&state, ivp_x87_input(value))));
     }
     IVP_X87_SOFT_PATH IVP_U_Float80 add_soft(const IVP_U_Float80 &first, const IVP_U_Float80 &second)
     {
-        IVP_U_Float80 result;
-        if(!(fast_path && ivp_x87_fast_add(first, second, 0, &result, &fast_inexact)))
-            result = add_general(first, second);
-        return result;
+        return ivp_x87_output(x87_state_add(&state, ivp_x87_input(first), ivp_x87_input(second)));
     }
     IVP_X87_SOFT_PATH IVP_U_Float80 subtract_soft(const IVP_U_Float80 &first, const IVP_U_Float80 &second)
     {
-        IVP_U_Float80 result;
-        if(!(fast_path && ivp_x87_fast_add(first, second, 1, &result, &fast_inexact)))
-            result = subtract_general(first, second);
-        return result;
+        return ivp_x87_output(x87_state_sub(&state, ivp_x87_input(first), ivp_x87_input(second)));
     }
     IVP_X87_SOFT_PATH IVP_U_Float80 multiply_soft(const IVP_U_Float80 &first, const IVP_U_Float80 &second)
     {
-        IVP_U_Float80 result;
-        if(!(fast_path && ivp_x87_fast_multiply(first, second, &result, &fast_inexact)))
-            result = multiply_general(first, second);
-        return result;
+        return ivp_x87_output(x87_state_mul(&state, ivp_x87_input(first), ivp_x87_input(second)));
     }
     IVP_X87_SOFT_PATH IVP_U_Float80 divide_soft(const IVP_U_Float80 &first, const IVP_U_Float80 &second)
     {
-        IVP_U_Float80 result;
-        if(!(fast_path && ivp_x87_fast_divide(first, second, &result, &fast_inexact)))
-            result = divide_general(first, second);
-        return result;
+        return ivp_x87_output(x87_state_div(&state, ivp_x87_input(first), ivp_x87_input(second)));
     }
 
 public:
@@ -515,6 +466,7 @@ struct IVP_X87_Control
     IVP_X87_Arithmetic::Rounding rounding;
 
     static IVP_X87_Control current();
+    static bool is_extended_nearest(); // current() is 64-bit precision, nearest rounding
     static void set(const IVP_X87_Control &control);
     static void reset();
 };

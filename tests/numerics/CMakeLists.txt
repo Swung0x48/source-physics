@@ -8,6 +8,12 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     ivp_configure_x87_arithmetic(ivp_x87_arithmetic)
 endif()
 
+# The vendored Bochs SoftFloat: what the tests compare with.
+if(NOT TARGET ivp_softfloat)
+    add_subdirectory("${IVP_DIR}/third_party/softfloat" "${CMAKE_CURRENT_BINARY_DIR}/softfloat")
+    ivp_enable_numerical_ipo(ivp_softfloat)
+endif()
+
 if(IVP_NUMERICS_WASM)
     add_executable(ivp_softfloat_wasm softfloat_wasm.cxx)
     target_link_libraries(ivp_softfloat_wasm PRIVATE ivp_softfloat ivp_x87_arithmetic)
@@ -41,6 +47,25 @@ target_link_libraries(ivp_fast_path_test PRIVATE ivp_x87_arithmetic ivp_softfloa
 target_compile_features(ivp_fast_path_test PRIVATE cxx_std_11)
 add_test(NAME ivp_x87_fast_path COMMAND ivp_fast_path_test)
 
+add_executable(ivp_certified_test x87_certified_test.cxx)
+target_link_libraries(ivp_certified_test PRIVATE ivp_x87_arithmetic ivp_softfloat)
+target_compile_features(ivp_certified_test PRIVATE cxx_std_14)
+target_compile_definitions(ivp_certified_test PRIVATE
+    $<$<PLATFORM_ID:Windows>:WIN32> $<$<PLATFORM_ID:Linux>:LINUX>)
+if(NOT MSVC)
+    target_compile_options(ivp_certified_test PRIVATE -ffp-contract=off)
+endif()
+add_test(NAME ivp_x87_certified COMMAND ivp_certified_test)
+if(MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND CMAKE_SYSTEM_PROCESSOR MATCHES "AMD64|x86_64")
+    # With /arch:AVX, MSVC lets "a == b ? a : b" give the zero of the wrong sign.
+    add_executable(ivp_certified_avx_test x87_certified_test.cxx)
+    target_link_libraries(ivp_certified_avx_test PRIVATE ivp_x87_arithmetic ivp_softfloat)
+    target_compile_features(ivp_certified_avx_test PRIVATE cxx_std_14)
+    target_compile_definitions(ivp_certified_avx_test PRIVATE WIN32)
+    target_compile_options(ivp_certified_avx_test PRIVATE /arch:AVX)
+    add_test(NAME ivp_x87_certified_avx COMMAND ivp_certified_avx_test)
+endif()
+
 add_executable(ivp_softfloat_benchmark softfloat_benchmark.cxx)
 target_link_libraries(ivp_softfloat_benchmark PRIVATE ivp_softfloat)
 target_compile_features(ivp_softfloat_benchmark PRIVATE cxx_std_11)
@@ -50,7 +75,7 @@ target_compile_definitions(ivp_arithmetic_benchmark PRIVATE IVP_BENCHMARK_ARITHM
 target_link_libraries(ivp_arithmetic_benchmark PRIVATE ivp_x87_arithmetic)
 target_compile_features(ivp_arithmetic_benchmark PRIVATE cxx_std_11)
 
-foreach(target ivp_softfloat_test ivp_arithmetic_test ivp_fast_path_test
+foreach(target ivp_softfloat_test ivp_arithmetic_test ivp_fast_path_test ivp_certified_test
     ivp_softfloat_benchmark ivp_arithmetic_benchmark)
     ivp_enable_numerical_ipo(${target})
 endforeach()
