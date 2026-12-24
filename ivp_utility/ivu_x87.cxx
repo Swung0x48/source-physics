@@ -1,10 +1,13 @@
 // Extended-precision arithmetic, rounding and exception status.
 
 #include <ivu_x87.hxx>
+#include <ivu_x87_certified.hxx>
 
 #include <ivp_softfloat.hxx>
 #include <assert.h>
 #include <new>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 // 32-bit MSVC code compiled for the x87 (/arch:IA32) shares the native control
@@ -62,6 +65,32 @@ IVP_X87_Control IVP_X87_Control::current()
         : rounding == _RC_CHOP ? IVP_X87_Arithmetic::ROUND_TO_ZERO : IVP_X87_Arithmetic::ROUND_NEAREST;
 #endif
     return result;
+}
+#endif
+
+bool IVP_X87_Control::is_extended_nearest()
+{
+    const IVP_X87_Control control = current();
+    return control.precision == IVP_X87_Arithmetic::PRECISION_64 && control.rounding == IVP_X87_Arithmetic::ROUND_NEAREST;
+}
+
+#if IVP_X87_CERTIFICATES >= IVP_X87_CERTIFICATES_COUNT
+IVP_X87_Certificate_Count ivp_x87_certificate_counts[256];
+
+IVP_X87_Certificate_Count *ivp_x87_certificate_count(const char *place)
+{
+    IVP_X87_Certificate_Count *entry = ivp_x87_certificate_counts;
+    while (entry->place && strcmp(entry->place, place)) ++entry;
+    assert(entry < ivp_x87_certificate_counts + 255);
+    entry->place = place;
+    return entry;
+}
+
+void ivp_x87_certificate_differs(const char *place)
+{
+    fprintf(stderr, "x87 certificate: %s was decided and differs from the model\n", place);
+    fflush(stderr);
+    abort();
 }
 #endif
 

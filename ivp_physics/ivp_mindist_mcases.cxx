@@ -492,29 +492,37 @@ static bool ivp_kk_better_gradient(const IVP_U_Point *edge, const IVP_U_Point *h
                                    IVP_DOUBLE minimum, IVP_DOUBLE *gradient)
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_U_Float80 delta = fp.add(fp.add(
-        fp.multiply(fp.load(edge->k[1]), fp.load(hesse->k[1])),
-        fp.multiply(fp.load(edge->k[2]), fp.load(hesse->k[2]))),
-        fp.multiply(fp.load(edge->k[0]), fp.load(hesse->k[0])));
-    const IVP_DOUBLE stored_delta = fp.store_double(delta);
-    const IVP_X87_Arithmetic::Relation sign = fp.compare(delta, fp.load(0.0));
-    if (sign != IVP_X87_Arithmetic::LESS && sign != IVP_X87_Arithmetic::UNORDERED) return false;
-    const IVP_FLOAT hesse_square = fp.store_float(fp.add(fp.add(
-        fp.multiply(fp.load(hesse->k[0]), fp.load(hesse->k[0])),
-        fp.multiply(fp.load(hesse->k[2]), fp.load(hesse->k[2]))),
-        fp.multiply(fp.load(hesse->k[1]), fp.load(hesse->k[1]))));
-    const IVP_DOUBLE inverse_hesse = fp.store_double(IVP_Fast_Math::isqrt_extended(fp, double(hesse_square), 2));
-    const IVP_FLOAT edge_square = fp.store_float(fp.add(fp.add(
-        fp.multiply(fp.load(edge->k[2]), fp.load(edge->k[2])),
-        fp.multiply(fp.load(edge->k[1]), fp.load(edge->k[1]))),
-        fp.multiply(fp.load(edge->k[0]), fp.load(edge->k[0]))));
-    const IVP_U_Float80 value = fp.multiply(fp.multiply(IVP_Fast_Math::isqrt_extended(fp, double(edge_square), 2),
-        fp.load(stored_delta)), fp.load(inverse_hesse));
-    const IVP_DOUBLE stored_gradient = fp.store_double(value);
-    const IVP_X87_Arithmetic::Relation relation = fp.compare(value, fp.load(minimum));
-    if (relation != IVP_X87_Arithmetic::LESS && relation != IVP_X87_Arithmetic::UNORDERED) return false;
-    *gradient = stored_gradient;
+    struct Better
+    {
+        double gradient;
+        int64_t better;
+    };
+    const Better found = ivp_x87_evaluate<Better>("edge-edge gradient", [&](auto &fp, Better &result) {
+        const auto delta = fp.add(fp.add(
+            fp.multiply(fp.load(edge->k[1]), fp.load(hesse->k[1])),
+            fp.multiply(fp.load(edge->k[2]), fp.load(hesse->k[2]))),
+            fp.multiply(fp.load(edge->k[0]), fp.load(hesse->k[0])));
+        const IVP_X87_Arithmetic::Relation sign = fp.compare(delta, fp.load(0.0));
+        if (sign != IVP_X87_Arithmetic::LESS && sign != IVP_X87_Arithmetic::UNORDERED) return;
+        const IVP_DOUBLE stored_delta = fp.store_double(delta);
+        const IVP_FLOAT hesse_square = fp.store_float(fp.add(fp.add(
+            fp.multiply(fp.load(hesse->k[0]), fp.load(hesse->k[0])),
+            fp.multiply(fp.load(hesse->k[2]), fp.load(hesse->k[2]))),
+            fp.multiply(fp.load(hesse->k[1]), fp.load(hesse->k[1]))));
+        const IVP_DOUBLE inverse_hesse = fp.store_double(IVP_Fast_Math::isqrt_extended(fp, double(hesse_square), 2));
+        const IVP_FLOAT edge_square = fp.store_float(fp.add(fp.add(
+            fp.multiply(fp.load(edge->k[2]), fp.load(edge->k[2])),
+            fp.multiply(fp.load(edge->k[1]), fp.load(edge->k[1]))),
+            fp.multiply(fp.load(edge->k[0]), fp.load(edge->k[0]))));
+        const auto value = fp.multiply(fp.multiply(IVP_Fast_Math::isqrt_extended(fp, double(edge_square), 2),
+            fp.load(stored_delta)), fp.load(inverse_hesse));
+        const IVP_X87_Arithmetic::Relation relation = fp.compare(value, fp.load(minimum));
+        if (relation != IVP_X87_Arithmetic::LESS && relation != IVP_X87_Arithmetic::UNORDERED) return;
+        result.gradient = fp.store_double(value);
+        result.better = 1;
+    });
+    if (!found.better) return false;
+    *gradient = found.gradient;
     return true;
 #else
     const IVP_DOUBLE delta=edge->dot_product(hesse);
@@ -899,25 +907,29 @@ IVP_MRC_TYPE IVP_Mindist_Minimize_Solver::p_minimize_PP(const IVP_Compact_Edge *
 #if IVP_ENABLE_X87_EMULATION
         // Retail RVA 0x32350 keeps the differences, the square sum (z, y, then x), the inverse root and the length on
         // the x87 stack; the plane's y and z components pass through binary64 temporaries, x is stored directly.
-        IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-        const IVP_U_Float80 dx = fp.subtract(fp.load(points_ws[0].k[0]), fp.load(points_ws[1].k[0]));
-        const IVP_U_Float80 dy = fp.subtract(fp.load(points_ws[0].k[1]), fp.load(points_ws[1].k[1]));
-        const IVP_U_Float80 dz = fp.subtract(fp.load(points_ws[0].k[2]), fp.load(points_ws[1].k[2]));
-        const IVP_U_Float80 qlen = fp.add(fp.add(fp.multiply(dz, dz), fp.multiply(dy, dy)), fp.multiply(dx, dx));
-        if (fp.compare(qlen, fp.load((double)P_DOUBLE_RES)) == IVP_X87_Arithmetic::GREATER)
+        struct Plane
         {
-            const IVP_U_Float80 inv_len = IVP_Fast_Math::isqrt_extended(fp, qlen, 3);
-            mindist->len_numerator = fp.store_float(fp.subtract(fp.multiply(inv_len, qlen), fp.load(mindist->sum_extra_radius)));
+            float k[3], length;
+            int far_enough;
+        };
+        const Plane plane = ivp_x87_evaluate<Plane>("mindist plane of two points", [&](auto &fp, Plane &result) {
+            const auto dx = fp.subtract(fp.load(points_ws[0].k[0]), fp.load(points_ws[1].k[0]));
+            const auto dy = fp.subtract(fp.load(points_ws[0].k[1]), fp.load(points_ws[1].k[1]));
+            const auto dz = fp.subtract(fp.load(points_ws[0].k[2]), fp.load(points_ws[1].k[2]));
+            const auto qlen = fp.add(fp.add(fp.multiply(dz, dz), fp.multiply(dy, dy)), fp.multiply(dx, dx));
+            if (fp.compare(qlen, fp.load((double)P_DOUBLE_RES)) != IVP_X87_Arithmetic::GREATER) return;
+            const auto inv_len = IVP_Fast_Math::isqrt_extended(fp, qlen, 3);
+            result.length = fp.store_float(fp.subtract(fp.multiply(inv_len, qlen), fp.load(mindist->sum_extra_radius)));
             const double plane_y = fp.store_double(fp.multiply(dy, inv_len));
             const double plane_z = fp.store_double(fp.multiply(dz, inv_len));
-            mindist->contact_plane.k[0] = fp.store_float(fp.multiply(dx, inv_len));
-            mindist->contact_plane.k[1] = fp.store_float(fp.load(plane_y));
-            mindist->contact_plane.k[2] = fp.store_float(fp.load(plane_z));
-        }
-        else
-        {
-            return IVP_MRC_ENDLESS_LOOP;
-        }
+            result.k[0] = fp.store_float(fp.multiply(dx, inv_len));
+            result.k[1] = fp.store_float(fp.load(plane_y));
+            result.k[2] = fp.store_float(fp.load(plane_z));
+            result.far_enough = 1;
+        });
+        if (!plane.far_enough) return IVP_MRC_ENDLESS_LOOP;
+        mindist->len_numerator = plane.length;
+        for (int axis = 0; axis < 3; ++axis) mindist->contact_plane.k[axis] = plane.k[axis];
 #else
         IVP_DOUBLE qlen = points_ws[0].quad_distance_to(&points_ws[1]);
         if (qlen > P_DOUBLE_RES)
@@ -963,15 +975,22 @@ IVP_MRC_TYPE IVP_Mindist_Minimize_Solver::p_minimize_PP(const IVP_Compact_Edge *
         // as a double.  Per edge (0x3264D) grad sums x, y, then z, minus dist, and is compared with 0 in ST before its
         // double store; the edge's quad length (z, y, then x, float differences in ST) goes to isqrt_float (0xDAE0,
         // two steps, ST0 result) as a float, and the product with the stored grad is compared with s_grad_max in ST.
-        IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-        for (int axis = 0; axis < 3; ++axis)
-            Pm_P_Pmos.k[axis] = fp.store_double(fp.subtract(fp.load(P_Pmos->k[axis]), fp.load(Pm_Pmos->k[axis])));
+        struct Offset
+        {
+            double k[3], dist;
+        };
+        const Offset offset = ivp_x87_evaluate<Offset>("mindist walk: offset", [&](auto &fp, Offset &result) {
+            for (int axis = 0; axis < 3; ++axis)
+                result.k[axis] = fp.store_double(fp.subtract(fp.load(P_Pmos->k[axis]), fp.load(Pm_Pmos->k[axis])));
+            result.dist = fp.store_double(fp.add(fp.add(
+                fp.multiply(fp.load(Pm_Pmos->k[2]), fp.load(result.k[2])),
+                fp.multiply(fp.load(Pm_Pmos->k[1]), fp.load(result.k[1]))),
+                fp.multiply(fp.load(Pm_Pmos->k[0]), fp.load(result.k[0]))));
+        });
+        for (int axis = 0; axis < 3; ++axis) Pm_P_Pmos.k[axis] = offset.k[axis];
 
         // each edge
-        IVP_DOUBLE dist = fp.store_double(fp.add(fp.add(
-            fp.multiply(fp.load(Pm_Pmos->k[2]), fp.load(Pm_P_Pmos.k[2])),
-            fp.multiply(fp.load(Pm_Pmos->k[1]), fp.load(Pm_P_Pmos.k[1]))),
-            fp.multiply(fp.load(Pm_Pmos->k[0]), fp.load(Pm_P_Pmos.k[0]))));
+        const IVP_DOUBLE dist = offset.dist;
 #else
         Pm_P_Pmos.subtract(P_Pmos, Pm_Pmos);
 
@@ -987,28 +1006,36 @@ IVP_MRC_TYPE IVP_Mindist_Minimize_Solver::p_minimize_PP(const IVP_Compact_Edge *
         {
             const IVP_U_Float_Point *tp_next_os = IVP_CLS.give_object_coords(e, m_cache_Pm);
 #if IVP_ENABLE_X87_EMULATION
-            const IVP_U_Float80 grad_extended = fp.subtract(fp.add(fp.add(
-                fp.multiply(fp.load(tp_next_os->k[0]), fp.load(Pm_P_Pmos.k[0])),
-                fp.multiply(fp.load(tp_next_os->k[1]), fp.load(Pm_P_Pmos.k[1]))),
-                fp.multiply(fp.load(tp_next_os->k[2]), fp.load(Pm_P_Pmos.k[2]))), fp.load(dist));
-            const IVP_DOUBLE grad = fp.store_double(grad_extended);
-            if (fp.compare(grad_extended, fp.load(0.0)) == IVP_X87_Arithmetic::GREATER)
+            struct Step
             {
-                const IVP_U_Float80 dx = fp.subtract(fp.load(tp_next_os->k[0]), fp.load(Pm_Pmos->k[0]));
-                const IVP_U_Float80 dy = fp.subtract(fp.load(tp_next_os->k[1]), fp.load(Pm_Pmos->k[1]));
-                const IVP_U_Float80 dz = fp.subtract(fp.load(tp_next_os->k[2]), fp.load(Pm_Pmos->k[2]));
+                double scaled;
+                int64_t greater;
+            };
+            const Step step = ivp_x87_evaluate<Step>("mindist walk: edge", [&](auto &fp, Step &result) {
+                const auto grad_extended = fp.subtract(fp.add(fp.add(
+                    fp.multiply(fp.load(tp_next_os->k[0]), fp.load(Pm_P_Pmos.k[0])),
+                    fp.multiply(fp.load(tp_next_os->k[1]), fp.load(Pm_P_Pmos.k[1]))),
+                    fp.multiply(fp.load(tp_next_os->k[2]), fp.load(Pm_P_Pmos.k[2]))), fp.load(dist));
+                if (fp.compare(grad_extended, fp.load(0.0)) != IVP_X87_Arithmetic::GREATER) return;
+                const IVP_DOUBLE grad = fp.store_double(grad_extended);
+                const auto dx = fp.subtract(fp.load(tp_next_os->k[0]), fp.load(Pm_Pmos->k[0]));
+                const auto dy = fp.subtract(fp.load(tp_next_os->k[1]), fp.load(Pm_Pmos->k[1]));
+                const auto dz = fp.subtract(fp.load(tp_next_os->k[2]), fp.load(Pm_Pmos->k[2]));
                 const IVP_FLOAT quad = fp.store_float(fp.add(fp.add(fp.multiply(dz, dz), fp.multiply(dy, dy)), fp.multiply(dx, dx)));
-                const IVP_U_Float80 scaled = fp.multiply(IVP_Fast_Math::isqrt_extended(fp, double(quad), 2), fp.load(grad));
-                if (fp.compare(scaled, fp.load(s_grad_max)) == IVP_X87_Arithmetic::GREATER)
-                { // search for greatest step to walk
-                    // now we found a new smax _value, check for espilon
-                    P_Pmos_max = P_Pmos;
-                    s_grad_max = fp.store_double(scaled);
-                    Kmax = e;
-                    Pmax = Point[ip];
-                    m_cache_K_max = m_cache_Pm;
-                    m_cache_P_max = m_cache[ip];
-                }
+                const auto scaled = fp.multiply(IVP_Fast_Math::isqrt_extended(fp, double(quad), 2), fp.load(grad));
+                if (fp.compare(scaled, fp.load(s_grad_max)) != IVP_X87_Arithmetic::GREATER) return;
+                result.scaled = fp.store_double(scaled);
+                result.greater = 1;
+            });
+            if (step.greater)
+            { // search for greatest step to walk
+                // now we found a new smax _value, check for espilon
+                P_Pmos_max = P_Pmos;
+                s_grad_max = step.scaled;
+                Kmax = e;
+                Pmax = Point[ip];
+                m_cache_K_max = m_cache_Pm;
+                m_cache_P_max = m_cache[ip];
             }
 #else
             IVP_DOUBLE grad = Pm_P_Pmos.dot_product(tp_next_os) - dist;

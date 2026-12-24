@@ -1,0 +1,411 @@
+#ifndef IVP_U_X87_CERTIFIED_INCLUDED
+#define IVP_U_X87_CERTIFIED_INCLUDED
+
+// The restored x87 sequences in hardware double arithmetic, with a certificate at every store.
+//
+// A sequence is written once, as a template over its arithmetic. With IVP_X87_Arithmetic it is the model. With
+// IVP_X87_Certified every intermediate is a pair of doubles and a bound on its distance from the value the model has at
+// that place; a store, a spill or a comparison is decided only when every number within the bound gives the same answer.
+// One undecided answer and the caller discards everything and runs the model, so the result is the model's in every case.
+// ivp_docs/x87-arithmetic.md ("Certified double arithmetic") derives the bounds.
+//
+// Conditions, all checked here or by ivp_x87_evaluate:
+//   the object's control is 64-bit precision, nearest rounding (else the model runs);
+//   the compiler evaluates double as double: no fast-math, no contraction (the build passes -ffp-contract=off), no x87;
+//   the thread's SSE / NEON control word is the default one (nearest, no flush to zero), as every other double here needs;
+//   a loaded double is zero or within 2^-120 ... 2^120, and a sequence multiplies at most five loaded values together
+//   between two roundings, or more only where a comparison has kept them away from zero: no product, error term or bound
+//   then leaves the normal range.
+// The model's exception flags are not raised; nothing outside the tests reads them.
+
+#include <ivu_x87.hxx>
+#include <math.h>
+
+// IVP_X87_CERTIFICATES (CMake): OFF the model alone; ON; COUNT, ON with counts per place; CHECK, COUNT with both ways for
+// every call and an abort on the first difference (COUNT and CHECK for tests, one thread).
+#define IVP_X87_CERTIFICATES_OFF 0
+#define IVP_X87_CERTIFICATES_ON 1
+#define IVP_X87_CERTIFICATES_COUNT 2
+#define IVP_X87_CERTIFICATES_CHECK 3
+#ifndef IVP_X87_CERTIFICATES
+#define IVP_X87_CERTIFICATES IVP_X87_CERTIFICATES_OFF
+#endif
+// 32-bit x86 returns doubles in ST0 and may evaluate in x87 registers: the model alone.
+#if IVP_X87_ARITHMETIC != IVP_X87_SOFT || defined(_M_IX86) || defined(__i386__)
+#undef IVP_X87_CERTIFICATES
+#define IVP_X87_CERTIFICATES IVP_X87_CERTIFICATES_OFF
+#endif
+
+#if IVP_X87_CERTIFICATES
+#if defined(__FAST_MATH__) || defined(_M_FP_FAST)
+#error "the certificates need the written order of floating-point operations: no fast-math"
+#endif
+
+// The model's value is within `error` * (1 + 2^-20) of hi + lo, and |lo| is at most 2^14 * error (so the roundings of lo
+// itself, 2^-53 of it, stay inside the factor): error 0 means the value is hi.
+struct IVP_X87_Pair
+{
+    double hi, lo, error;
+};
+
+// A sum of doubles (products of two floats, mostly): lo is followed exactly and may stand beside error 0. Such a sum often
+// fits the model's 64 bits, where the model does not round and the store must break ties as it does.
+struct IVP_X87_Sum
+{
+    double hi, lo, error;
+    operator IVP_X87_Pair() const
+    {
+        IVP_X87_Pair result = {hi, lo, error + fabs(lo) * (1.0 / 16384.0)};
+        return result;
+    }
+};
+
+class IVP_X87_Certified
+{
+    // not 0: a loaded value was out of range or an answer undecided
+    unsigned undecided;
+
+    static double smaller(double a, double b) { return a < b ? a : b; }
+    static double magnitude(double x) { return fabs(x); }
+    static double half_ulp() { return 1.0 / 18446744073709551616.0; } // 2^-64: the model's rounding, relative
+
+    static bool in_range(double x) // 2^-240 ... 2^240
+    {
+        return magnitude(x) > 5.6597994242667e-73 && magnitude(x) < 1.7668470647783843e72;
+    }
+
+    // Knuth: sum + rest is a + b
+    static IVP_X87_FORCEINLINE double two_sum(double a, double b, double *rest)
+    {
+        const double sum = a + b, part = sum - a;
+        *rest = (a - (sum - part)) + (b - part);
+        return sum;
+    }
+    // Veltkamp: high (26 bits) + low (26 bits and sign) is a
+    static IVP_X87_FORCEINLINE double split(double a, double *low)
+    {
+        const double wide = 134217729.0 * a, high = wide - (wide - a);
+        *low = a - high;
+        return high;
+    }
+    // Dekker: product + rest is a * b
+    static IVP_X87_FORCEINLINE double two_product(double a, double b, double *rest)
+    {
+        double a_low, b_low;
+        const double product = a * b, a_high = split(a, &a_low), b_high = split(b, &b_low);
+        *rest = (((a_high * b_high - product) + a_high * b_low) + a_low * b_high) + a_low * b_low;
+        return product;
+    }
+    // hi and lo such that hi is the double nearest to hi + lo; a zero keeps the sign it has in hi
+    static IVP_X87_FORCEINLINE void normalize(IVP_X87_Pair *value)
+    {
+        double rest;
+        const double sum = two_sum(value->hi, value->lo, &rest);
+        value->hi = sum == value->hi ? value->hi : sum;
+        value->lo = rest;
+    }
+    // The model rounds the exact result once more. Half a unit bounds that, and so does the distance to any number of
+    // 64 bits; hi is one, so a result that is a double keeps error 0.
+    static IVP_X87_FORCEINLINE IVP_X87_Pair rounded(double hi, double lo, double error)
+    {
+        IVP_X87_Pair result;
+        result.hi = hi;
+        result.lo = lo;
+        result.error = error + smaller(half_ulp() * magnitude(hi), magnitude(lo) + error);
+        return result;
+    }
+    // The same with a closer number of 64 bits: hi + grid, grid being lo to a multiple of 2^-62 of hi's binade (or
+    // 2^-63, when the sum with hi / 1024 falls below its binade).
+    static IVP_X87_FORCEINLINE IVP_X87_Sum rounded_sum(double hi, double lo, double error)
+    {
+        const double step = hi * (1.0 / 1024.0), grid = (lo + step) - step;
+        IVP_X87_Sum result;
+        result.hi = hi;
+        result.lo = lo;
+        result.error = error + smaller(half_ulp() * magnitude(hi), magnitude(lo - grid) + error);
+        return result;
+    }
+    static IVP_X87_FORCEINLINE IVP_X87_Pair pair(double value)
+    {
+        IVP_X87_Pair result = {value, 0, 0};
+        return result;
+    }
+    static IVP_X87_FORCEINLINE IVP_X87_Pair pair(const IVP_X87_Pair &value) { return value; }
+    static IVP_X87_FORCEINLINE IVP_X87_Pair pair(const IVP_X87_Sum &value) { return value; }
+
+public:
+    typedef IVP_X87_Arithmetic::Relation Relation;
+
+    IVP_X87_Certified() : undecided(0) {}
+    bool decided() const { return undecided == 0; }
+    void give_up() { undecided = 1; }
+
+    // Loaded values stay plain: a float has 24 bits and a product of two is a double.
+    IVP_X87_FORCEINLINE float load(float value) { return value; }
+    IVP_X87_FORCEINLINE double load(int32_t value) { return value; }
+    IVP_X87_FORCEINLINE double load(double value)
+    {
+        uint64_t bits;
+        memcpy(&bits, &value, sizeof(bits));
+        const unsigned exponent = static_cast<unsigned>(bits >> 52) & 0x7ff;
+        undecided |= static_cast<unsigned>(exponent - (1023 - 120) > 240) & static_cast<unsigned>((bits << 1) != 0);
+        return value;
+    }
+
+    IVP_X87_FORCEINLINE double multiply(float a, float b) { return static_cast<double>(a) * b; }
+    IVP_X87_FORCEINLINE IVP_X87_Pair multiply(double a, float b)
+    {
+        double low;
+        const double wide_b = b, product = a * wide_b, high = split(a, &low);
+        return rounded(product, (high * wide_b - product) + low * wide_b, 0);
+    }
+    IVP_X87_FORCEINLINE IVP_X87_Pair multiply(float a, double b) { return multiply(b, a); }
+    IVP_X87_FORCEINLINE IVP_X87_Pair multiply(double a, double b)
+    {
+        double rest;
+        const double product = two_product(a, b, &rest);
+        return rounded(product, rest, 0);
+    }
+    IVP_X87_FORCEINLINE IVP_X87_Pair multiply(IVP_X87_Pair a, double b)
+    {
+        double rest;
+        normalize(&a);
+        const double product = two_product(a.hi, b, &rest);
+        return rounded(product, rest + a.lo * b, a.error * magnitude(b));
+    }
+    IVP_X87_FORCEINLINE IVP_X87_Pair multiply(double a, const IVP_X87_Pair &b) { return multiply(b, a); }
+    IVP_X87_FORCEINLINE IVP_X87_Pair multiply(const IVP_X87_Pair &a, float b) { return multiply(a, static_cast<double>(b)); }
+    IVP_X87_FORCEINLINE IVP_X87_Pair multiply(float a, const IVP_X87_Pair &b) { return multiply(b, static_cast<double>(a)); }
+    IVP_X87_FORCEINLINE IVP_X87_Pair multiply(IVP_X87_Pair a, IVP_X87_Pair b)
+    {
+        double rest;
+        normalize(&a);
+        normalize(&b);
+        const double product = two_product(a.hi, b.hi, &rest);
+        return rounded(product, rest + (a.hi * b.lo + a.lo * b.hi),
+            magnitude(a.hi) * b.error + (magnitude(b.hi) + b.error) * a.error);
+    }
+
+    IVP_X87_FORCEINLINE IVP_X87_Sum add(double a, double b)
+    {
+        double rest;
+        const double sum = two_sum(a, b, &rest);
+        return rounded_sum(sum, rest, 0);
+    }
+    IVP_X87_FORCEINLINE IVP_X87_Sum add(const IVP_X87_Sum &a, double b)
+    {
+        double rest, last;
+        const double sum = two_sum(a.hi, b, &rest), lo = two_sum(rest, a.lo, &last);
+        return rounded_sum(sum, lo, a.error + magnitude(last));
+    }
+    IVP_X87_FORCEINLINE IVP_X87_Sum add(double a, const IVP_X87_Sum &b) { return add(b, a); }
+    IVP_X87_FORCEINLINE IVP_X87_Pair add(const IVP_X87_Pair &a, double b)
+    {
+        double rest;
+        const double sum = two_sum(a.hi, b, &rest);
+        return rounded(sum, rest + a.lo, a.error);
+    }
+    IVP_X87_FORCEINLINE IVP_X87_Pair add(double a, const IVP_X87_Pair &b) { return add(b, a); }
+    IVP_X87_FORCEINLINE IVP_X87_Pair add(const IVP_X87_Pair &a, const IVP_X87_Pair &b)
+    {
+        double rest;
+        const double sum = two_sum(a.hi, b.hi, &rest);
+        return rounded(sum, (rest + a.lo) + b.lo, a.error + b.error);
+    }
+    template <class A, class B>
+    IVP_X87_FORCEINLINE auto subtract(const A &a, const B &b) { return add(a, negate(b)); }
+    IVP_X87_FORCEINLINE double negate(double a) { return -a; }
+    template <class V>
+    IVP_X87_FORCEINLINE V negate(const V &a)
+    {
+        const V result = {-a.hi, -a.lo, a.error};
+        return result;
+    }
+    IVP_X87_FORCEINLINE float negate(float a) { return -a; }
+
+    // IVP_Fast_Math::isqrt_extended as one expression: the inverse root, the iteration's own error (left after two or
+    // three steps from the integer seed) and three roundings of its last correction.
+    IVP_X87_FORCEINLINE IVP_X87_Pair inverse_root(IVP_X87_Pair square, int resolution_steps)
+    {
+        normalize(&square);
+        uint64_t bits;
+        memcpy(&bits, &square.hi, sizeof(bits));
+        // The seed is made from the high word of the square stored as a double: hi's own, unless the store could land
+        // in the next word.
+        const uint32_t low = static_cast<uint32_t>(bits), high = static_cast<uint32_t>(bits >> 32);
+        if (!in_range(square.hi) || !(square.hi > 0) || !(square.error <= square.hi * (1.0 / 1125899906842624.0)) // 2^-50
+            || (square.error != 0 && low - 16u >= 0xffffffe0u) || resolution_steps < 2)
+            undecided = 1;
+        const double root = sqrt(square.hi), inverse = 1.0 / root;
+        double square_rest, unit_rest;
+        const double inverse_square = two_product(inverse, inverse, &square_rest);
+        const double unit = two_product(square.hi, inverse_square, &unit_rest);
+        double correction = 0.5 * (((1.0 - unit) - unit_rest) - (square.hi * square_rest + square.lo * inverse_square));
+        if (resolution_steps == 2)
+        {
+            bits = static_cast<uint64_t>(static_cast<uint32_t>(static_cast<int32_t>(0x7ff00000u - high) >> 1) + 0x1ff00000u) << 32;
+            double seed;
+            memcpy(&seed, &bits, sizeof(seed));
+            double relative = seed * root - 1.0;
+            for (int i = 0; i < 4; ++i) relative = -(relative * relative) * (1.5 + 0.5 * relative);
+            correction += relative;
+        }
+        IVP_X87_Pair result;
+        result.hi = inverse;
+        result.lo = inverse * correction;
+        result.error = inverse * (3.01 * half_ulp() + 0.51 * (square.error * (inverse * inverse)));
+        return result;
+    }
+    IVP_X87_FORCEINLINE IVP_X87_Pair inverse_root(double square, int resolution_steps) { return inverse_root(pair(square), resolution_steps); }
+
+    IVP_X87_FORCEINLINE IVP_X87_Pair square_root(IVP_X87_Pair value)
+    {
+        normalize(&value);
+        if (value.hi == 0 && value.error == 0) return value;
+        undecided |= static_cast<unsigned>(!in_range(value.hi)) | static_cast<unsigned>(!(value.hi > 0))
+            | static_cast<unsigned>(!(value.error <= value.hi * (1.0 / 1125899906842624.0))); // 2^-50
+        double rest;
+        const double root = sqrt(value.hi), square = two_product(root, root, &rest), half_inverse = 0.5 / root;
+        return rounded(root, (((value.hi - square) - rest) + value.lo) * half_inverse, value.error * half_inverse);
+    }
+    IVP_X87_FORCEINLINE IVP_X87_Pair square_root(double value) { return square_root(pair(value)); }
+    IVP_X87_FORCEINLINE IVP_X87_Pair divide(IVP_X87_Pair a, IVP_X87_Pair b)
+    {
+        normalize(&a);
+        normalize(&b);
+        undecided |= static_cast<unsigned>(!in_range(b.hi))
+            | static_cast<unsigned>(!(b.error <= magnitude(b.hi) * (1.0 / 1125899906842624.0)));
+        double rest;
+        const double quotient = a.hi / b.hi, product = two_product(quotient, b.hi, &rest);
+        return rounded(quotient, ((((a.hi - product) - rest) + a.lo) - quotient * b.lo) / b.hi,
+            (a.error + magnitude(quotient) * b.error) / magnitude(b.hi));
+    }
+    template <class A, class B>
+    IVP_X87_FORCEINLINE IVP_X87_Pair divide(const A &a, const B &b) { return divide(pair(a), pair(b)); }
+    IVP_X87_FORCEINLINE double absolute(double value) { return magnitude(value); }
+    template <class V>
+    IVP_X87_FORCEINLINE V absolute(const V &value)
+    {
+        const double reach = (magnitude(value.lo) + value.error) * (1.0 + 1.0 / 1048576.0);
+        undecided |= static_cast<unsigned>(!(magnitude(value.hi) >= reach));
+        const V result = {magnitude(value.hi), value.hi < 0 ? -value.lo : value.lo, value.error};
+        return result;
+    }
+
+    IVP_X87_FORCEINLINE double store_double(double value)
+    {
+        undecided |= static_cast<unsigned>(value != value); // which NaN is the model's business
+        return value;
+    }
+    // The model's value v has 64 bits, so v beyond the tie between hi and its neighbour is beyond it by 2^-64 of hi or
+    // more, and the rounding of lo +- reach (2^-106) cannot hide that.
+    template <class V>
+    IVP_X87_FORCEINLINE double store_double(const V &extended)
+    {
+        IVP_X87_Pair value = {extended.hi, extended.lo, extended.error};
+        normalize(&value);
+        const double reach = value.error * (1.0 + 1.0 / 1048576.0);
+        undecided |= static_cast<unsigned>(!(value.hi + (value.lo + reach) == value.hi))
+            | static_cast<unsigned>(!(value.hi + (value.lo - reach) == value.hi));
+        return value.hi;
+    }
+    IVP_X87_FORCEINLINE float store_float(float value) { return store_float(static_cast<double>(value)); }
+    IVP_X87_FORCEINLINE float store_float(double value) { return static_cast<float>(store_double(value)); }
+    template <class V>
+    IVP_X87_FORCEINLINE float store_float(const V &value)
+    {
+        // Rounding is monotonic: both ends give one float, so everything between does. The ends are themselves rounded.
+        const double reach = (magnitude(value.lo) + value.error) * (1.0 + 1.0 / 1048576.0),
+            slack = reach == 0 ? 0 : reach + magnitude(value.hi) * (1.0 / 4503599627370496.0);
+        const float low = static_cast<float>(value.hi - slack), high = static_cast<float>(value.hi + slack);
+        undecided |= static_cast<unsigned>(!(low == high)) | static_cast<unsigned>(slack != 0 && low == 0);
+        return static_cast<float>(value.hi); // not an end: a zero keeps its sign
+    }
+    template <class V> IVP_X87_FORCEINLINE double round_double(const V &value) { return load(store_double(value)); }
+    template <class V> IVP_X87_FORCEINLINE float round_float(const V &value) { return store_float(value); }
+
+    IVP_X87_FORCEINLINE Relation compare(double a, double b) // UNORDERED only for a NaN that a float load brought
+    {
+        return a < b ? IVP_X87_Arithmetic::LESS : a > b ? IVP_X87_Arithmetic::GREATER
+            : a == b ? IVP_X87_Arithmetic::EQUAL : IVP_X87_Arithmetic::UNORDERED;
+    }
+    template <class A, class B>
+    IVP_X87_FORCEINLINE Relation compare(const A &a, const B &b)
+    {
+        const IVP_X87_Pair difference = subtract(pair(a), pair(b));
+        const double reach = (magnitude(difference.lo) + difference.error) * (1.0 + 1.0 / 1048576.0);
+        if (difference.hi > reach) return IVP_X87_Arithmetic::GREATER;
+        if (difference.hi < -reach) return IVP_X87_Arithmetic::LESS;
+        undecided |= static_cast<unsigned>(!(difference.hi == 0 && reach == 0));
+        return IVP_X87_Arithmetic::EQUAL;
+    }
+};
+#if IVP_X87_CERTIFICATES >= IVP_X87_CERTIFICATES_COUNT
+struct IVP_X87_Certificate_Count
+{
+    const char *place;
+    unsigned long long calls, undecided;
+};
+extern IVP_X87_Certificate_Count ivp_x87_certificate_counts[256];
+IVP_X87_Certificate_Count *ivp_x87_certificate_count(const char *place); // the place's entry, made when first asked for
+void ivp_x87_certificate_differs(const char *place);                     // reports and aborts
+#endif
+#endif
+
+template <class Fp, class V>
+IVP_X87_FORCEINLINE void ivp_x87_store(Fp &fp, const V &value, float *to) { *to = fp.store_float(value); }
+template <class Fp, class V>
+IVP_X87_FORCEINLINE void ivp_x87_store(Fp &fp, const V &value, double *to) { *to = fp.store_double(value); }
+
+// The model alone: a place where the certificates gave up, or that never tries them.
+template <class Result, class Sequence>
+IVP_X87_NOINLINE Result ivp_x87_evaluate_model(const Sequence &sequence)
+{
+    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+    Result result = Result();
+    sequence(fp, result);
+    return result;
+}
+
+// Runs `sequence`, a function of (auto &fp, Result &result) that writes nothing but `result`, and returns the result the
+// model gives. Result is a plain struct without padding (the check compares bytes).
+template <class Result, class Sequence>
+IVP_X87_FORCEINLINE Result ivp_x87_evaluate(const char *place, const Sequence &sequence)
+{
+    (void)place;
+#if IVP_X87_CERTIFICATES
+    if (IVP_X87_Control::is_extended_nearest())
+    {
+        IVP_X87_Certified fp;
+        Result result = Result();
+        sequence(fp, result);
+#if IVP_X87_CERTIFICATES >= IVP_X87_CERTIFICATES_COUNT
+        static IVP_X87_Certificate_Count *const count = ivp_x87_certificate_count(place);
+        ++count->calls;
+        count->undecided += !fp.decided();
+#endif
+#if IVP_X87_CERTIFICATES == IVP_X87_CERTIFICATES_CHECK
+        const Result model = ivp_x87_evaluate_model<Result>(sequence);
+        if (fp.decided() && memcmp(&result, &model, sizeof(Result))) ivp_x87_certificate_differs(place);
+#endif
+        if (fp.decided()) return result;
+    }
+#endif
+    return ivp_x87_evaluate_model<Result>(sequence);
+}
+
+// The same for a sequence, a function of (auto &fp), whose value a function returns as a double: 32-bit x86 may return
+// the model's extended value in ST0 unrounded (IVP_X87_Arithmetic::return_double).
+template <class Sequence>
+IVP_X87_FORCEINLINE double ivp_x87_evaluate_returned(const char *place, const Sequence &sequence)
+{
+#if IVP_X87_CERTIFICATES
+    return ivp_x87_evaluate<double>(place, [&](auto &fp, double &result) { result = fp.store_double(sequence(fp)); });
+#else
+    (void)place;
+    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+    return fp.return_double(sequence(fp));
+#endif
+}
+
+#endif

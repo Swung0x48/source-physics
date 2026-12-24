@@ -689,28 +689,39 @@ IVP_MRC_TYPE IVP_Mindist_Minimize_Solver::minimize_BB(IVP_Mindist_Minimize_Solve
         // (x*x + y*y) + z*z and the inlined isqrt(qlen, 3) stay in ST; the
         // length and the scaled plane are float stores. The center offset of
         // the halfspace dot is not rounded: (y + z) + x in ST.
-        IVP_X87_Arithmetic fp(IVP_X87_Control::current());
         IVP_Mindist *md = mms->mindist;
-        IVP_U_Float_Point &plane = md->contact_plane;
-        plane.k[0] = fp.store_float(fp.subtract(fp.load(A->k[0]), fp.load(B->k[0])));
-        plane.k[1] = fp.store_float(fp.subtract(fp.load(A->k[1]), fp.load(B->k[1])));
-        plane.k[2] = fp.store_float(fp.round_double(fp.subtract(fp.load(A->k[2]), fp.load(B->k[2]))));
-        const IVP_U_Float80 x = fp.load(plane.k[0]), y = fp.load(plane.k[1]), z = fp.load(plane.k[2]);
-        const IVP_U_Float80 qlen = fp.add(fp.add(fp.multiply(x, x), fp.multiply(y, y)), fp.multiply(z, z));
-        IVP_U_Float80 inv_len = fp.load(1.0);
-        const IVP_X87_Arithmetic::Relation relation = fp.compare(fp.absolute(qlen), fp.load(P_DOUBLE_EPS));
-        if (relation == IVP_X87_Arithmetic::GREATER)
-            inv_len = IVP_Fast_Math::isqrt_extended(fp, qlen, 3);
-        md->len_numerator = fp.store_float(fp.subtract(fp.multiply(inv_len, qlen), fp.load(md->sum_extra_radius)));
-        for (int i = 0; i < 3; i++)
-            plane.k[i] = fp.store_float(fp.multiply(fp.load(plane.k[i]), inv_len));
+        struct Contact
+        {
+            float plane[3], length, center;
+        };
+        const Contact contact = ivp_x87_evaluate<Contact>("ball-ball plane", [&](auto &fp, Contact &result) {
+            const auto x = fp.load(fp.store_float(fp.subtract(fp.load(A->k[0]), fp.load(B->k[0]))));
+            const auto y = fp.load(fp.store_float(fp.subtract(fp.load(A->k[1]), fp.load(B->k[1]))));
+            const auto z = fp.load(fp.store_float(fp.round_double(fp.subtract(fp.load(A->k[2]), fp.load(B->k[2])))));
+            const auto qlen = fp.add(fp.add(fp.multiply(x, x), fp.multiply(y, y)), fp.multiply(z, z));
+            const auto scale = [&](const auto &inv_len) {
+                result.length = fp.store_float(fp.subtract(fp.multiply(inv_len, qlen), fp.load(md->sum_extra_radius)));
+                result.plane[0] = fp.store_float(fp.multiply(x, inv_len));
+                result.plane[1] = fp.store_float(fp.multiply(y, inv_len));
+                result.plane[2] = fp.store_float(fp.multiply(z, inv_len));
+            };
+            if (fp.compare(fp.absolute(qlen), fp.load(P_DOUBLE_EPS)) == IVP_X87_Arithmetic::GREATER)
+                scale(IVP_Fast_Math::isqrt_extended(fp, qlen, 3));
+            else
+                scale(fp.load(1.0));
 #ifdef IVP_HALFSPACE_OPTIMIZATION_ENABLED
-        IVP_U_Float80 diff_center[3];
-        for (int i = 0; i < 3; i++)
-            diff_center[i] = fp.subtract(fp.load(m_cache_A->core_pos.k[i]), fp.load(m_cache_B->core_pos.k[i]));
-        md->contact_dot_diff_center = fp.store_float(fp.add(fp.add(
-            fp.multiply(fp.load(plane.k[1]), diff_center[1]), fp.multiply(diff_center[2], fp.load(plane.k[2]))),
-            fp.multiply(fp.load(plane.k[0]), diff_center[0])));
+            const auto center_x = fp.subtract(fp.load(m_cache_A->core_pos.k[0]), fp.load(m_cache_B->core_pos.k[0]));
+            const auto center_y = fp.subtract(fp.load(m_cache_A->core_pos.k[1]), fp.load(m_cache_B->core_pos.k[1]));
+            const auto center_z = fp.subtract(fp.load(m_cache_A->core_pos.k[2]), fp.load(m_cache_B->core_pos.k[2]));
+            result.center = fp.store_float(fp.add(fp.add(
+                fp.multiply(fp.load(result.plane[1]), center_y), fp.multiply(center_z, fp.load(result.plane[2]))),
+                fp.multiply(fp.load(result.plane[0]), center_x)));
+#endif
+        });
+        for (int i = 0; i < 3; i++) md->contact_plane.k[i] = contact.plane[i];
+        md->len_numerator = contact.length;
+#ifdef IVP_HALFSPACE_OPTIMIZATION_ENABLED
+        md->contact_dot_diff_center = contact.center;
 #endif
     }
 #else

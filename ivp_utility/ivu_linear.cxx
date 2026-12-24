@@ -24,6 +24,7 @@
 #include <ivu_float.hxx>
 #if IVP_ENABLE_X87_EMULATION
 #include <ivu_x87.hxx>
+#include <ivu_x87_certified.hxx>
 #endif
 
 #if IVP_ENABLE_X87_EMULATION
@@ -52,6 +53,36 @@ static IVP_RETURN_TYPE ivp_point_normize(IVP_X87_Arithmetic &fp, Point *point,
     const IVP_U_Float80 factor = IVP_Fast_Math::isqrt_extended(fp, square, refinement_steps);
     ivp_point_scale(fp, point, factor);
     if (length) *length = fp.multiply(factor, square);
+    return IVP_OK;
+}
+
+// The same as a sequence of its own; the length is stored (0 for a point that is too short and stays as it is).
+template <class T>
+struct IVP_Point_Normized
+{
+    T k[4]; // the last unused: no padding
+    double length;
+    int64_t done;
+};
+
+template <class T, class Point>
+static IVP_X87_FORCEINLINE IVP_RETURN_TYPE ivp_point_normize(const char *place, Point *point, int refinement_steps, double *length = 0)
+{
+    const IVP_Point_Normized<T> normized = ivp_x87_evaluate<IVP_Point_Normized<T> >(place, [&](auto &fp, IVP_Point_Normized<T> &result) {
+        const auto x = fp.load(point->k[0]), y = fp.load(point->k[1]), z = fp.load(point->k[2]);
+        const auto square = fp.add(fp.add(fp.multiply(x, x), fp.multiply(y, y)), fp.multiply(z, z));
+        const IVP_X87_Arithmetic::Relation relation = fp.compare(square, fp.load(P_DOUBLE_EPS));
+        if (relation == IVP_X87_Arithmetic::LESS || relation == IVP_X87_Arithmetic::UNORDERED) return;
+        const auto factor = IVP_Fast_Math::isqrt_extended(fp, square, refinement_steps);
+        ivp_x87_store(fp, fp.multiply(factor, x), &result.k[0]);
+        ivp_x87_store(fp, fp.multiply(factor, y), &result.k[1]);
+        ivp_x87_store(fp, fp.multiply(factor, z), &result.k[2]);
+        if (length) result.length = fp.store_double(fp.multiply(factor, square));
+        result.done = 1;
+    });
+    if (length) *length = normized.length;
+    if (!normized.done) return IVP_FAULT;
+    for (int axis = 0; axis < 3; ++axis) point->k[axis] = normized.k[axis];
     return IVP_OK;
 }
 #endif
@@ -218,8 +249,7 @@ IVP_DOUBLE IVP_U_Point::real_length() const
 IVP_RETURN_TYPE IVP_U_Point::fast_normize()
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    return ivp_point_normize(fp, this, 2);
+    return ivp_point_normize<double>("point normize 2", this, 2);
 #else
     IVP_DOUBLE length = this->quad_length();
     if (length < P_DOUBLE_EPS)
@@ -243,10 +273,16 @@ IVP_U_Float80 IVP_U_Point::real_length_plus_normize_extended(IVP_X87_Arithmetic 
 IVP_DOUBLE IVP_U_Point::real_length_plus_normize()
 {
 #if IVP_ENABLE_X87_EMULATION
+#if IVP_X87_CERTIFICATES
+    double length;
+    ivp_point_normize<double>("point length + normize", this, 3, &length);
+    return length;
+#else
     IVP_X87_Arithmetic fp(IVP_X87_Control::current());
     IVP_U_Float80 length;
     ivp_point_normize(fp, this, 3, &length);
     return fp.return_double(length);
+#endif
 #else
     IVP_DOUBLE qlength = this->quad_length();
     if (qlength < P_DOUBLE_EPS)
@@ -274,10 +310,16 @@ IVP_U_Float80 IVP_U_Float_Point::real_length_plus_normize_extended(IVP_X87_Arith
 IVP_DOUBLE IVP_U_Float_Point::real_length_plus_normize()
 {
 #if IVP_ENABLE_X87_EMULATION
+#if IVP_X87_CERTIFICATES
+    double length;
+    ivp_point_normize<float>("float point length + normize", this, 3, &length);
+    return length;
+#else
     IVP_X87_Arithmetic fp(IVP_X87_Control::current());
     IVP_U_Float80 length;
     ivp_point_normize(fp, this, 3, &length);
     return fp.return_double(length);
+#endif
 #else
     IVP_DOUBLE qlength = this->quad_length();
     if (qlength < P_DOUBLE_EPS)
@@ -294,8 +336,7 @@ IVP_DOUBLE IVP_U_Float_Point::real_length_plus_normize()
 IVP_RETURN_TYPE IVP_U_Float_Point::fast_normize()
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    return ivp_point_normize(fp, this, 2);
+    return ivp_point_normize<float>("float point normize 2", this, 2);
 #else
     IVP_DOUBLE length = this->quad_length();
     if (length < P_DOUBLE_EPS)
@@ -309,8 +350,7 @@ IVP_RETURN_TYPE IVP_U_Float_Point::fast_normize()
 IVP_RETURN_TYPE IVP_U_Float_Point::normize()
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    return ivp_point_normize(fp, this, 2);
+    return ivp_point_normize<float>("float point normize 2", this, 2);
 #else
     IVP_DOUBLE length = this->quad_length();
     if (length < P_DOUBLE_EPS)
@@ -325,8 +365,7 @@ IVP_RETURN_TYPE IVP_U_Float_Point::normize()
 IVP_RETURN_TYPE IVP_U_Point::normize()
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    return ivp_point_normize(fp, this, 3);
+    return ivp_point_normize<double>("point normize 3", this, 3);
 #else
     IVP_DOUBLE length = this->quad_length();
     if (length < P_DOUBLE_EPS)

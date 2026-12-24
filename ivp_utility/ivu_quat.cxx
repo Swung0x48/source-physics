@@ -3,6 +3,7 @@
 #include <ivu_linear.hxx>
 #if IVP_ENABLE_X87_EMULATION
 #include <ivu_x87.hxx>
+#include <ivu_x87_certified.hxx>
 #endif
 #include <ivu_libm.hxx>
 
@@ -25,6 +26,38 @@ static void ivp_quat_scale(IVP_X87_Arithmetic &fp, IVP_U_Quat *quat,
     quat->z = fp.store_double(fp.multiply(factor, fp.load(quat->z)));
     quat->w = fp.store_double(fp.multiply(factor, fp.load(quat->w)));
 }
+
+// The square length as above for any arithmetic, and a quaternion's four numbers with what became of them.
+template <class Fp>
+static IVP_X87_FORCEINLINE auto ivp_quat_square(Fp &fp, const IVP_U_Quat &quat)
+{
+    const auto x = fp.load(quat.x), y = fp.load(quat.y), z = fp.load(quat.z), w = fp.load(quat.w);
+    return fp.add(fp.add(fp.add(fp.multiply(x, x), fp.multiply(y, y)), fp.multiply(z, z)), fp.multiply(w, w));
+}
+
+struct IVP_Quat_Scaled
+{
+    double x, y, z, w;
+    int64_t done;
+
+    template <class Fp, class V>
+    IVP_X87_FORCEINLINE void set(Fp &fp, const IVP_U_Quat &quat, const V &factor)
+    {
+        x = fp.store_double(fp.multiply(factor, fp.load(quat.x)));
+        y = fp.store_double(fp.multiply(factor, fp.load(quat.y)));
+        z = fp.store_double(fp.multiply(factor, fp.load(quat.z)));
+        w = fp.store_double(fp.multiply(factor, fp.load(quat.w)));
+        done = 1;
+    }
+    void write(IVP_U_Quat *quat) const
+    {
+        if (!done) return;
+        quat->x = x;
+        quat->y = y;
+        quat->z = z;
+        quat->w = w;
+    }
+};
 
 static IVP_U_Float80 ivp_quat_sine_polynomial(IVP_X87_Arithmetic &fp, const IVP_U_Float80 &angle)
 {
@@ -570,10 +603,11 @@ void IVP_U_Quat::set_interpolate_linear(const IVP_U_Quat *from, const IVP_U_Quat
 void IVP_U_Quat::normize_quat()
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_U_Float80 square = ivp_quat_square(fp, fp.load(x), fp.load(y), fp.load(z), fp.load(w));
-    if (fp.compare(square, fp.load(P_DOUBLE_EPS)) == IVP_X87_Arithmetic::GREATER)
-        ivp_quat_scale(fp, this, fp.divide(fp.load(1.0), fp.square_root(square)));
+    ivp_x87_evaluate<IVP_Quat_Scaled>("quat normize", [&](auto &fp, IVP_Quat_Scaled &result) {
+        const auto square = ivp_quat_square(fp, *this);
+        if (fp.compare(square, fp.load(P_DOUBLE_EPS)) == IVP_X87_Arithmetic::GREATER)
+            result.set(fp, *this, fp.divide(fp.load(1.0), fp.square_root(square)));
+    }).write(this);
 #else
     IVP_DOUBLE dist, square;
     IVP_U_Quat *quat = this;
@@ -593,20 +627,20 @@ void IVP_U_Quat::normize_quat()
 void IVP_U_Quat::fast_normize_quat()
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_DOUBLE stored_square = fp.store_double(ivp_quat_square(fp, fp.load(x), fp.load(y), fp.load(z), fp.load(w)));
-    const IVP_U_Float80 square = fp.load(stored_square), one = fp.load(1.0), half = fp.load(0.5);
-    const IVP_U_Float80 tolerance = fp.load(P_DOUBLE_RES);
-    if (fp.compare(fp.absolute(fp.subtract(one, square)), tolerance) != IVP_X87_Arithmetic::GREATER)
-        return;
-    IVP_U_Float80 factor = fp.subtract(fp.load(1.5), fp.multiply(square, half));
-    do
-    {
-        factor = fp.add(factor, fp.multiply(fp.subtract(one,
-            fp.multiply(fp.multiply(factor, factor), square)), half));
-    } while (fp.compare(fp.absolute(fp.subtract(one,
-        fp.multiply(fp.multiply(factor, factor), square))), tolerance) == IVP_X87_Arithmetic::GREATER);
-    ivp_quat_scale(fp, this, factor);
+    ivp_x87_evaluate<IVP_Quat_Scaled>("quat fast normize", [&](auto &fp, IVP_Quat_Scaled &result) {
+        const auto square = fp.load(fp.store_double(ivp_quat_square(fp, *this)));
+        const auto one = fp.load(1.0), half = fp.load(0.5), tolerance = fp.load(P_DOUBLE_RES);
+        if (fp.compare(fp.absolute(fp.subtract(one, square)), tolerance) != IVP_X87_Arithmetic::GREATER)
+            return;
+        auto factor = fp.subtract(fp.load(1.5), fp.multiply(square, half));
+        do
+        {
+            factor = fp.add(factor, fp.multiply(fp.subtract(one,
+                fp.multiply(fp.multiply(factor, factor), square)), half));
+        } while (fp.compare(fp.absolute(fp.subtract(one,
+            fp.multiply(fp.multiply(factor, factor), square))), tolerance) == IVP_X87_Arithmetic::GREATER);
+        result.set(fp, *this, factor);
+    }).write(this);
 #else
     IVP_DOUBLE square;
     IVP_U_Quat *quat = this;

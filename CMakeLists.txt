@@ -69,6 +69,7 @@ function(add_ivp_library LIBRARY_NAME SOURCE_DIR DEPENDENCIES SOURCES)
     target_compile_definitions(${LIBRARY_NAME} PUBLIC
         IVP_ENABLE_X87_EMULATION=$<BOOL:${IVP_ENABLE_X87_EMULATION}>
         IVP_X87_ARITHMETIC=${IVP_X87_ARITHMETIC_VALUE}
+        IVP_X87_CERTIFICATES=${IVP_X87_CERTIFICATES_VALUE}
         IVP_X87_ARITHMETIC_TRANSCENDENTAL=${IVP_X87_ARITHMETIC_TRANSCENDENTAL_VALUE})
     if(IVP_ENABLE_X87_EMULATION AND MSVC)
         target_compile_options(${LIBRARY_NAME} PUBLIC /fp:precise)
@@ -77,6 +78,9 @@ function(add_ivp_library LIBRARY_NAME SOURCE_DIR DEPENDENCIES SOURCES)
         endif()
     elseif(IVP_ENABLE_X87_EMULATION AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(${LIBRARY_NAME} PRIVATE -ffp-contract=off)
+    endif()
+    if(IVP_ENABLE_X87_EMULATION)
+        target_compile_features(${LIBRARY_NAME} PRIVATE cxx_std_14) # generic lambdas (ivp_x87_evaluate)
     endif()
     if(IVP_ENABLE_X87_EMULATION AND COMMAND ivp_enable_numerical_ipo)
         ivp_enable_numerical_ipo(${LIBRARY_NAME})

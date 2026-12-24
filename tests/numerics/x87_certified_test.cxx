@@ -1,0 +1,260 @@
+// The certified double arithmetic (ivu_x87_certified.hxx) against the model: whatever it decides must be the model's
+// answer, bit for bit, and on ordinary numbers it must decide nearly always.
+#include <ivu_types.hxx>
+#include <ivu_float.hxx>
+#include <ivu_x87_certified.hxx>
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
+
+#if !IVP_X87_CERTIFICATES
+int main()
+{
+    std::printf("no certificates in this build\n");
+    return 0;
+}
+#else
+namespace
+{
+uint64_t state = 0x9e3779b97f4a7c15ull;
+
+uint64_t next()
+{
+    uint64_t z = (state += 0x9e3779b97f4a7c15ull);
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
+    return z ^ (z >> 31);
+}
+
+double random_double(int bits, int span) // `bits` significant bits, exponents within +- span
+{
+    const uint64_t mantissa = (next() >> 11) & ~((1ull << (53 - bits)) - 1);
+    return ldexp(static_cast<double>(mantissa | (1ull << 52)), static_cast<int>(next() % (2 * span + 1)) - span - 52)
+        * (next() & 1 ? 1 : -1);
+}
+
+double special()
+{
+    static const double values[] = {0.0, -0.0, 1.0, -1.0, 0.5, 1e-300, 4.9e-324, -1e300, 1.7e308, 1e-38, 1e-45, 3.5e38,
+        1.3292279957849159e36, 7.52316384526264e-37, std::numeric_limits<double>::infinity(),
+        -std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN(),
+        std::numeric_limits<double>::signaling_NaN()};
+    return values[next() % (sizeof(values) / sizeof(values[0]))];
+}
+
+struct Input
+{
+    double d[8];
+    float f[8];
+};
+
+enum Kind { ORDINARY, FEW_BITS, WIDE, CANCELLING, TIES, SPECIAL, KINDS };
+const char *const kind_names[KINDS] = {"ordinary", "few bits", "wide", "cancelling", "ties", "special"};
+
+Input input(Kind kind)
+{
+    Input in;
+    for (int i = 0; i < 8; ++i)
+        in.d[i] = kind == WIDE ? random_double(53, 60) : kind == FEW_BITS ? random_double(1 + next() % 30, 3) : random_double(53, 3);
+    if (kind == CANCELLING) // d0 * d1 + d2 * d3 and d4 - d5 lose most of their bits
+    {
+        in.d[2] = -in.d[0] * (1 + ldexp(static_cast<double>(next() % 9) - 4, -52 + static_cast<int>(next() % 40)));
+        in.d[3] = in.d[1] * (1 + ldexp(static_cast<double>(next() % 9) - 4, -52));
+        in.d[5] = in.d[4] * (1 + ldexp(static_cast<double>(next() % 9) - 4, -52));
+    }
+    if (kind == TIES) // d4 + d5 at, or a little beside, the middle of two doubles; d6 + d7 the same for floats
+    {
+        int exponent;
+        frexp(in.d[4], &exponent);
+        const double beside = 1 + ldexp(static_cast<double>(next() % 5) - 2, -static_cast<int>(8 + next() % 45));
+        in.d[5] = ldexp(beside, exponent - 54) * (next() & 1 ? 1 : -1);
+        in.d[6] = static_cast<float>(in.d[6]);
+        frexp(in.d[6], &exponent);
+        in.d[7] = ldexp(beside, exponent - 25) * (next() & 1 ? 1 : -1);
+        in.d[1] = in.d[3] = 1; // d0 * d1 is d0 itself, exactly
+    }
+    if (kind == SPECIAL)
+        for (int i = 0; i < 8; ++i)
+            if (next() % 3 == 0) in.d[i] = special();
+    for (int i = 0; i < 8; ++i) in.f[i] = static_cast<float>(in.d[i]);
+    return in;
+}
+
+struct Output
+{
+    double d[4];
+    float f[4];
+    int64_t relation[2];
+};
+
+struct Sums
+{
+    static const char *name() { return "sums of products"; }
+    template <class Fp> void operator()(Fp &fp, const Input &in, Output &out) const
+    {
+        const auto a = fp.multiply(fp.load(in.d[0]), fp.load(in.d[1])), b = fp.multiply(fp.load(in.d[2]), fp.load(in.d[3]));
+        const auto c = fp.multiply(fp.load(in.f[4]), fp.load(in.d[5]));
+        const auto sum = fp.add(fp.add(a, b), c);
+        out.d[0] = fp.store_double(sum);
+        out.f[0] = fp.store_float(sum);
+        out.d[1] = fp.store_double(fp.subtract(a, b));
+        out.d[2] = fp.store_double(fp.multiply(sum, fp.subtract(b, c)));
+        out.relation[0] = fp.compare(sum, a);
+    }
+};
+struct Float_Sums
+{
+    static const char *name() { return "sums of float products"; }
+    template <class Fp> void operator()(Fp &fp, const Input &in, Output &out) const
+    {
+        const auto sum = fp.add(fp.add(fp.multiply(fp.load(in.f[0]), fp.load(in.f[1])),
+            fp.multiply(fp.load(in.f[2]), fp.load(in.f[3]))), fp.multiply(fp.load(in.f[4]), fp.load(in.f[5])));
+        out.d[0] = fp.store_double(sum);
+        out.f[0] = fp.store_float(sum);
+        out.d[1] = fp.store_double(fp.multiply(sum, fp.load(in.d[6])));
+        out.d[2] = fp.store_double(fp.multiply(sum, sum));
+        out.relation[0] = fp.compare(sum, fp.load(in.d[7]));
+    }
+};
+struct Pairs
+{
+    static const char *name() { return "sums of two"; }
+    template <class Fp> void operator()(Fp &fp, const Input &in, Output &out) const
+    {
+        const auto sum = fp.add(fp.load(in.d[4]), fp.load(in.d[5]));
+        out.d[0] = fp.store_double(sum);
+        out.d[1] = fp.store_double(fp.subtract(fp.load(in.d[5]), fp.load(in.d[4])));
+        out.f[0] = fp.store_float(fp.add(fp.load(in.d[6]), fp.load(in.d[7])));
+        out.f[1] = fp.store_float(fp.round_float(fp.subtract(fp.load(in.d[7]), fp.load(in.d[6]))));
+        out.relation[0] = fp.compare(sum, fp.load(in.d[4]));
+        out.relation[1] = fp.compare(fp.load(in.d[4]), fp.load(in.f[4]));
+    }
+};
+struct Exact_Ties
+{
+    static const char *name() { return "sum of three"; }
+    template <class Fp> void operator()(Fp &fp, const Input &in, Output &out) const
+    {
+        const auto sum = fp.add(fp.add(fp.load(in.d[4]), fp.load(in.d[5])), fp.multiply(fp.load(in.d[4]), fp.load(in.f[1])));
+        out.d[0] = fp.store_double(sum);
+        out.d[1] = fp.store_double(fp.absolute(fp.negate(sum)));
+        out.d[2] = fp.store_double(fp.add(fp.multiply(fp.load(in.d[4]), fp.load(in.d[1])), fp.multiply(fp.load(in.d[5]), fp.load(in.d[3]))));
+    }
+};
+struct Quotient
+{
+    static const char *name() { return "quotient"; }
+    template <class Fp> void operator()(Fp &fp, const Input &in, Output &out) const
+    {
+        const auto above = fp.add(fp.multiply(fp.load(in.d[0]), fp.load(in.d[1])), fp.load(in.d[2]));
+        const auto below = fp.add(fp.multiply(fp.load(in.f[4]), fp.load(in.f[5])), fp.load(in.f[6]));
+        out.d[0] = fp.store_double(fp.divide(above, below));
+        out.d[1] = fp.store_double(fp.divide(fp.load(in.d[0]), fp.load(in.d[1])));
+        out.f[0] = fp.store_float(fp.divide(fp.load(1.0), below));
+    }
+};
+struct Root
+{
+    static const char *name() { return "square root"; }
+    template <class Fp> void operator()(Fp &fp, const Input &in, Output &out) const
+    {
+        const auto square = fp.add(fp.multiply(fp.load(in.d[0]), fp.load(in.d[0])), fp.multiply(fp.load(in.f[1]), fp.load(in.f[1])));
+        const auto root = fp.square_root(square);
+        out.d[0] = fp.store_double(root);
+        out.d[1] = fp.store_double(fp.square_root(fp.absolute(fp.load(in.d[2]))));
+        out.f[0] = fp.store_float(fp.multiply(root, fp.load(in.f[3])));
+    }
+};
+template <int Steps>
+struct Inverse_Root
+{
+    static const char *name() { return Steps == 3 ? "inverse root, 3 steps" : "inverse root, 2 steps"; }
+    template <class Fp> void operator()(Fp &fp, const Input &in, Output &out) const
+    {
+        const auto square = fp.add(fp.multiply(fp.load(in.d[0]), fp.load(in.d[0])), fp.multiply(fp.load(in.d[2]), fp.load(in.d[2])));
+        out.d[0] = fp.store_double(IVP_Fast_Math::isqrt_extended(fp, square, Steps));
+        const auto inverse = IVP_Fast_Math::isqrt_extended(fp, fp.absolute(fp.load(in.d[4])), Steps);
+        out.d[1] = fp.store_double(inverse);
+        out.d[2] = fp.store_double(fp.multiply(inverse, fp.load(in.d[1])));
+        out.f[0] = fp.store_float(inverse);
+    }
+};
+struct Rounded_Between
+{
+    static const char *name() { return "rounded in between"; }
+    template <class Fp> void operator()(Fp &fp, const Input &in, Output &out) const
+    {
+        const auto middle = fp.round_double(fp.add(fp.multiply(fp.load(in.d[0]), fp.load(in.f[1])), fp.load(in.d[2])));
+        const auto last = fp.multiply(fp.multiply(fp.multiply(middle, fp.load(in.d[3])), fp.load(in.d[4])), fp.load(in.d[5]));
+        out.d[0] = fp.store_double(last);
+        out.d[1] = fp.store_double(fp.add(last, fp.load(in.d[6])));
+        out.relation[0] = fp.compare(middle, fp.load(in.d[7]));
+    }
+};
+
+int failures = 0;
+
+template <class Sequence>
+void run(int cases)
+{
+    std::printf("%-24s", Sequence::name());
+    for (int kind = 0; kind < KINDS; ++kind)
+    {
+        int decided = 0;
+        for (int i = 0; i < cases; ++i)
+        {
+            const Input in = input(static_cast<Kind>(kind));
+            Output certified = Output(), model = Output();
+            IVP_X87_Certified fast;
+            Sequence()(fast, in, certified);
+            if (!fast.decided()) continue;
+            ++decided;
+            IVP_X87_Arithmetic fp;
+            Sequence()(fp, in, model);
+            if (!memcmp(&certified, &model, sizeof(Output))) continue;
+            if (++failures > 10) continue;
+            std::printf("\nmismatch (%s):", kind_names[kind]);
+            for (int j = 0; j < 8; ++j) std::printf(" %a", in.d[j]);
+            for (int j = 0; j < 4; ++j) std::printf("\n  %a %a  %a %a", certified.d[j], model.d[j], certified.f[j], model.f[j]);
+            std::printf("\n");
+        }
+        std::printf(" %s %.2f%%", kind_names[kind], 100.0 * decided / cases);
+        if (kind == ORDINARY && decided < cases * 0.95)
+        {
+            ++failures;
+            std::printf(" (too few)");
+        }
+    }
+    std::printf("\n");
+}
+} // namespace
+
+int main(int argc, char **argv)
+{
+    const int cases = argc > 1 ? std::atoi(argv[1]) : 400000;
+    if (argc > 2) state = std::strtoull(argv[2], 0, 0);
+    run<Sums>(cases);
+    run<Float_Sums>(cases);
+    run<Pairs>(cases);
+    run<Exact_Ties>(cases);
+    run<Quotient>(cases);
+    run<Root>(cases);
+    run<Inverse_Root<2> >(cases);
+    run<Inverse_Root<3> >(cases);
+    run<Rounded_Between>(cases);
+
+    // Any other control goes to the model.
+    const IVP_X87_Control narrow = {IVP_X87_Arithmetic::PRECISION_24, IVP_X87_Arithmetic::ROUND_NEAREST};
+    IVP_X87_Control::set(narrow);
+    const float third = ivp_x87_evaluate<float>("control", [](auto &fp, float &result) {
+        result = fp.store_double(fp.divide(fp.load(1.0), fp.load(3.0))) == static_cast<double>(1.0f / 3.0f);
+    });
+    IVP_X87_Control::reset();
+    if (third != 1) ++failures;
+
+    std::printf("certified-arithmetic failures: %d\n", failures);
+    return failures ? 1 : 0;
+}
+#endif

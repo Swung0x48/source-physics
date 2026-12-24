@@ -378,27 +378,46 @@ IVP_FLOAT IVP_Contact_Point::friction_force_local_constraint_2d(const IVP_Event_
 	// the squared limit (also in ST) and is kept as a double for the energy;
 	// isqrt_float (0xDAE0) gets it as a float and its ST0 result times the
 	// limit scales both impulses, each stored straight as a float.
-	const IVP_U_Float80 square = fp.add(fp.multiply(fp.load(impulses.k[1]), fp.load(impulses.k[1])),
-	                                    fp.multiply(fp.load(impulses.k[0]), fp.load(impulses.k[0])));
-	const IVP_DOUBLE square_impulse = fp.store_double(square);
-	const IVP_U_Float80 limit = fp.load(maximum_impulse_force);
-	if (fp.compare(square, fp.multiply(limit, limit)) == IVP_X87_Arithmetic::GREATER)
+	struct Clipped
 	{
-		const IVP_U_Float80 f = fp.multiply(IVP_Fast_Math::isqrt_extended(fp, double(fp.store_float(square)), 2), limit);
-		impulses.k[0] = fp.store_float(fp.multiply(fp.load(impulses.k[0]), f));
-		impulses.k[1] = fp.store_float(fp.multiply(fp.load(impulses.k[1]), f));
-	}
+		float impulses[2];
+		double square;
+	};
+	const Clipped clipped = ivp_x87_evaluate<Clipped>("friction impulse limit", [&](auto &fp, Clipped &result) {
+		result.impulses[0] = impulses.k[0];
+		result.impulses[1] = impulses.k[1];
+		const auto square = fp.add(fp.multiply(fp.load(impulses.k[1]), fp.load(impulses.k[1])),
+		                           fp.multiply(fp.load(impulses.k[0]), fp.load(impulses.k[0])));
+		result.square = fp.store_double(square);
+		const auto limit = fp.load(maximum_impulse_force);
+		if (fp.compare(square, fp.multiply(limit, limit)) == IVP_X87_Arithmetic::GREATER)
+		{
+			const auto f = fp.multiply(IVP_Fast_Math::isqrt_extended(fp, double(fp.store_float(square)), 2), limit);
+			result.impulses[0] = fp.store_float(fp.multiply(fp.load(impulses.k[0]), f));
+			result.impulses[1] = fp.store_float(fp.multiply(fp.load(impulses.k[1]), f));
+		}
+	});
+	impulses.k[0] = clipped.impulses[0];
+	impulses.k[1] = clipped.impulses[1];
 
 	tcb.exert_impulse_dim2(core_a, core_b, impulses);
 
 	// calc  current energy, all in ST: 0.5 * sqrt((s0*s0 + s1*s1) * (dt*dt*square_impulse))
-	const IVP_U_Float80 s0 = fp.load(span_friction_s[0]), s1 = fp.load(span_friction_s[1]), dt = fp.load(es->delta_time);
-	const IVP_U_Float80 e = fp.multiply(fp.square_root(fp.multiply(fp.add(fp.multiply(s0, s0), fp.multiply(s1, s1)),
-	                                                               fp.multiply(fp.multiply(dt, dt), fp.load(square_impulse)))),
-	                                    fp.load(0.5));
-	const IVP_FLOAT diff_e = fp.store_float(fp.subtract(e, fp.load(this->old_energy_dynamic_fr)));
-	this->old_energy_dynamic_fr = fp.store_float(e);
-	return diff_e;
+	struct Energy
+	{
+		float energy, change;
+	};
+	const Energy energy = ivp_x87_evaluate<Energy>("friction energy", [&](auto &fp, Energy &result) {
+		const auto s0 = fp.load(span_friction_s[0]), s1 = fp.load(span_friction_s[1]);
+		const auto dt = fp.load(es->delta_time);
+		const auto e = fp.multiply(fp.square_root(fp.multiply(fp.add(fp.multiply(s0, s0), fp.multiply(s1, s1)),
+		                                                      fp.multiply(fp.multiply(dt, dt), fp.load(clipped.square)))),
+		                           fp.load(0.5));
+		result.change = fp.store_float(fp.subtract(e, fp.load(this->old_energy_dynamic_fr)));
+		result.energy = fp.store_float(e);
+	});
+	this->old_energy_dynamic_fr = energy.energy;
+	return energy.change;
 #else
 	IVP_DOUBLE square_impulse;
 	square_impulse = IVP_DOUBLE(impulses.k[1]) * impulses.k[1] + IVP_DOUBLE(impulses.k[0]) * impulses.k[0];
@@ -578,22 +597,32 @@ void IVP_Contact_Point::calc_pretension(IVP_FLOAT len)
 	// len*len + P_FLOAT_RES as a float, 0x1D778 keeps it in ST; the squared
 	// length stays in ST for the compare and is kept as a double;
 	// isqrt_float gets it as a float and its ST0 result is used unrounded.
-	IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-	IVP_U_Float80 limit = fp.add(fp.multiply(fp.load(len), fp.load(len)), fp.load(P_FLOAT_RES));
-	if (limit_as_float)
-		limit = fp.round_float(limit);
-	const IVP_U_Float80 s0 = fp.load(span_friction_s[0]), s1 = fp.load(span_friction_s[1]);
-	const IVP_U_Float80 qlen = fp.add(fp.multiply(s0, s0), fp.multiply(s1, s1));
-	const IVP_DOUBLE qlen_of_spring = fp.store_double(qlen);
-	if (fp.compare(qlen, limit) == IVP_X87_Arithmetic::GREATER)
+	struct Pretension
 	{
-		const IVP_U_Float80 ilen = IVP_Fast_Math::isqrt_extended(fp, double(fp.store_float(qlen)), 2);
-		const IVP_U_Float80 destroyed = fp.multiply(fp.multiply(fp.subtract(fp.multiply(ilen, fp.load(qlen_of_spring)), fp.load(len)),
-		                                                        fp.load(now_friction_pressure)), fp.load(real_friction_factor));
-		this->integrated_destroyed_energy = fp.store_float(fp.add(destroyed, fp.load(this->integrated_destroyed_energy)));
-		const IVP_U_Float80 percent_of_old = fp.multiply(ilen, fp.load(len));
-		span_friction_s[0] = fp.store_float(fp.multiply(fp.load(span_friction_s[0]), percent_of_old));
-		span_friction_s[1] = fp.store_float(fp.multiply(fp.load(span_friction_s[1]), percent_of_old));
+		float span[2], destroyed;
+		int clipped;
+	};
+	const Pretension pretension = ivp_x87_evaluate<Pretension>("friction pretension", [&](auto &fp, Pretension &result) {
+		const auto limit = fp.add(fp.multiply(fp.load(len), fp.load(len)), fp.load(P_FLOAT_RES));
+		const auto s0 = fp.load(span_friction_s[0]), s1 = fp.load(span_friction_s[1]);
+		const auto qlen = fp.add(fp.multiply(s0, s0), fp.multiply(s1, s1));
+		const IVP_X87_Arithmetic::Relation relation = limit_as_float ? fp.compare(qlen, fp.round_float(limit)) : fp.compare(qlen, limit);
+		if (relation != IVP_X87_Arithmetic::GREATER) return;
+		const IVP_DOUBLE qlen_of_spring = fp.store_double(qlen);
+		const auto ilen = IVP_Fast_Math::isqrt_extended(fp, double(fp.store_float(qlen)), 2);
+		const auto destroyed = fp.multiply(fp.multiply(fp.subtract(fp.multiply(ilen, fp.load(qlen_of_spring)), fp.load(len)),
+		                                               fp.load(now_friction_pressure)), fp.load(real_friction_factor));
+		result.destroyed = fp.store_float(fp.add(destroyed, fp.load(this->integrated_destroyed_energy)));
+		const auto percent_of_old = fp.multiply(ilen, fp.load(len));
+		result.span[0] = fp.store_float(fp.multiply(s0, percent_of_old));
+		result.span[1] = fp.store_float(fp.multiply(s1, percent_of_old));
+		result.clipped = 1;
+	});
+	if (pretension.clipped)
+	{
+		this->integrated_destroyed_energy = pretension.destroyed;
+		span_friction_s[0] = pretension.span[0];
+		span_friction_s[1] = pretension.span[1];
 		this->cp_status = IVP_CPBS_NEEDS_RECHECK;
 	}
 #else

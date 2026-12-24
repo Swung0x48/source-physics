@@ -18,7 +18,7 @@ function(ivp_configure_x87_arithmetic target)
     target_include_directories(${target} PUBLIC
         $<BUILD_INTERFACE:${IVP_DIR}/ivp_utility>
         $<INSTALL_INTERFACE:include/ivp>)
-    target_compile_features(${target} PRIVATE cxx_std_11)
+    target_compile_features(${target} PRIVATE cxx_std_14)
     if(NOT DEFINED IVP_X87_ARITHMETIC_VALUE)
         # Standalone use (tests/numerics): resolve the selections here.
         if(NOT DEFINED IVP_X87_ARITHMETIC OR IVP_X87_ARITHMETIC STREQUAL "")
@@ -29,6 +29,7 @@ function(ivp_configure_x87_arithmetic target)
     target_compile_definitions(${target} PUBLIC
         IVP_ENABLE_X87_EMULATION=$<BOOL:${IVP_ENABLE_X87_EMULATION}>
         IVP_X87_ARITHMETIC=${IVP_X87_ARITHMETIC_VALUE}
+        IVP_X87_CERTIFICATES=${IVP_X87_CERTIFICATES_VALUE}
         IVP_X87_ARITHMETIC_TRANSCENDENTAL=${IVP_X87_ARITHMETIC_TRANSCENDENTAL_VALUE})
     # The native ABI (control-word synchronisation, ST0 returns) follows how the
     # rest of IVP is compiled, not this target's own flags.

@@ -3,8 +3,13 @@
 #   IVP_X87_ARITHMETIC_VALUE, IVP_X87_ARITHMETIC_TRANSCENDENTAL_VALUE  0 OFF, 1 SOFT, 2 HARD (ivu_x87_config.hxx)
 #   IVP_ENABLE_X87_EMULATION                                            ON unless IVP_X87_ARITHMETIC is OFF
 #   IVP_X87_LIBRARY                                                     ON when either selection needs the arithmetic library
+#   IVP_X87_CERTIFICATES_VALUE                                          0 OFF, 1 ON, 2 COUNT, 3 CHECK (ivu_x87_certified.hxx)
 # HARD needs 32-bit x86 or an x87 long double (GCC or Clang on x86-64).
 include(CheckCXXSourceCompiles)
+
+set(IVP_X87_CERTIFICATES ON CACHE STRING
+    "SOFT: hardware double arithmetic where a certificate shows it gives the model's result; ON, OFF, or for tests COUNT and CHECK")
+set_property(CACHE IVP_X87_CERTIFICATES PROPERTY STRINGS OFF ON COUNT CHECK)
 
 macro(ivp_resolve_x87_modes)
     set(_ivp_x87_arithmetic "${IVP_X87_ARITHMETIC}")
@@ -27,6 +32,15 @@ macro(ivp_resolve_x87_modes)
             message(FATAL_ERROR "${_ivp_x87_mode}: expected OFF, SOFT or HARD")
         endif()
     endforeach()
+    string(TOUPPER "${IVP_X87_CERTIFICATES}" _ivp_x87_certificates)
+    set(_ivp_x87_certificates_OFF 0)
+    set(_ivp_x87_certificates_ON 1)
+    set(_ivp_x87_certificates_COUNT 2)
+    set(_ivp_x87_certificates_CHECK 3)
+    if(NOT DEFINED _ivp_x87_certificates_${_ivp_x87_certificates})
+        message(FATAL_ERROR "IVP_X87_CERTIFICATES=${IVP_X87_CERTIFICATES}: expected OFF, ON, COUNT or CHECK")
+    endif()
+    set(IVP_X87_CERTIFICATES_VALUE ${_ivp_x87_certificates_${_ivp_x87_certificates}})
     set(_ivp_x87_values_OFF 0)
     set(_ivp_x87_values_SOFT 1)
     set(_ivp_x87_values_HARD 2)
