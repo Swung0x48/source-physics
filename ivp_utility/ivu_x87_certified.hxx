@@ -232,7 +232,9 @@ public:
     IVP_X87_FORCEINLINE float negate(float a) { return -a; }
 
     // (a0 * b0 + a1 * b1) + a2 * b2 of loaded values with one bound: the model rounds three products and two sums, each by
-    // at most 2^-64 of itself; the four roundings of lo are 2^-105 of the same numbers.
+    // at most 2^-64 of itself; the four roundings of lo are 2^-105 of the same numbers. No rounding is larger than the
+    // distance to a number of 53 bits either: of a product that is its rest, of the sums the rests and the roundings
+    // before; altogether at most 7 times the rests, and nothing when all are 0.
     template <class A, class B>
     IVP_X87_FORCEINLINE IVP_X87_Pair dot3(A a0, B b0, A a1, B b1, A a2, B b2)
     {
@@ -243,8 +245,9 @@ public:
         IVP_X87_Pair result;
         result.hi = sum;
         result.lo = ((rest0 + rest1) + rest3) + (rest2 + rest4);
-        result.error = half_ulp() * (((magnitude(product0) + magnitude(product1)) + magnitude(product2))
-            + (magnitude(part) + magnitude(sum)));
+        result.error = smaller(half_ulp() * (((magnitude(product0) + magnitude(product1)) + magnitude(product2))
+            + (magnitude(part) + magnitude(sum))),
+            8 * (((magnitude(rest0) + magnitude(rest1)) + magnitude(rest2)) + (magnitude(rest3) + magnitude(rest4))));
         return result;
     }
     // Products of floats are exact: the sum is followed exactly.
@@ -392,6 +395,20 @@ template <class Fp, class V>
 IVP_X87_FORCEINLINE void ivp_x87_store(Fp &fp, const V &value, float *to) { *to = fp.store_float(value); }
 template <class Fp, class V>
 IVP_X87_FORCEINLINE void ivp_x87_store(Fp &fp, const V &value, double *to) { *to = fp.store_double(value); }
+
+// What holds any extended value of an arithmetic: for functions that return one of several.
+template <class Fp>
+struct IVP_X87_Wide
+{
+    typedef IVP_U_Float80 type;
+};
+#if IVP_X87_CERTIFICATES
+template <>
+struct IVP_X87_Wide<IVP_X87_Certified>
+{
+    typedef IVP_X87_Pair type;
+};
+#endif
 
 // (a0 * b0 + a1 * b1) + a2 * b2
 template <class Fp, class A, class B>

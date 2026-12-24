@@ -48,19 +48,24 @@ public:
 #if IVP_ENABLE_X87_EMULATION
     // get_angular_hull_time without its float return rounding (inlined into
     // retail's mindist_hull_limit_exceeded_event, RVA 0x17EE3).
-    inline IVP_U_Float80 get_angular_hull_time_x87(IVP_X87_Arithmetic &fp, const IVP_U_Float80 &now) const
+    template <class Fp, class Time>
+    IVP_X87_FORCEINLINE auto get_angular_hull_time_x87(Fp &fp, const Time &now) const
     {
         return fp.add(fp.multiply(fp.subtract(fp.load(gradient), fp.load(center_gradient)), fp.subtract(now, fp.load(last_vpsi_time.get_seconds()))),
                       fp.subtract(fp.load(hull_value_last_vpsi), fp.load(hull_center_value_last_vpsi)));
     }
     // (t_now - last_vpsi_time) * gradient + hull_value_last_vpsi + delta in ST, one
     // rounding at the float key (retail inlines it this way, e.g. RVA 0x17F80).
-    inline void update_synapse_x87(IVP_X87_Arithmetic &fp, IVP_Listener_Hull *syn, IVP_Time t_now, const IVP_U_Float80 &delta)
+    template <class Fp, class Time, class Delta>
+    IVP_X87_FORCEINLINE IVP_FLOAT get_synapse_key_x87(Fp &fp, const Time &now, const Delta &delta) const
+    {
+        return fp.store_float(fp.add(fp.add(fp.multiply(fp.subtract(now, fp.load(last_vpsi_time.get_seconds())),
+                                                        fp.load(gradient)), fp.load(hull_value_last_vpsi)), delta));
+    }
+    inline void update_synapse_key(IVP_Listener_Hull *syn, IVP_FLOAT key)
     {
         sorted_synapses.remove_minlist_elem(syn->minlist_index);
-        const IVP_U_Float80 val = fp.add(fp.add(fp.multiply(fp.subtract(fp.load(t_now.get_seconds()), fp.load(last_vpsi_time.get_seconds())),
-                                                            fp.load(gradient)), fp.load(hull_value_last_vpsi)), delta);
-        syn->minlist_index = sorted_synapses.add((void *)syn, fp.store_float(val));
+        syn->minlist_index = sorted_synapses.add((void *)syn, key);
     }
 #endif
     inline void update_lazy_synapse(IVP_Listener_Hull *syn, IVP_Time t_now, IVP_DOUBLE delta_valid_hull_time);

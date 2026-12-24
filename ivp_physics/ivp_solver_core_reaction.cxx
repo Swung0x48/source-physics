@@ -1,29 +1,48 @@
 #include <ivp_physics.hxx>
 #include <ivp_solver_core_reaction.hxx>
 #if IVP_ENABLE_X87_EMULATION
-#include <ivu_x87.hxx>
+#include <ivu_x87_certified.hxx>
 #endif
 
 // IVP_EXPORT_PRIVATE
 
 #if IVP_ENABLE_X87_EMULATION
-static IVP_U_Float80 ivp_translation_cross(IVP_X87_Arithmetic &fp, const IVP_U_Matrix *matrix,
-    const IVP_U_Float_Point &point, const IVP_U_Float_Point *direction, IVP_U_Point_4 *output)
+struct IVP_Translation_Cross
 {
-    IVP_U_Float80 cross[3], projected[3];
-    for (int axis = 0; axis < 3; ++axis)
-    {
-        const int y = (axis + 1) % 3, z = (axis + 2) % 3;
-        cross[axis] = fp.subtract(fp.multiply(fp.load(point.k[y]), fp.load(direction->k[z])),
-            fp.multiply(fp.load(point.k[z]), fp.load(direction->k[y])));
-    }
-    cross[2] = fp.round_float(cross[2]);
-    for (int axis = 0; axis < 3; ++axis)
-        projected[axis] = fp.add(fp.add(fp.multiply(cross[2], fp.load(matrix->get_elem(2, axis))),
-            fp.multiply(cross[1], fp.load(matrix->get_elem(1, axis)))), fp.multiply(cross[0], fp.load(matrix->get_elem(0, axis))));
-    for (int axis = 0; axis < 3; ++axis)
-        output->k[axis] = fp.store_float(projected[axis]);
-    return projected[2];
+    double inertia_z; // the last component, before its float store, times inverse_inertia_z (RVA 0x3367E: fstp qword)
+    float k[4];       // the last unused: no padding
+};
+
+static IVP_Translation_Cross ivp_translation_cross(const IVP_U_Matrix *matrix,
+    const IVP_U_Float_Point &point, const IVP_U_Float_Point *direction, IVP_FLOAT inverse_inertia_z)
+{
+    return ivp_x87_evaluate<IVP_Translation_Cross>("translation cross", [&](auto &fp, IVP_Translation_Cross &out) {
+        const auto px = fp.load(point.k[0]), py = fp.load(point.k[1]), pz = fp.load(point.k[2]);
+        const auto dx = fp.load(direction->k[0]), dy = fp.load(direction->k[1]), dz = fp.load(direction->k[2]);
+        const auto x = fp.subtract(fp.multiply(py, dz), fp.multiply(pz, dy));
+        const auto y = fp.subtract(fp.multiply(pz, dx), fp.multiply(px, dz));
+        const auto z = fp.round_float(fp.subtract(fp.multiply(px, dy), fp.multiply(py, dx)));
+        const auto projected = [&](int axis) {
+            const auto element = [&](int row) { return fp.load(matrix->get_elem(row, axis)); };
+            return fp.add(fp.add(fp.multiply(z, element(2)), fp.multiply(y, element(1))), fp.multiply(x, element(0)));
+        };
+        const auto last = projected(2);
+        out.k[0] = fp.store_float(projected(0));
+        out.k[1] = fp.store_float(projected(1));
+        out.k[2] = fp.store_float(last);
+        out.inertia_z = fp.store_double(fp.multiply(last, fp.load(inverse_inertia_z)));
+    });
+}
+
+// What one core adds to the velocity along `direction`: speed * direction + rot_speed * cross.
+template <class Fp>
+static IVP_X87_FORCEINLINE auto ivp_core_velocity(Fp &fp, const IVP_Core *core, const IVP_U_Float_Point *direction, const IVP_U_Point_4 &cross)
+{
+    const IVP_U_Float_Point &speed = core->speed, &rot_speed = core->rot_speed;
+    return fp.add(ivp_x87_dot3(fp, fp.load(speed.k[2]), fp.load(direction->k[2]), fp.load(speed.k[1]), fp.load(direction->k[1]),
+                      fp.load(speed.k[0]), fp.load(direction->k[0])),
+        ivp_x87_dot3(fp, fp.load(rot_speed.k[2]), fp.load(cross.k[2]), fp.load(rot_speed.k[1]), fp.load(cross.k[1]),
+            fp.load(rot_speed.k[0]), fp.load(cross.k[0])));
 }
 #else
 // RVA 0x33560 keeps cross_ws.x/y wide until the inverse rotation; z spills
@@ -57,18 +76,29 @@ void IVP_Solver_Core_Reaction::init_trans_ws(const IVP_U_Point *pos_ws, IVP_Core
     // direction_ws[0]
     {
 #if IVP_ENABLE_X87_EMULATION
-        IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-        const IVP_U_Float80 raw_z = ivp_translation_cross(fp, m_world_f_core, pos_rel_core, direction_ws[0], &cross_direction_position_cs[0]);
-        cross_direction_position_cs[0].hesse_val = 1.0f;
-        cr_mult_inv[0].set_line_wise_mult4(&cross_direction_position_cs[0], im);
-        // RVA 0x3367E: raw_z * im.z is spilled to a double (fstp qword) before both uses
-        const IVP_U_Float80 inertia_z = fp.round_double(fp.multiply(raw_z, fp.load(im->k[2])));
-        cr_mult_inv[0].k[2] = fp.store_float(inertia_z);
-        const IVP_U_Float80 inertia_y = fp.multiply(fp.multiply(fp.load(cross_direction_position_cs[0].k[1]), fp.load(im->k[1])), fp.load(cross_direction_position_cs[0].k[1]));
-        IVP_U_Float80 diagonal = fp.add(inertia_y, fp.load(im->hesse_val));
-        diagonal = fp.add(diagonal, fp.multiply(inertia_z, fp.load(cross_direction_position_cs[0].k[2])));
-        diagonal = fp.add(diagonal, fp.multiply(fp.load(cross_direction_position_cs[0].k[0]), fp.load(cr_mult_inv[0].k[0])));
-        const IVP_DOUBLE val = fp.store_double(fp.add(diagonal, fp.load(m_velocity_ds_f_impulse_ds.get_elem(0, 0))));
+        const IVP_Translation_Cross cross = ivp_translation_cross(m_world_f_core, pos_rel_core, direction_ws[0], im->k[2]);
+        IVP_U_Point_4 &c0 = cross_direction_position_cs[0], &r0 = cr_mult_inv[0];
+        for (int axis = 0; axis < 3; ++axis)
+            c0.k[axis] = cross.k[axis];
+        c0.hesse_val = 1.0f;
+        r0.set_line_wise_mult4(&c0, im);
+        struct Values
+        {
+            double diagonal;
+            float inertia_z, delta;
+        };
+        const Values values = ivp_x87_evaluate<Values>("core reaction 0", [&](auto &fp, Values &out) {
+            const auto inertia_z = fp.load(cross.inertia_z);
+            out.inertia_z = fp.store_float(inertia_z);
+            const auto inertia_y = fp.multiply(fp.multiply(fp.load(c0.k[1]), fp.load(im->k[1])), fp.load(c0.k[1]));
+            const auto diagonal = fp.add(fp.add(fp.add(inertia_y, fp.load(im->hesse_val)), fp.multiply(inertia_z, fp.load(c0.k[2]))),
+                fp.multiply(fp.load(c0.k[0]), fp.load(r0.k[0])));
+            out.diagonal = fp.store_double(fp.add(diagonal, fp.load(m_velocity_ds_f_impulse_ds.get_elem(0, 0))));
+            // (speed.dir + rot_speed.cross) * sign + delta, all in ST, one float store.
+            out.delta = fp.store_float(fp.add(fp.multiply(ivp_core_velocity(fp, core, direction_ws[0], c0), fp.load(sign)), fp.load(delta_velocity_ds.k[0])));
+        });
+        r0.k[2] = values.inertia_z;
+        const IVP_DOUBLE val = values.diagonal;
 #else
         const IVP_DOUBLE raw_z=ivp_translation_cross(m_world_f_core,pos_rel_core,direction_ws[0],&cross_direction_position_cs[0]);
         cross_direction_position_cs[0].hesse_val = 1.0f;
@@ -86,10 +116,7 @@ void IVP_Solver_Core_Reaction::init_trans_ws(const IVP_U_Point *pos_ws, IVP_Core
         m_velocity_ds_f_impulse_ds.set_elem(0, 0, val);
 
 #if IVP_ENABLE_X87_EMULATION
-        // (speed.dir + rot_speed.cross) * sign + delta, all in ST, one float store.
-        const IVP_U_Float80 a = fp.add(core->speed.dot_product_extended(fp, direction_ws[0]),
-                                       core->rot_speed.dot_product_extended(fp, &cross_direction_position_cs[0]));
-        delta_velocity_ds.k[0] = fp.store_float(fp.add(fp.multiply(a, fp.load(sign)), fp.load(delta_velocity_ds.k[0])));
+        delta_velocity_ds.k[0] = values.delta;
 #else
         IVP_DOUBLE a = core->rot_speed.dot_product(&cross_direction_position_cs[0]) + core->speed.dot_product(direction_ws[0]);
         delta_velocity_ds.k[0] += a * sign;
@@ -99,8 +126,9 @@ void IVP_Solver_Core_Reaction::init_trans_ws(const IVP_U_Point *pos_ws, IVP_Core
     if (direction_ws[1])
     {
 #if IVP_ENABLE_X87_EMULATION
-        IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-        ivp_translation_cross(fp, m_world_f_core, pos_rel_core, direction_ws[1], &cross_direction_position_cs[1]);
+        const IVP_Translation_Cross cross = ivp_translation_cross(m_world_f_core, pos_rel_core, direction_ws[1], 1.0f);
+        for (int axis = 0; axis < 3; ++axis)
+            cross_direction_position_cs[1].k[axis] = cross.k[axis];
 #else
         ivp_translation_cross(m_world_f_core, pos_rel_core, direction_ws[1], &cross_direction_position_cs[1]);
 #endif
@@ -111,17 +139,25 @@ void IVP_Solver_Core_Reaction::init_trans_ws(const IVP_U_Point *pos_ws, IVP_Core
 #if IVP_ENABLE_X87_EMULATION
         // Retail RVA 0x3381E: both dot products and their sums with the matrix
         // elements stay in ST until the double store; dot4 sums w, z, y, x.
-        const IVP_U_Point_4 &c1 = cross_direction_position_cs[1], &r1 = cr_mult_inv[1];
-        const IVP_U_Float80 dot4 = fp.add(fp.add(fp.add(fp.multiply(fp.load(r1.hesse_val), fp.load(c1.hesse_val)),
-                                                        fp.multiply(fp.load(r1.k[2]), fp.load(c1.k[2]))),
-                                                 fp.multiply(fp.load(r1.k[1]), fp.load(c1.k[1]))),
-                                          fp.multiply(fp.load(c1.k[0]), fp.load(r1.k[0])));
-        m_velocity_ds_f_impulse_ds.set_elem(1, 1, fp.store_double(fp.add(dot4, fp.load(m_velocity_ds_f_impulse_ds.get_elem(1, 1)))));
-        const IVP_U_Float80 dot01 = r1.dot_product_extended(fp, &cross_direction_position_cs[0]);
-        m_velocity_ds_f_impulse_ds.set_elem(0, 1, fp.store_double(fp.add(dot01, fp.load(m_velocity_ds_f_impulse_ds.get_elem(0, 1)))));
-
-        const IVP_U_Float80 a = fp.add(core->speed.dot_product_extended(fp, direction_ws[1]), c1.dot_product_extended(fp, &core->rot_speed));
-        delta_velocity_ds.k[1] = fp.store_float(fp.add(fp.multiply(fp.load(sign), a), fp.load(delta_velocity_ds.k[1])));
+        const IVP_U_Point_4 &c0 = cross_direction_position_cs[0], &c1 = cross_direction_position_cs[1], &r1 = cr_mult_inv[1];
+        struct Values
+        {
+            double element11, element01;
+            float delta, unused; // no padding
+        };
+        const Values values = ivp_x87_evaluate<Values>("core reaction 1", [&](auto &fp, Values &out) {
+            const auto dot4 = fp.add(fp.add(fp.add(fp.multiply(fp.load(r1.hesse_val), fp.load(c1.hesse_val)),
+                                                   fp.multiply(fp.load(r1.k[2]), fp.load(c1.k[2]))),
+                                            fp.multiply(fp.load(r1.k[1]), fp.load(c1.k[1]))),
+                                     fp.multiply(fp.load(c1.k[0]), fp.load(r1.k[0])));
+            out.element11 = fp.store_double(fp.add(dot4, fp.load(m_velocity_ds_f_impulse_ds.get_elem(1, 1))));
+            const auto dot01 = ivp_x87_dot3(fp, fp.load(r1.k[2]), fp.load(c0.k[2]), fp.load(r1.k[1]), fp.load(c0.k[1]), fp.load(r1.k[0]), fp.load(c0.k[0]));
+            out.element01 = fp.store_double(fp.add(dot01, fp.load(m_velocity_ds_f_impulse_ds.get_elem(0, 1))));
+            out.delta = fp.store_float(fp.add(fp.multiply(fp.load(sign), ivp_core_velocity(fp, core, direction_ws[1], c1)), fp.load(delta_velocity_ds.k[1])));
+        });
+        m_velocity_ds_f_impulse_ds.set_elem(1, 1, values.element11);
+        m_velocity_ds_f_impulse_ds.set_elem(0, 1, values.element01);
+        delta_velocity_ds.k[1] = values.delta;
 #else
         IVP_DOUBLE val = m_velocity_ds_f_impulse_ds.get_elem(1, 1) + cr_mult_inv[1].dot_product4(cross_direction_position_cs[1]);
         m_velocity_ds_f_impulse_ds.set_elem(1, 1, val);

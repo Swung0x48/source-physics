@@ -12,7 +12,7 @@
 #include <ivu_x87_config.hxx>
 #include <ivu_libm.hxx>
 #if IVP_ENABLE_X87_EMULATION || IVP_X87_ARITHMETIC_TRANSCENDENTAL != IVP_X87_OFF
-#include <ivu_x87.hxx>
+#include <ivu_x87_certified.hxx>
 #endif
 
 #ifdef IVP_WINDOWS_ALIGN16

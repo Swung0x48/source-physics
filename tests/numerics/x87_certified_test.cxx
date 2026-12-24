@@ -74,6 +74,16 @@ Input input(Kind kind)
         frexp(in.d[6], &exponent);
         in.d[7] = ldexp(beside, exponent - 25) * (next() & 1 ? 1 : -1);
         in.d[1] = in.d[3] = 1; // d0 * d1 is d0 itself, exactly
+        if (next() % 4 == 0) // d0 * d1 + d2 * d3 is the middle of two floats but for a bit that the model's 64 lose; d5 is that middle
+        {
+            const int low = 42 + next() % 10, side = next() & 1 ? 1 : -1;
+            in.d[0] = 1 + ldexp(1.0, -24);
+            in.d[1] = 1 + ldexp(side, -low);
+            in.d[2] = -side;
+            in.d[3] = ldexp(1.0, -low);
+            in.d[4] = in.d[6] = 0;
+            in.d[5] = next() & 1 ? in.d[0] : in.d[5];
+        }
     }
     if (kind == SPECIAL)
         for (int i = 0; i < 8; ++i)
@@ -118,10 +128,19 @@ struct Dots
         out.d[0] = fp.store_double(wide);
         out.d[1] = fp.store_double(mixed);
         out.d[2] = fp.store_double(swapped);
-        out.d[3] = fp.store_double(fp.add(wide, fp.load(in.d[5])));
+        out.d[3] = fp.store_double(fp.add(wide, fp.load(in.d[6])));
         out.f[0] = fp.store_float(wide);
         out.f[1] = fp.store_float(fp.add(mixed, fp.load(in.f[6])));
         out.relation[0] = fp.compare(wide, mixed);
+    }
+};
+struct Dot_Order
+{
+    static const char *name() { return "dot product compared"; }
+    template <class Fp> void operator()(Fp &fp, const Input &in, Output &out) const
+    {
+        out.relation[0] = fp.compare(ivp_x87_dot3(fp, fp.load(in.d[0]), fp.load(in.d[1]), fp.load(in.d[2]), fp.load(in.d[3]),
+            fp.load(in.d[4]), fp.load(in.d[7])), fp.load(in.d[5]));
     }
 };
 struct Float_Sums
@@ -257,6 +276,7 @@ int main(int argc, char **argv)
     if (argc > 2) state = std::strtoull(argv[2], 0, 0);
     run<Sums>(cases);
     run<Dots>(cases);
+    run<Dot_Order>(cases);
     run<Float_Sums>(cases);
     run<Pairs>(cases);
     run<Exact_Ties>(cases);

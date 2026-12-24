@@ -1125,10 +1125,11 @@ IVP_MRC_TYPE IVP_Mindist_Minimize_Solver::p_minimize_BK(IVP_Cache_Ball *m_cache_
 
 #if IVP_ENABLE_X87_EMULATION
 // (z*z + y*y) + x*x in ST (retail RVA 0x32C71 for both squared lengths).
-static IVP_U_Float80 ivp_mcases_qlen_zyx(IVP_X87_Arithmetic &fp, const IVP_U_Point *p)
+template <class Fp>
+static IVP_X87_FORCEINLINE auto ivp_mcases_qlen_zyx(Fp &fp, const IVP_U_Point *p)
 {
-    const IVP_U_Float80 x = fp.load(p->k[0]), y = fp.load(p->k[1]), z = fp.load(p->k[2]);
-    return fp.add(fp.add(fp.multiply(z, z), fp.multiply(y, y)), fp.multiply(x, x));
+    const auto x = fp.load(p->k[0]), y = fp.load(p->k[1]), z = fp.load(p->k[2]);
+    return ivp_x87_dot3(fp, z, z, y, y, x, x);
 }
 #endif
 
@@ -1174,12 +1175,20 @@ IVP_MRC_TYPE IVP_Mindist_Minimize_Solver::p_minimize_Leave_BK(IVP_Cache_Ball *m_
 #if IVP_ENABLE_X87_EMULATION
     // Retail RVA 0x329FE: the point offset is stored as doubles; both
     // plane distances sum (z, y, x) in ST and are stored as doubles.
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    for (int i = 0; i < 3; ++i)
-        vec_K_P.k[i] = fp.store_double(fp.subtract(fp.load(p_ks.k[i]), fp.load(k_start_os->k[i])));
-    IVP_DOUBLE vert[2];
-    vert[0] = fp.store_double(vec_K_P.dot_product_extended(fp, &hesse_tri_os));
-    vert[1] = fp.store_double(vec_K_P.dot_product_extended(fp, &hesse_oppo_tri_os));
+    struct Sides
+    {
+        double k[3], vert[2];
+    };
+    const Sides sides = ivp_x87_evaluate<Sides>("sides of an edge", [&](auto &fp, Sides &out) {
+        for (int i = 0; i < 3; ++i)
+            out.k[i] = fp.store_double(fp.subtract(fp.load(p_ks.k[i]), fp.load(k_start_os->k[i])));
+        const auto x = fp.load(out.k[0]), y = fp.load(out.k[1]), z = fp.load(out.k[2]);
+        out.vert[0] = fp.store_double(ivp_x87_dot3(fp, z, fp.load(hesse_tri_os.k[2]), y, fp.load(hesse_tri_os.k[1]), x, fp.load(hesse_tri_os.k[0])));
+        out.vert[1] = fp.store_double(ivp_x87_dot3(fp, z, fp.load(hesse_oppo_tri_os.k[2]), y, fp.load(hesse_oppo_tri_os.k[1]),
+            x, fp.load(hesse_oppo_tri_os.k[0])));
+    });
+    for (int i = 0; i < 3; ++i) vec_K_P.k[i] = sides.k[i];
+    const IVP_DOUBLE *const vert = sides.vert;
 #else
     IVP_DOUBLE vert[2]; // dist between point and triangle, oppo tri
     vert[0] = vec_K_P.dot_product(&hesse_tri_os);
@@ -1224,21 +1233,37 @@ IVP_MRC_TYPE IVP_Mindist_Minimize_Solver::p_minimize_Leave_BK(IVP_Cache_Ball *m_
     // squared distance (stored); the plane factor -(inv_len * iqK_len) stays
     // extended, the plane stores x straight and spills y and z.
     {
-        const IVP_U_Float80 K_ql = ivp_mcases_qlen_zyx(fp, &vec_K_ks);
-        if (fp.compare(K_ql, fp.load(P_DOUBLE_EPS)) == IVP_X87_Arithmetic::LESS) return IVP_MRC_BACKSIDE;
-        const IVP_U_Float80 iqK = fp.divide(fp.load(1.0), K_ql);
-        const IVP_DOUBLE iqK_len = fp.store_double(iqK);
-        const IVP_DOUBLE qdist = fp.store_double(fp.multiply(ivp_mcases_qlen_zyx(fp, &Lot2), iqK));
+        struct Edge
+        {
+            double iqK_len, qdist;
+            int64_t too_short;
+        };
+        const Edge edge = ivp_x87_evaluate<Edge>("ball-edge distance", [&](auto &fp, Edge &out) {
+            const auto K_ql = ivp_mcases_qlen_zyx(fp, &vec_K_ks);
+            out.too_short = fp.compare(K_ql, fp.load(P_DOUBLE_EPS)) == IVP_X87_Arithmetic::LESS;
+            if (out.too_short) return;
+            const auto iqK = fp.divide(fp.load(1.0), K_ql);
+            out.iqK_len = fp.store_double(iqK);
+            out.qdist = fp.store_double(fp.multiply(ivp_mcases_qlen_zyx(fp, &Lot2), iqK));
+        });
+        if (edge.too_short) return IVP_MRC_BACKSIDE;
+        const IVP_DOUBLE iqK_len = edge.iqK_len, qdist = edge.qdist;
         const IVP_DOUBLE inv_len = IVP_Inline_Math::isqrt_double(qdist);
-        mindist->len_numerator = fp.store_float(fp.subtract(fp.multiply(fp.load(inv_len), fp.load(qdist)), fp.load(mindist->sum_extra_radius)));
         Lot2.calc_cross_product(&vec_K_ks, &Lot2); // does change the length !!!
         m_cache_K->get_object_cache()->transform_vector_to_world_coords(&Lot2, &Lot2);
-        const IVP_U_Float80 f = fp.negate(fp.multiply(fp.load(inv_len), fp.load(iqK_len)));
-        const IVP_DOUBLE y = fp.store_double(fp.multiply(fp.load(Lot2.k[1]), f));
-        const IVP_DOUBLE z = fp.store_double(fp.multiply(fp.load(Lot2.k[2]), f));
-        mindist->contact_plane.k[0] = fp.store_float(fp.multiply(fp.load(Lot2.k[0]), f));
-        mindist->contact_plane.k[1] = fp.store_float(fp.load(y));
-        mindist->contact_plane.k[2] = fp.store_float(fp.load(z));
+        struct Plane
+        {
+            float k[3], length;
+        };
+        const Plane plane = ivp_x87_evaluate<Plane>("ball-edge plane", [&](auto &fp, Plane &out) {
+            out.length = fp.store_float(fp.subtract(fp.multiply(fp.load(inv_len), fp.load(qdist)), fp.load(mindist->sum_extra_radius)));
+            const auto f = fp.negate(fp.multiply(fp.load(inv_len), fp.load(iqK_len)));
+            out.k[0] = fp.store_float(fp.multiply(fp.load(Lot2.k[0]), f));
+            out.k[1] = fp.store_float(fp.round_double(fp.multiply(fp.load(Lot2.k[1]), f)));
+            out.k[2] = fp.store_float(fp.round_double(fp.multiply(fp.load(Lot2.k[2]), f)));
+        });
+        mindist->len_numerator = plane.length;
+        for (int axis = 0; axis < 3; ++axis) mindist->contact_plane.k[axis] = plane.k[axis];
     }
 #else
     IVP_DOUBLE K_ql = vec_K_ks.quad_length();

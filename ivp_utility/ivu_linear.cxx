@@ -115,22 +115,16 @@ IVP_U_Float80 IVP_Inline_Math::isqrt_double_extended(IVP_X87_Arithmetic &fp, IVP
 void IVP_U_Point::set_interpolate(const IVP_U_Point *p0, const IVP_U_Point *p1, IVP_DOUBLE s)
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_U_Float80 second = fp.load(s), first = fp.subtract(fp.load(1.0), second);
-    IVP_U_Float80 values[3];
+    const IVP_X87_Vector<double> result = ivp_x87_evaluate<IVP_X87_Vector<double> >("interpolated point", [&](auto &fp, IVP_X87_Vector<double> &out) {
+        const auto second = fp.load(s);
+        const auto first = fp.subtract(fp.load(1.0), second);
+        for (int axis = 0; axis < 2; ++axis)
+            out.k[axis] = fp.store_double(fp.add(fp.multiply(first, fp.load(p0->k[axis])), fp.multiply(second, fp.load(p1->k[axis]))));
+        out.k[2] = fp.store_double(fp.add(fp.round_double(fp.multiply(second, fp.load(p1->k[2]))),
+            fp.round_double(fp.multiply(first, fp.load(p0->k[2])))));
+    });
     for (int axis = 0; axis < 3; ++axis)
-    {
-        IVP_U_Float80 a = fp.multiply(first, fp.load(p0->k[axis]));
-        IVP_U_Float80 b = fp.multiply(second, fp.load(p1->k[axis]));
-        if (axis == 2)
-        {
-            a = fp.round_double(a);
-            b = fp.round_double(b);
-        }
-        values[axis] = axis == 2 ? fp.add(b, a) : fp.add(a, b);
-    }
-    for (int axis = 0; axis < 3; ++axis)
-        k[axis] = fp.store_double(values[axis]);
+        k[axis] = result.k[axis];
 #else
     IVP_DOUBLE is = 1.0f - s;
     IVP_DOUBLE a = p0->k[0] * is;
@@ -216,8 +210,10 @@ IVP_DOUBLE IVP_U_Float_Point::real_length() const
 #if IVP_ENABLE_X87_EMULATION
     // Retail RVA 0xE480: (x*x + y*y) + z*z and the root stay in ST; the
     // result is returned there unrounded.
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    return fp.return_double(real_length_extended(fp));
+    return ivp_x87_evaluate_returned("length", [&](auto &fp) {
+        const auto x = fp.load(k[0]), y = fp.load(k[1]), z = fp.load(k[2]);
+        return fp.square_root(ivp_x87_dot3(fp, x, x, y, y, z, z));
+    });
 #else
     return IVP_Inline_Math::sqrtd(this->quad_length());
 #endif
@@ -240,8 +236,10 @@ IVP_U_Float80 IVP_U_Point::real_length_extended(IVP_X87_Arithmetic &fp) const
 IVP_DOUBLE IVP_U_Point::real_length() const
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    return fp.return_double(real_length_extended(fp));
+    return ivp_x87_evaluate_returned("length", [&](auto &fp) {
+        const auto x = fp.load(k[0]), y = fp.load(k[1]), z = fp.load(k[2]);
+        return fp.square_root(ivp_x87_dot3(fp, x, x, y, y, z, z));
+    });
 #else
     return IVP_Inline_Math::sqrtd(this->quad_length());
 #endif
@@ -409,15 +407,15 @@ void IVP_U_Point::calc_cross_product(const IVP_U_Point *v1, const IVP_U_Point *v
 #if IVP_ENABLE_X87_EMULATION
     // Retail RVA 0xE280: the double products and differences in ST, each
     // component rounded once at its double store (all read before any write).
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_U_Float80 a0 = fp.load(v1->k[0]), a1 = fp.load(v1->k[1]), a2 = fp.load(v1->k[2]);
-    const IVP_U_Float80 b0 = fp.load(v2->k[0]), b1 = fp.load(v2->k[1]), b2 = fp.load(v2->k[2]);
-    const IVP_U_Float80 x = fp.subtract(fp.multiply(a1, b2), fp.multiply(a2, b1));
-    const IVP_U_Float80 y = fp.subtract(fp.multiply(b0, a2), fp.multiply(a0, b2));
-    const IVP_U_Float80 z = fp.subtract(fp.multiply(a0, b1), fp.multiply(a1, b0));
-    k[0] = fp.store_double(x);
-    k[1] = fp.store_double(y);
-    k[2] = fp.store_double(z);
+    const IVP_X87_Vector<double> result = ivp_x87_evaluate<IVP_X87_Vector<double> >("cross product", [&](auto &fp, IVP_X87_Vector<double> &out) {
+        const auto a0 = fp.load(v1->k[0]), a1 = fp.load(v1->k[1]), a2 = fp.load(v1->k[2]);
+        const auto b0 = fp.load(v2->k[0]), b1 = fp.load(v2->k[1]), b2 = fp.load(v2->k[2]);
+        out.k[0] = fp.store_double(fp.subtract(fp.multiply(a1, b2), fp.multiply(a2, b1)));
+        out.k[1] = fp.store_double(fp.subtract(fp.multiply(b0, a2), fp.multiply(a0, b2)));
+        out.k[2] = fp.store_double(fp.subtract(fp.multiply(a0, b1), fp.multiply(a1, b0)));
+    });
+    for (int axis = 0; axis < 3; ++axis)
+        k[axis] = result.k[axis];
 #else
     inline_calc_cross_product(v1, v2);
 #endif
