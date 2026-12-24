@@ -815,17 +815,26 @@ void IVP_Core::test_push_core(const IVP_U_Float_Point *point_cs,
                               IVP_U_Float_Point *speed_out, IVP_U_Float_Point *rot_out) const
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    IVP_U_Float80 cross[3];
-    ivp_core_cross_extended(fp, point_cs, impulse_in_core, cross);
-    const IVP_U_Float_Point *inverse = get_inv_rot_inertia();
+    // the cross product's z is spilled as a float; of the products the rotation's z and the speed's y and z as doubles
+    struct Speeds { IVP_FLOAT rotation[3], center[3]; };
+    const Speeds speeds = ivp_x87_evaluate<Speeds>("test push", [&](auto &fp, Speeds &result) {
+        const auto a0 = fp.load(point_cs->k[0]), a1 = fp.load(point_cs->k[1]), a2 = fp.load(point_cs->k[2]);
+        const auto b0 = fp.load(impulse_in_core->k[0]), b1 = fp.load(impulse_in_core->k[1]), b2 = fp.load(impulse_in_core->k[2]);
+        const IVP_U_Float_Point *inverse = get_inv_rot_inertia();
+        result.rotation[0] = fp.store_float(fp.multiply(fp.subtract(fp.multiply(a1, b2), fp.multiply(b1, a2)), fp.load(inverse->k[0])));
+        result.rotation[1] = fp.store_float(fp.multiply(fp.subtract(fp.multiply(a2, b0), fp.multiply(b2, a0)), fp.load(inverse->k[1])));
+        const auto cross2 = fp.round_float(fp.subtract(fp.multiply(a0, b1), fp.multiply(b0, a1)));
+        result.rotation[2] = fp.store_float(fp.round_double(fp.multiply(cross2, fp.load(inverse->k[2]))));
+        const auto inverse_mass = fp.load(get_inv_mass());
+        result.center[0] = fp.store_float(fp.multiply(fp.load(impulse_in_world->k[0]), inverse_mass));
+        result.center[1] = fp.store_float(fp.round_double(fp.multiply(fp.load(impulse_in_world->k[1]), inverse_mass)));
+        result.center[2] = fp.store_float(fp.round_double(fp.multiply(fp.load(impulse_in_world->k[2]), inverse_mass)));
+    });
     for (int axis = 0; axis < 3; ++axis)
     {
-        IVP_U_Float80 scaled = fp.multiply(cross[axis], fp.load(inverse->k[axis]));
-        if (axis == 2) scaled = fp.round_double(scaled);
-        rot_out->k[axis] = fp.store_float(scaled);
+        rot_out->k[axis] = speeds.rotation[axis];
+        speed_out->k[axis] = speeds.center[axis];
     }
-    ivp_core_linear_impulse(fp, impulse_in_world, get_inv_mass(), 0, speed_out);
 #else
     IVP_U_Float_Point distances_2d;
     distances_2d.inline_calc_cross_product(point_cs, impulse_in_core);

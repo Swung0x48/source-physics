@@ -204,6 +204,25 @@ struct Cubes
         out.d[1] = fp.store_double(fp.multiply(cube, fp.load(in.d[4])));
     }
 };
+struct Rows // the row functions: each element decided by itself
+{
+    static bool same(const Input &in, bool reciprocal, int size, bool scalar)
+    {
+        double row[8], model[8];
+        IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+        const IVP_U_Float80 common = reciprocal ? fp.divide(fp.load(1.0), fp.load(in.d[1])) : fp.load(in.d[1]);
+        for (int i = 0; i < 8; ++i)
+        {
+            row[i] = in.d[(i + 2) % 8];
+            const IVP_U_Float80 product = fp.multiply(common, fp.load(reciprocal ? row[i] : in.d[i]));
+            model[i] = fp.store_double(reciprocal ? product : fp.add(product, fp.load(row[i])));
+        }
+        for (int i = size; i < 8; ++i) model[i] = row[i]; // not the row's
+        if (reciprocal) (scalar ? ivp_x87_multiply_row_by_reciprocal_scalar : ivp_x87_multiply_row_by_reciprocal)(row, in.d[1], size);
+        else (scalar ? ivp_x87_add_multiple_row_scalar : ivp_x87_add_multiple_row)(row, in.d, in.d[1], size);
+        return !memcmp(row, model, sizeof(row));
+    }
+};
 struct Exact_Ties
 {
     static const char *name() { return "sum of three"; }
@@ -313,6 +332,16 @@ int main(int argc, char **argv)
     run<Float_Sums>(cases);
     run<Pairs>(cases);
     run<Exact_Ties>(cases);
+    for (int kind = 0; kind < KINDS; ++kind)
+        for (int i = 0; i < cases / 8; ++i)
+        {
+            const Input in = input(static_cast<Kind>(kind));
+            for (int way = 0; way < 4; ++way)
+                if (!Rows::same(in, (way & 1) != 0, i % 9, (way & 2) != 0))
+                {
+                    if (failures++ < 5) printf("FAILED rows, %s, way %d, size %d\n", kind_names[kind], way, i % 9);
+                }
+        }
     run<Cubes>(cases);
     run<Float_Difference>(cases);
     run<Quotient>(cases);

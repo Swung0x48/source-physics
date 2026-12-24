@@ -110,6 +110,8 @@ class IVP_X87_Certified
         return product;
     }
     static IVP_X87_FORCEINLINE double two_product(float a, double b, double *rest) { return two_product(b, a, rest); }
+
+public:
     // hi and lo such that hi is the double nearest to hi + lo; a zero keeps the sign it has in hi
     static IVP_X87_FORCEINLINE void normalize(IVP_X87_Pair *value)
     {
@@ -118,6 +120,8 @@ class IVP_X87_Certified
         value->hi = sum == value->hi ? value->hi : sum;
         value->lo = rest;
     }
+
+private:
     // The model rounds the exact result once more. Half a unit bounds that, and so does the distance to any number of
     // 64 bits; hi is one, so a result that is a double keeps error 0.
     static IVP_X87_FORCEINLINE IVP_X87_Pair rounded(double hi, double lo, double error)
@@ -139,6 +143,8 @@ class IVP_X87_Certified
         result.error = error + smaller(half_ulp() * magnitude(hi), magnitude(lo - grid) + error);
         return result;
     }
+
+public:
     static IVP_X87_FORCEINLINE IVP_X87_Pair pair(double value)
     {
         IVP_X87_Pair result = {value, 0, 0};
@@ -147,7 +153,6 @@ class IVP_X87_Certified
     static IVP_X87_FORCEINLINE IVP_X87_Pair pair(const IVP_X87_Pair &value) { return value; }
     static IVP_X87_FORCEINLINE IVP_X87_Pair pair(const IVP_X87_Sum &value) { return value; }
 
-public:
     typedef IVP_X87_Arithmetic::Relation Relation;
 
     IVP_X87_Certified() : undecided(0) {}
@@ -411,12 +416,14 @@ template <class Fp>
 struct IVP_X87_Wide
 {
     typedef IVP_U_Float80 type;
+    static IVP_X87_FORCEINLINE type from(const IVP_U_Float80 &value) { return value; }
 };
 #if IVP_X87_CERTIFICATES
 template <>
 struct IVP_X87_Wide<IVP_X87_Certified>
 {
     typedef IVP_X87_Pair type;
+    static IVP_X87_FORCEINLINE type from(double value) { return IVP_X87_Certified::pair(value); }
 };
 #endif
 
@@ -477,6 +484,65 @@ IVP_X87_FORCEINLINE Result ivp_x87_evaluate(const char *place, const Sequence &s
     }
 #endif
     return ivp_x87_evaluate_model<Result>(sequence);
+}
+
+// to[i] = element(fp, common, i), stored as a double, for i = 0 ... size - 1 in this order; `common` is the extended value
+// that shared(fp) gives, the same for the whole row. Every element is decided, or left to the model, by itself.
+// element reads the row that it writes at most at i.
+template <class Shared, class Element>
+IVP_X87_NOINLINE double ivp_x87_evaluate_model_element(const Shared &shared, const Element &element, int i)
+{
+    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+    return fp.store_double(element(fp, shared(fp), i));
+}
+template <class Shared, class Element>
+IVP_X87_FORCEINLINE void ivp_x87_evaluate_row(const char *place, double *to, int size, const Shared &shared, const Element &element)
+{
+    (void)place;
+#if IVP_X87_CERTIFICATES
+    IVP_X87_Certified row;
+    const auto certified_common = shared(row);
+    if (row.decided() && IVP_X87_Control::is_extended_nearest())
+    {
+        for (int i = 0; i < size; ++i)
+        {
+            IVP_X87_Certified fp;
+            double value = fp.store_double(element(fp, certified_common, i));
+#if IVP_X87_CERTIFICATES >= IVP_X87_CERTIFICATES_COUNT
+            static IVP_X87_Certificate_Count *const count = ivp_x87_certificate_count(place);
+            ++count->calls;
+            count->undecided += !fp.decided();
+            count->out_of_range += fp.out_of_range();
+#endif
+#if IVP_X87_CERTIFICATES == IVP_X87_CERTIFICATES_CHECK
+            const double model = ivp_x87_evaluate_model_element(shared, element, i);
+            if (fp.decided() && memcmp(&value, &model, sizeof(double))) ivp_x87_certificate_differs(place);
+#endif
+            if (!fp.decided()) value = ivp_x87_evaluate_model_element(shared, element, i);
+            to[i] = value;
+        }
+        return;
+    }
+#endif
+    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+    const IVP_U_Float80 common = shared(fp);
+    for (int i = 0; i < size; ++i) to[i] = fp.store_double(element(fp, common, i));
+}
+// ivu_x87_rows.cxx has these two, several elements at a time where the processor can.
+// to[i] = factor * from[i] + to[i]
+void ivp_x87_add_multiple_row(double *to, const double *from, double factor, int size);
+// row[i] = (1 / divisor) * row[i], the reciprocal extended
+void ivp_x87_multiply_row_by_reciprocal(double *row, double divisor, int size);
+// The same one element at a time.
+inline void ivp_x87_add_multiple_row_scalar(double *to, const double *from, double factor, int size)
+{
+    ivp_x87_evaluate_row("row plus multiple", to, size, [&](auto &fp) { return fp.load(factor); },
+        [&](auto &fp, const auto &loaded, int i) { return fp.add(fp.multiply(loaded, fp.load(from[i])), fp.load(to[i])); });
+}
+inline void ivp_x87_multiply_row_by_reciprocal_scalar(double *row, double divisor, int size)
+{
+    ivp_x87_evaluate_row("row times reciprocal", row, size, [&](auto &fp) { return fp.divide(fp.load(1.0), fp.load(divisor)); },
+        [&](auto &fp, const auto &reciprocal, int i) { return fp.multiply(reciprocal, fp.load(row[i])); });
 }
 
 // The same for a sequence, a function of (auto &fp), whose value a function returns as a double: 32-bit x86 may return

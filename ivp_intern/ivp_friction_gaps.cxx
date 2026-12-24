@@ -8,7 +8,7 @@
 #include <ivp_great_matrix.hxx>
 #include <ivu_memory.hxx>
 #if IVP_ENABLE_X87_EMULATION
-#include <ivu_x87.hxx>
+#include <ivu_x87_certified.hxx>
 #endif
 
 #include <ivp_debug_manager.hxx> // because of debug psi_synchrone
@@ -18,6 +18,15 @@
 
 #if !defined(WIN32) && !defined(PSXII) && !defined(GEKKO) && !defined(PLATFORM_BSD)
 #include <alloca.h>
+#endif
+
+#if IVP_ENABLE_X87_EMULATION
+// retail's inlined dot_product: (z * z + y * y) + x * x
+template <class Fp>
+static IVP_X87_FORCEINLINE auto ivp_x87_float_dot(Fp &fp, const IVP_U_Float_Point &a, const IVP_U_Float_Point &b)
+{
+    return ivp_x87_dot3(fp, fp.load(a.k[2]), fp.load(b.k[2]), fp.load(a.k[1]), fp.load(b.k[1]), fp.load(a.k[0]), fp.load(b.k[0]));
+}
 #endif
 
 inline IVP_DOUBLE ivp_frs_min(IVP_DOUBLE a, IVP_DOUBLE b)
@@ -117,6 +126,8 @@ void IVP_Friction_Solver::normize_constraint_equ()
         if (diagonal > max_diagonal) max_diagonal = diagonal;
     }
 #if IVP_ENABLE_X87_EMULATION
+    // the scale of the matrix, 1.0 / max_diagonal or 1.0, stays extended
+    const IVP_BOOL scaled = max_diagonal > P_DOUBLE_EPS ? IVP_TRUE : IVP_FALSE;
     IVP_X87_Arithmetic fp(IVP_X87_Control::current());
     const IVP_U_Float80 matrix_scale = max_diagonal > P_DOUBLE_EPS ? fp.divide(fp.load(1.0), fp.load(max_diagonal)) : fp.load(1.0);
 #else
@@ -139,14 +150,12 @@ void IVP_Friction_Solver::normize_constraint_equ()
     for (int i = 0; i < dist_change_mat.columns; ++i)
     {
         IVP_DOUBLE *row = &dist_change_mat.matrix_values[i * dist_change_mat.aligned_row_len];
-        for (int j = 0; j < dist_change_mat.aligned_row_len; ++j)
-        {
 #if IVP_ENABLE_X87_EMULATION
-            row[j] = fp.store_double(fp.multiply(matrix_scale, fp.load(row[j])));
+        ivp_x87_multiply_row_by_reciprocal(row, scaled ? max_diagonal : 1.0, dist_change_mat.aligned_row_len);
 #else
+        for (int j = 0; j < dist_change_mat.aligned_row_len; ++j)
             row[j] *= matrix_scale;
 #endif
-        }
     }
     for (int i = dist_change_mat.columns - 1; i >= 0; --i)
     {
@@ -1013,13 +1022,16 @@ void IVP_Friction_Solver::calc_distance_matrix_column(int current_contact_point_
         if (info->contact_core[which_obj])
         {
 #if IVP_ENABLE_X87_EMULATION
-            IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-            IVP_U_Float80 rotation = rotation_vec->dot_product_extended(fp, &info->contact_cross_nomal_cs[which_obj]);
-            if (spill_rotation_dot) rotation = fp.round_double(rotation);
-            const IVP_U_Float80 translation = translation_vec->dot_product_extended(fp, &info->surf_normal);
-            const IVP_U_Float80 speed_change = fp.multiply(fp.load(factor), fp.add(translation, rotation));
             IVP_DOUBLE &element = dist_change_mat.matrix_values[line_num * dist_change_mat.aligned_row_len + current_contact_point_index];
-            element = fp.store_double(fp.add(fp.load(element), speed_change));
+            element = ivp_x87_evaluate<double>("distance matrix", [&](auto &fp, double &result) {
+                const auto rotation = ivp_x87_float_dot(fp, *rotation_vec, info->contact_cross_nomal_cs[which_obj]);
+                const auto translation = ivp_x87_float_dot(fp, *translation_vec, info->surf_normal);
+                const auto add_change = [&](const auto &speed) {
+                    result = fp.store_double(fp.add(fp.load(element), fp.multiply(fp.load(factor), speed)));
+                };
+                if (spill_rotation_dot) add_change(fp.add(translation, fp.round_double(rotation)));
+                else add_change(fp.add(translation, rotation));
+            });
 #else
             const IVP_DOUBLE speed_change = factor * get_closing_speed_core_i(info, which_obj, rotation_vec, translation_vec);
             dist_change_mat.matrix_values[line_num * dist_change_mat.aligned_row_len + current_contact_point_index] += speed_change;
@@ -1059,24 +1071,25 @@ int IVP_Friction_Solver::calc_solver_PSI(IVP_Friction_System *fs, int *active_is
         IVP_Impact_Solver_Long_Term *info = contact_info_vector.element_at(i);
         // get closing speed
 #if IVP_ENABLE_X87_EMULATION
-        IVP_X87_Arithmetic fp(IVP_X87_Control::current());
         IVP_DOUBLE dist_velocity = 0.0;
         for (int body = 0; body < 2; ++body)
         {
             const IVP_Core *core = info->contact_core[body];
             if (!core) continue;
-            const IVP_DOUBLE rotation = fp.store_double(core->rot_speed.dot_product_extended(fp, &info->contact_cross_nomal_cs[body]));
-            const IVP_U_Float80 closing = fp.add(core->speed.dot_product_extended(fp, &info->surf_normal), fp.load(rotation));
-            dist_velocity = fp.store_double(body == 0 ? closing : fp.subtract(fp.load(dist_velocity), closing));
+            dist_velocity = ivp_x87_evaluate<double>("closing speed", [&](auto &fp, double &result) {
+                const auto rotation = fp.round_double(ivp_x87_float_dot(fp, core->rot_speed, info->contact_cross_nomal_cs[body]));
+                const auto closing = fp.add(ivp_x87_float_dot(fp, core->speed, info->surf_normal), rotation);
+                result = body == 0 ? fp.store_double(closing) : fp.store_double(fp.subtract(fp.load(dist_velocity), closing));
+            });
         }
-        {
-            // RVA 0x36822: the gap difference and delay * gap + closing speed stay in ST, one store
-            const IVP_U_Float80 distance_off = fp.subtract(fp.load(ivp_mindist_settings.friction_dist), fp.load(info->friction.dist_len));
+        // RVA 0x36822: the gap difference and delay * gap + closing speed stay in ST, one store
+        dist_change_mat.desired_vector[i] = ivp_x87_evaluate<double>("desired gap speed", [&](auto &fp, double &result) {
+            const auto distance_off = fp.subtract(fp.load(ivp_mindist_settings.friction_dist), fp.load(info->friction.dist_len));
             const IVP_X87_Arithmetic::Relation negative = fp.compare(distance_off, fp.load(0.0));
-            const IVP_U_Float80 delay = fp.load((negative == IVP_X87_Arithmetic::LESS || negative == IVP_X87_Arithmetic::UNORDERED)
-                                                    ? (IVP_DOUBLE)IVP_DESCENDING_SPEEDUP : 1.0);
-            dist_change_mat.desired_vector[i] = fp.store_double(fp.add(fp.multiply(delay, distance_off), fp.load(dist_velocity)));
-        }
+            const auto delay = fp.load((negative == IVP_X87_Arithmetic::LESS || negative == IVP_X87_Arithmetic::UNORDERED)
+                                           ? (IVP_DOUBLE)IVP_DESCENDING_SPEEDUP : 1.0);
+            result = fp.store_double(fp.add(fp.multiply(delay, distance_off), fp.load(dist_velocity)));
+        });
 #else
         IVP_DOUBLE dist_velocity = info->get_closing_speed();
 

@@ -7,7 +7,7 @@
 
 #include <ivp_physics.hxx>
 #if IVP_ENABLE_X87_EMULATION
-#include <ivu_x87.hxx>
+#include <ivu_x87_certified.hxx>
 #endif
 
 #if defined(LINUX) || (__MWERKS__ && __POWERPC__)
@@ -64,10 +64,10 @@ inline void IVP_VecFPU::fpu_add_multiple_row(IVP_DOUBLE *target_adress, IVP_DOUB
 	else
 	{
 #if IVP_VECFPU_SIZE == 1 && IVP_ENABLE_X87_EMULATION
-		// one model object and one load of factor for the row (nothing in the loop changes the precision)
-		IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-		const IVP_U_Float80 loaded_factor = fp.load(factor);
-#endif
+		// retail (block size 1, inlined e.g. in 0x359D0 / 0x36030): factor * source + target in ST, one
+		// rounding by the store
+		ivp_x87_add_multiple_row(target_adress, source_adress, factor, size);
+#else
 		for (int i = size; i > 0; i -= IVP_VECFPU_SIZE)
 		{
 #if IVP_VECFPU_SIZE == 2
@@ -91,19 +91,14 @@ inline void IVP_VecFPU::fpu_add_multiple_row(IVP_DOUBLE *target_adress, IVP_DOUB
 			target_adress[2] = c;
 			target_adress[3] = d;
 #else
-#if IVP_ENABLE_X87_EMULATION
-			// retail (block size 1, inlined e.g. in 0x359D0 / 0x36030): factor * source + target in ST, one
-			// rounding by the store
-			target_adress[0] = fp.store_double(fp.add(fp.multiply(loaded_factor, fp.load(source_adress[0])), fp.load(target_adress[0])));
-#else
 			IVP_DOUBLE a = source_adress[0] * factor;
 			a += target_adress[0];
 			target_adress[0] = a;
 #endif
-#endif
 			target_adress += IVP_VECFPU_SIZE;
 			source_adress += IVP_VECFPU_SIZE;
 		}
+#endif
 	}
 #endif
 }
@@ -111,10 +106,22 @@ inline void IVP_VecFPU::fpu_add_multiple_row(IVP_DOUBLE *target_adress, IVP_DOUB
 #if IVP_ENABLE_X87_EMULATION
 // retail (0x35F40, 0x35F90, 0x34340): the dot product runs from the last element, the sum starts at 0.0 in ST
 // and each product is added unrounded
-static inline IVP_U_Float80 ivp_x87_dot_down(IVP_X87_Arithmetic &fp, const IVP_DOUBLE *a, const IVP_DOUBLE *b, int size)
+template <class Fp>
+static IVP_X87_FORCEINLINE auto ivp_x87_dot_down(Fp &fp, const IVP_DOUBLE *a, const IVP_DOUBLE *b, int size)
 {
-	IVP_U_Float80 sum = fp.load(0.0);
+	typename IVP_X87_Wide<Fp>::type sum = IVP_X87_Wide<Fp>::from(fp.load(0.0));
 	for (int i = size - 1; i >= 0; i--)
+		sum = fp.add(sum, fp.multiply(fp.load(a[i]), fp.load(b[i])));
+	return sum;
+}
+#endif
+
+#if IVP_ENABLE_X87_EMULATION
+template <class Fp>
+static IVP_X87_FORCEINLINE auto ivp_x87_dot_up(Fp &fp, const IVP_DOUBLE *a, const IVP_DOUBLE *b, int size)
+{
+	typename IVP_X87_Wide<Fp>::type sum = IVP_X87_Wide<Fp>::from(fp.load(0.0));
+	for (int i = 0; i < size; i++)
 		sum = fp.add(sum, fp.multiply(fp.load(a[i]), fp.load(b[i])));
 	return sum;
 }
@@ -977,13 +984,9 @@ void IVP_Great_Matrix_Many_Zero::mult_aligned()
 		IVP_DOUBLE *source = &matrix_values[j * aligned_row_len];
 #if IVP_ENABLE_X87_EMULATION
 		// retail 0x34270: the row sum stays in ST from 0.0, one rounding by the store
-		IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-		IVP_U_Float80 left_side = fp.load(0.0);
-		for (i = 0; i < columns; i++)
-		{
-			left_side = fp.add(left_side, fp.multiply(fp.load(desired_vector[i]), fp.load(source[i])));
-		}
-		result_vector[j] = fp.store_double(left_side);
+		result_vector[j] = ivp_x87_evaluate<double>("matrix times vector", [&](auto &fp, double &result) {
+			result = fp.store_double(ivp_x87_dot_up(fp, desired_vector, source, columns));
+		});
 #else
 		IVP_DOUBLE left_side = 0.0f;
 		for (i = 0; i < columns; i++)
@@ -2775,10 +2778,7 @@ IVP_RETURN_TYPE IVP_Incr_L_U_Matrix::normize_row_L(int row_nr)
 	}
 #if IVP_ENABLE_X87_EMULATION
 	// retail 0x35780: the reciprocal stays in ST, each element is rounded by its store
-	IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-	const IVP_U_Float80 reciprocal = fp.divide(fp.load(1.0), fp.load(val));
-	for (int i = 0; i < n_sub; ++i)
-		base[i] = fp.store_double(fp.multiply(reciprocal, fp.load(base[i])));
+	ivp_x87_multiply_row_by_reciprocal(base, val, n_sub);
 #else
 	IVP_DOUBLE inv_val = 1.0f / val;
 
@@ -2798,12 +2798,8 @@ IVP_RETURN_TYPE IVP_Incr_L_U_Matrix::normize_row(int row_nr)
 		return IVP_FAULT;
 	}
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_U_Float80 reciprocal = fp.divide(fp.load(1.0), fp.load(val));
-    for (int i = 0; i < n_sub; ++i)
-        L_matrix[row_base + i] = fp.store_double(fp.multiply(reciprocal, fp.load(L_matrix[row_base + i])));
-    for (int i = row_nr + 1; i < n_sub; ++i)
-        U_matrix[row_base + i] = fp.store_double(fp.multiply(reciprocal, fp.load(U_matrix[row_base + i])));
+	ivp_x87_multiply_row_by_reciprocal(&L_matrix[row_base], val, n_sub);
+	ivp_x87_multiply_row_by_reciprocal(&U_matrix[row_base + row_nr + 1], val, n_sub - row_nr - 1);
 #else
 	IVP_DOUBLE inv_val = 1.0f / val;
 	IVP_VecFPU::fpu_multiply_row(&L_matrix[row_base], inv_val, n_sub, IVP_FALSE);
@@ -3121,8 +3117,9 @@ void IVP_Incr_L_U_Matrix::mult_vec_with_L()
 	{
 #if IVP_ENABLE_X87_EMULATION
 		// retail 0x35F40
-		IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-		temp_vec[i] = fp.store_double(ivp_x87_dot_down(fp, &L_matrix[i * aligned_row_len], &mult_vec[0], n_sub));
+		temp_vec[i] = ivp_x87_evaluate<double>("row times vector", [&](auto &fp, double &result) {
+			result = fp.store_double(ivp_x87_dot_down(fp, &L_matrix[i * aligned_row_len], &mult_vec[0], n_sub));
+		});
 #else
 		IVP_DOUBLE sum = IVP_VecFPU::fpu_large_dot_product(&L_matrix[i * aligned_row_len], &mult_vec[0], n_sub, IVP_TRUE);
 		temp_vec[i] = sum;
@@ -3137,13 +3134,10 @@ void IVP_Incr_L_U_Matrix::solve_vec_with_U()
 	{
 #if IVP_ENABLE_X87_EMULATION
 		// retail 0x35F90: the sum runs from the last column down in ST, temp[i] - sum is stored to both vectors
-		IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-		IVP_U_Float80 sum = fp.load(0.0);
-		for (int j = n_sub - 1; j > i; j--)
-		{
-			sum = fp.add(sum, fp.multiply(fp.load(temp_vec[j]), fp.load(U_matrix[i * aligned_row_len + j])));
-		}
-		const IVP_DOUBLE res = fp.store_double(fp.subtract(fp.load(temp_vec[i]), sum));
+		const IVP_DOUBLE res = ivp_x87_evaluate<double>("back substitution", [&](auto &fp, double &result) {
+			result = fp.store_double(fp.subtract(fp.load(temp_vec[i]),
+				ivp_x87_dot_down(fp, &temp_vec[i + 1], &U_matrix[i * aligned_row_len + i + 1], n_sub - 1 - i)));
+		});
 		temp_vec[i] = res;
 		out_vec[i] = res;
 #else
