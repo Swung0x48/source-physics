@@ -484,19 +484,20 @@ void IVP_Compact_Ledge_Solver::calc_unscaled_qr_vals_F_space(const IVP_Compact_L
         };
         const Values values = ivp_x87_evaluate<Values>("qr values", [&](auto &fp, Values &out) {
             const auto x = fp.load(tp_next->k[0]), y = fp.load(tp_next->k[1]), z = fp.load(tp_next->k[2]);
-            const auto Qx = fp.subtract(fp.load(tp->k[0]), x), Qy = fp.subtract(fp.load(tp->k[1]), y), Qz = fp.subtract(fp.load(tp->k[2]), z);
-            const auto Rx = fp.subtract(fp.load(tp_prev->k[0]), x), Ry = fp.subtract(fp.load(tp_prev->k[1]), y),
-                Rz = fp.subtract(fp.load(tp_prev->k[2]), z);
+            const auto Qx = ivp_x87_exact_difference(fp, fp.load(tp->k[0]), x), Qy = ivp_x87_exact_difference(fp, fp.load(tp->k[1]), y),
+                Qz = ivp_x87_exact_difference(fp, fp.load(tp->k[2]), z);
+            const auto Rx = ivp_x87_exact_difference(fp, fp.load(tp_prev->k[0]), x), Ry = ivp_x87_exact_difference(fp, fp.load(tp_prev->k[1]), y),
+                Rz = ivp_x87_exact_difference(fp, fp.load(tp_prev->k[2]), z);
             const auto Px = fp.round_double(fp.subtract(fp.load(p_object->k[0]), x)), Py = fp.round_double(fp.subtract(fp.load(p_object->k[1]), y)),
                 Pz = fp.round_double(fp.subtract(fp.load(p_object->k[2]), z));
             const auto QQ = fp.round_double(ivp_x87_dot3(fp, Qz, Qz, Qx, Qx, Qy, Qy));
             const auto RR = fp.round_double(ivp_x87_dot3(fp, Rz, Rz, Ry, Ry, Rx, Rx));
             const auto QR = fp.round_double(ivp_x87_dot3(fp, Rz, Qz, Ry, Qy, Rx, Qx));
-            const auto Det = fp.round_double(fp.subtract(fp.multiply(RR, QQ), fp.multiply(QR, QR)));
+            const auto Det = fp.round_double(fp.subtract(ivp_x87_multiply_exactly(fp, RR, QQ), ivp_x87_multiply_exactly(fp, QR, QR)));
             const auto sq = fp.round_double(ivp_x87_dot3(fp, Pz, Qz, Py, Qy, Px, Qx));
             const auto sr = fp.round_double(ivp_x87_dot3(fp, Pz, Rz, Py, Ry, Px, Rx));
-            const auto q = fp.subtract(fp.multiply(sq, RR), fp.multiply(sr, QR));
-            const auto r = fp.subtract(fp.multiply(sr, QQ), fp.multiply(sq, QR));
+            const auto q = fp.subtract(ivp_x87_multiply_exactly(fp, sq, RR), ivp_x87_multiply_exactly(fp, sr, QR));
+            const auto r = fp.subtract(ivp_x87_multiply_exactly(fp, sr, QQ), ivp_x87_multiply_exactly(fp, sq, QR));
             out.scale = fp.store_float(Det);
             out.r = fp.store_float(r);
             out.rest = fp.store_float(fp.subtract(fp.subtract(Det, q), r));

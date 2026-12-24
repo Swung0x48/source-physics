@@ -205,6 +205,21 @@ public:
         result.error = 0;
         return result;
     }
+    IVP_X87_FORCEINLINE IVP_X87_Sum multiply_exactly(double a, const IVP_X87_Sum &b) // when b is a double, as it mostly is
+    {
+        if (b.lo == 0 && b.error == 0) return multiply_exactly(a, b.hi);
+        const IVP_X87_Pair product = multiply(b, a);
+        const IVP_X87_Sum result = {product.hi, product.lo, product.error};
+        return result;
+    }
+    // a - b where that is a double
+    IVP_X87_FORCEINLINE double exact_difference(double a, double b)
+    {
+        double rest;
+        const double difference = two_sum(a, -b, &rest);
+        undecided |= static_cast<unsigned>(!(rest == 0));
+        return difference;
+    }
     IVP_X87_FORCEINLINE IVP_X87_Pair multiply(IVP_X87_Pair a, double b)
     {
         double rest;
@@ -240,6 +255,12 @@ public:
         return rounded_sum(sum, lo, a.error + magnitude(last));
     }
     IVP_X87_FORCEINLINE IVP_X87_Sum add(double a, const IVP_X87_Sum &b) { return add(b, a); }
+    IVP_X87_FORCEINLINE IVP_X87_Sum add(const IVP_X87_Sum &a, const IVP_X87_Sum &b)
+    {
+        double rest, last, lost;
+        const double sum = two_sum(a.hi, b.hi, &rest), part = two_sum(rest, a.lo, &last), lo = two_sum(part, b.lo, &lost);
+        return rounded_sum(sum, lo, (a.error + b.error) + (magnitude(last) + magnitude(lost)));
+    }
     IVP_X87_FORCEINLINE IVP_X87_Pair add(const IVP_X87_Pair &a, double b)
     {
         double rest;
@@ -534,11 +555,12 @@ public:
         return IVP_X87_Arithmetic::EQUAL;
     }
 };
+
 #if IVP_X87_CERTIFICATES >= IVP_X87_CERTIFICATES_COUNT
 struct IVP_X87_Certificate_Count
 {
     const char *place;
-    unsigned long long calls, undecided, out_of_range; // the last are among the undecided
+    unsigned long long calls, undecided;
 };
 extern IVP_X87_Certificate_Count ivp_x87_certificate_counts[256];
 IVP_X87_Certificate_Count *ivp_x87_certificate_count(const char *place); // the place's entry, made when first asked for
@@ -552,11 +574,17 @@ struct IVP_X87_Vector // a result of three numbers
     T k[3];
 };
 
-// a * b of loaded doubles, from which the next step cancels most
+// a * b of loaded values, before a sum that cancels most of it or that often ends at a tie
+template <class Fp, class A, class B>
+IVP_X87_FORCEINLINE auto ivp_x87_multiply_exactly(Fp &fp, const A &a, const B &b) { return fp.multiply(a, b); }
+// a - b of loaded floats, near enough to each other that a double holds it
 template <class Fp, class V>
-IVP_X87_FORCEINLINE auto ivp_x87_multiply_exactly(Fp &fp, const V &a, const V &b) { return fp.multiply(a, b); }
+IVP_X87_FORCEINLINE auto ivp_x87_exact_difference(Fp &fp, const V &a, const V &b) { return fp.subtract(a, b); }
 #if IVP_X87_CERTIFICATES
-IVP_X87_FORCEINLINE auto ivp_x87_multiply_exactly(IVP_X87_Certified &fp, const double &a, const double &b) { return fp.multiply_exactly(a, b); }
+template <class A, class B>
+IVP_X87_FORCEINLINE auto ivp_x87_multiply_exactly(IVP_X87_Certified &fp, const A &a, const B &b) { return fp.multiply_exactly(a, b); }
+template <class V>
+IVP_X87_FORCEINLINE double ivp_x87_exact_difference(IVP_X87_Certified &fp, const V &a, const V &b) { return fp.exact_difference(a, b); }
 #endif
 
 template <class Fp, class V>
@@ -619,7 +647,7 @@ IVP_X87_FORCEINLINE auto ivp_x87_quat_sum(IVP_X87_Certified &fp, const double &a
 }
 #endif
 
-// The model alone: a place where the certificates gave up, or that never tries them.
+// The model alone: a place where the certificates gave up.
 template <class Result, class Sequence>
 IVP_X87_NOINLINE Result ivp_x87_evaluate_model(const Sequence &sequence)
 {
@@ -628,6 +656,24 @@ IVP_X87_NOINLINE Result ivp_x87_evaluate_model(const Sequence &sequence)
     sequence(fp, result);
     return result;
 }
+
+#if IVP_X87_CERTIFICATES
+// COUNT and CHECK: an answer, and whether the certificates gave it
+template <class Result, class Sequence>
+IVP_X87_FORCEINLINE void ivp_x87_certificate_seen(const char *place, const Sequence &sequence, const Result &result, bool decided)
+{
+    (void)place, (void)sequence, (void)result, (void)decided;
+#if IVP_X87_CERTIFICATES >= IVP_X87_CERTIFICATES_COUNT
+    static IVP_X87_Certificate_Count *const count = ivp_x87_certificate_count(place);
+    ++count->calls;
+    count->undecided += !decided;
+#endif
+#if IVP_X87_CERTIFICATES == IVP_X87_CERTIFICATES_CHECK
+    const Result model = ivp_x87_evaluate_model<Result>(sequence);
+    if (decided && memcmp(&result, &model, sizeof(Result))) ivp_x87_certificate_differs(place);
+#endif
+}
+#endif
 
 // Runs `sequence`, a function of (auto &fp, Result &result) that writes nothing but `result`, and returns the result the
 // model gives. Result is a plain struct without padding (the check compares bytes).
@@ -641,16 +687,7 @@ IVP_X87_FORCEINLINE Result ivp_x87_evaluate(const char *place, const Sequence &s
         IVP_X87_Certified fp;
         Result result = Result();
         sequence(fp, result);
-#if IVP_X87_CERTIFICATES >= IVP_X87_CERTIFICATES_COUNT
-        static IVP_X87_Certificate_Count *const count = ivp_x87_certificate_count(place);
-        ++count->calls;
-        count->undecided += !fp.decided();
-        count->out_of_range += fp.out_of_range();
-#endif
-#if IVP_X87_CERTIFICATES == IVP_X87_CERTIFICATES_CHECK
-        const Result model = ivp_x87_evaluate_model<Result>(sequence);
-        if (fp.decided() && memcmp(&result, &model, sizeof(Result))) ivp_x87_certificate_differs(place);
-#endif
+        ivp_x87_certificate_seen<Result>(place, sequence, result, fp.decided());
         if (fp.decided()) return result;
     }
 #endif
@@ -660,12 +697,6 @@ IVP_X87_FORCEINLINE Result ivp_x87_evaluate(const char *place, const Sequence &s
 // to[i] = element(fp, common, i), stored as a double, for i = 0 ... size - 1 in this order; `common` is the extended value
 // that shared(fp) gives, the same for the whole row. Every element is decided, or left to the model, by itself.
 // element reads the row that it writes at most at i.
-template <class Shared, class Element>
-IVP_X87_NOINLINE double ivp_x87_evaluate_model_element(const Shared &shared, const Element &element, int i)
-{
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    return fp.store_double(element(fp, shared(fp), i));
-}
 template <class Shared, class Element>
 IVP_X87_FORCEINLINE void ivp_x87_evaluate_row(const char *place, double *to, int size, const Shared &shared, const Element &element)
 {
@@ -679,17 +710,9 @@ IVP_X87_FORCEINLINE void ivp_x87_evaluate_row(const char *place, double *to, int
         {
             IVP_X87_Certified fp;
             double value = fp.store_double(element(fp, certified_common, i));
-#if IVP_X87_CERTIFICATES >= IVP_X87_CERTIFICATES_COUNT
-            static IVP_X87_Certificate_Count *const count = ivp_x87_certificate_count(place);
-            ++count->calls;
-            count->undecided += !fp.decided();
-            count->out_of_range += fp.out_of_range();
-#endif
-#if IVP_X87_CERTIFICATES == IVP_X87_CERTIFICATES_CHECK
-            const double model = ivp_x87_evaluate_model_element(shared, element, i);
-            if (fp.decided() && memcmp(&value, &model, sizeof(double))) ivp_x87_certificate_differs(place);
-#endif
-            if (!fp.decided()) value = ivp_x87_evaluate_model_element(shared, element, i);
+            const auto alone = [&](auto &other, double &result) { result = other.store_double(element(other, shared(other), i)); };
+            ivp_x87_certificate_seen<double>(place, alone, value, fp.decided());
+            if (!fp.decided()) value = ivp_x87_evaluate_model<double>(alone);
             to[i] = value;
         }
         return;
@@ -699,9 +722,11 @@ IVP_X87_FORCEINLINE void ivp_x87_evaluate_row(const char *place, double *to, int
     const IVP_U_Float80 common = shared(fp);
     for (int i = 0; i < size; ++i) to[i] = fp.store_double(element(fp, common, i));
 }
-// ivu_x87_rows.cxx has these two, several elements at a time where the processor can.
+// ivu_x87_rows.cxx has these, several elements at a time where the processor can.
 // to[i] = factor * from[i] + to[i]
 void ivp_x87_add_multiple_row(double *to, const double *from, double factor, int size);
+// The same where most of the sums cancel, as in an elimination: the products are the model's own.
+void ivp_x87_eliminate_row(double *to, const double *from, double factor, int size);
 // row[i] = (1 / divisor) * row[i], the reciprocal extended
 void ivp_x87_multiply_row_by_reciprocal(double *row, double divisor, int size);
 // The same one element at a time.

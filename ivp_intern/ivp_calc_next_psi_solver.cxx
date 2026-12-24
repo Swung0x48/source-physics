@@ -242,7 +242,7 @@ void IVP_Calc_Next_PSI_Solver::calc_next_PSI_matrix(IVP_Event_Sim *event_sim, IV
                                                  fp.load(core->time_of_last_psi.get_seconds()));
             for (int axis = 0; axis < 3; ++axis)
                 result.k[axis] = fp.store_double(fp.add(
-                    fp.multiply(fp.load(core->delta_world_f_core_psis.k[axis]), d_last_time),
+                    ivp_x87_multiply_exactly(fp, fp.load(core->delta_world_f_core_psis.k[axis]), d_last_time),
                     fp.load(core->pos_world_f_core_last_psi.k[axis])));
         });
         core->time_of_last_psi = core->environment->get_current_time();

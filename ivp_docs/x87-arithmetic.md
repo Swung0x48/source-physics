@@ -161,6 +161,18 @@ value lies within `error * (1 + 2^-20)` of `hi + lo`.
 - **Comparison.** Decided when the difference exceeds its bound, or is exactly
   zero.
 
+### Exact roundings
+
+A bound decides nothing in two cases that the engine's data has all the time.
+Numbers of few bits give sums that end exactly between two doubles, and where
+nearly everything cancels (the pivot column of an elimination) the first
+operations' roundings are the result. Where a place has many of them, the
+product before the sum is rounded as the model rounds it
+(`ivp_x87_multiply_exactly`), the sum follows its parts exactly, and the
+difference of two floats is taken as one double where that is exact
+(`ivp_x87_exact_difference`, undecided otherwise). Doing this for every
+operation of a sequence decides nearly everything, but costs more than the model.
+
 ### Range
 
 A loaded double is zero or between 2^-190 and 2^121 in size; others go to the
@@ -173,7 +185,10 @@ undecided. No product, rest or bound then underflows or overflows.
 elements at a time with AVX2 and FMA, detected at run time, or two at a time with
 NEON, and otherwise one at a time in portable code. The formulas are the ones
 above; the fused operation only produces the rest of a product, which is exact
-either way.
+either way. (`a * b + c` fused to one rounding would not be the model's result: the
+model rounds the product, the sum and the store.) The elimination of the dense
+solver is the same operation with the products rounded exactly, because its pivot
+column cancels to the rounding of the product.
 
 ### Conditions
 

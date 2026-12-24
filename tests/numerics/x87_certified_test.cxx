@@ -50,8 +50,8 @@ struct Input
     float f[8];
 };
 
-enum Kind { ORDINARY, FEW_BITS, WIDE, CANCELLING, TIES, SPECIAL, TINY, KINDS };
-const char *const kind_names[KINDS] = {"ordinary", "few bits", "wide", "cancelling", "ties", "special", "tiny"};
+enum Kind { ORDINARY, FEW_BITS, WIDE, CANCELLING, TIES, SPECIAL, TINY, POWERS, KINDS };
+const char *const kind_names[KINDS] = {"ordinary", "few bits", "wide", "cancelling", "ties", "special", "tiny", "powers"};
 
 Input input(Kind kind)
 {
@@ -93,6 +93,10 @@ Input input(Kind kind)
             in.d[5] = next() & 1 ? in.d[0] : in.d[5];
         }
     }
+    if (kind == POWERS) // factors a few units beside a power of two: products just below one, sums that cancel to a unit
+        for (int i = 0; i < 8; ++i)
+            in.d[i] = ldexp(1 + ldexp(static_cast<double>(next() % 5) - 2, -static_cast<int>(20 + next() % 34)),
+                next() % 4 ? static_cast<int>(next() % 3) : static_cast<int>(next() % 141) - 70) * (next() & 1 ? 1 : -1);
     if (kind == TINY) // near the smallest numbers that are loaded, some below
     {
         const int scale[4] = {static_cast<int>(next() % 100), static_cast<int>(next() % 100), static_cast<int>(next() % 100),
@@ -226,7 +230,7 @@ struct Cubes
 };
 struct Rows // the row functions: each element decided by itself
 {
-    static bool same(const Input &in, bool reciprocal, int size, bool scalar)
+    static bool same(const Input &in, bool reciprocal, int size, int way) // 0 lanes, 1 one at a time, 2 elimination
     {
         double row[8], model[8];
         IVP_X87_Arithmetic fp(IVP_X87_Control::current());
@@ -238,9 +242,36 @@ struct Rows // the row functions: each element decided by itself
             model[i] = fp.store_double(reciprocal ? product : fp.add(product, fp.load(row[i])));
         }
         for (int i = size; i < 8; ++i) model[i] = row[i]; // not the row's
-        if (reciprocal) (scalar ? ivp_x87_multiply_row_by_reciprocal_scalar : ivp_x87_multiply_row_by_reciprocal)(row, in.d[1], size);
-        else (scalar ? ivp_x87_add_multiple_row_scalar : ivp_x87_add_multiple_row)(row, in.d, in.d[1], size);
+        if (reciprocal) (way ? ivp_x87_multiply_row_by_reciprocal_scalar : ivp_x87_multiply_row_by_reciprocal)(row, in.d[1], size);
+        else (way == 1 ? ivp_x87_add_multiple_row_scalar : way == 2 ? ivp_x87_eliminate_row : ivp_x87_add_multiple_row)(row, in.d, in.d[1], size);
         return !memcmp(row, model, sizeof(row));
+    }
+};
+// Exact products before a sum, and the difference of floats that is a double.
+struct Before_Cancelling
+{
+    static const char *name() { return "exact before a sum"; }
+    template <class Fp> void operator()(Fp &fp, const Input &in, Output &out) const
+    {
+        const auto step = fp.subtract(fp.load(in.d[4]), fp.load(in.d[5]));
+        const auto a = ivp_x87_multiply_exactly(fp, fp.load(in.d[0]), fp.load(in.d[1])), b = ivp_x87_multiply_exactly(fp, fp.load(in.d[2]), fp.load(in.d[3]));
+        const auto sum = fp.add(a, b);
+        out.d[0] = fp.store_double(sum);
+        out.f[0] = fp.store_float(sum);
+        out.d[1] = fp.store_double(fp.subtract(sum, a));
+        out.d[2] = fp.store_double(fp.add(ivp_x87_multiply_exactly(fp, fp.load(in.f[6]), step), fp.load(in.d[7])));
+    }
+};
+struct Float_Edges
+{
+    static const char *name() { return "edges of floats"; }
+    template <class Fp> void operator()(Fp &fp, const Input &in, Output &out) const
+    {
+        const auto x = ivp_x87_exact_difference(fp, fp.load(in.f[0]), fp.load(in.f[1])), y = ivp_x87_exact_difference(fp, fp.load(in.f[4]), fp.load(in.f[5])),
+            z = ivp_x87_exact_difference(fp, fp.load(in.f[6]), fp.load(in.f[7]));
+        const auto square = fp.round_double(ivp_x87_dot3(fp, x, x, y, y, z, z)), other = fp.round_double(ivp_x87_dot3(fp, x, y, y, z, z, x));
+        out.d[0] = fp.store_double(square);
+        out.d[1] = fp.store_double(fp.subtract(ivp_x87_multiply_exactly(fp, square, square), ivp_x87_multiply_exactly(fp, other, other)));
     }
 };
 struct Exact_Ties
@@ -334,7 +365,7 @@ struct Rounded_Between
 int failures = 0;
 
 template <class Sequence>
-void run(int cases)
+void run(int cases, double least = 95)
 {
     std::printf("%-24s", Sequence::name());
     for (int kind = 0; kind < KINDS; ++kind)
@@ -358,7 +389,7 @@ void run(int cases)
             std::printf("\n");
         }
         std::printf(" %s %.2f%%", kind_names[kind], 100.0 * decided / cases);
-        if (kind == ORDINARY && decided < cases * 0.95)
+        if (kind == ORDINARY && decided < cases * (least / 100))
         {
             ++failures;
             std::printf(" (too few)");
@@ -428,13 +459,17 @@ int main(int argc, char **argv)
     for (int kind = 0; kind < KINDS; ++kind)
         for (int i = 0; i < cases / 8; ++i)
         {
-            const Input in = input(static_cast<Kind>(kind));
-            for (int way = 0; way < 4; ++way)
-                if (!Rows::same(in, (way & 1) != 0, i % 9, (way & 2) != 0))
+            Input in = input(static_cast<Kind>(kind));
+            if (i & 1) // an elimination: from[k] * factor cancels to[k] = in.d[k + 2]
+                for (int k = 0; k < 8; k += 1 + next() % 3) in.d[(k + 2) % 8] = -in.d[1] * in.d[k];
+            for (int way = 0; way < 6; ++way)
+                if (!Rows::same(in, (way & 1) != 0, i % 9, way >> 1))
                 {
                     if (failures++ < 5) printf("FAILED rows, %s, way %d, size %d\n", kind_names[kind], way, i % 9);
                 }
         }
+    run<Before_Cancelling>(cases);
+    run<Float_Edges>(cases, 75); // sums of a few bits more than 53 end at ties
     run<Cubes>(cases);
     run<Float_Difference>(cases);
     run<Quat_Sums>(cases);

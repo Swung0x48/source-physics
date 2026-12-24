@@ -186,7 +186,7 @@ inline void IVP_U_Point::add_multiple(const IVP_U_Point *v1, const IVP_U_Float_P
     // Retail RVA 0x12470 (VC6 identical): fld float, fmul double factor, fadd double, fstp: rounded once.
     const IVP_X87_Vector<double> result = ivp_x87_evaluate<IVP_X87_Vector<double> >("point plus multiple", [&](auto &fp, IVP_X87_Vector<double> &out) {
         for (int axis = 0; axis < 3; ++axis)
-            out.k[axis] = fp.store_double(fp.add(fp.multiply(fp.load(v2->k[axis]), fp.load(factor2)), fp.load(v1->k[axis])));
+            out.k[axis] = fp.store_double(fp.add(ivp_x87_multiply_exactly(fp, fp.load(v2->k[axis]), fp.load(factor2)), fp.load(v1->k[axis])));
     });
     k[0] = result.k[0];
     k[1] = result.k[1];

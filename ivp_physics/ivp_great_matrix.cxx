@@ -468,11 +468,8 @@ void IVP_Great_Matrix_Many_Zero::add_multiple_line(int first, int second, IVP_DO
 #if IVP_ENABLE_X87_EMULATION
 	// The original (RVA 0x33DE0): factor * source + target in the registers, one rounding by the store, element by
 	// element, then the same for the right-hand side.
-	IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-	const IVP_U_Float80 f = fp.load(factor);
-	for (int k = 0; k < columns - first; k++)
-		second_line[k] = fp.store_double(fp.add(fp.multiply(f, fp.load(first_line[k])), fp.load(second_line[k])));
-	desired_vector[second] = fp.store_double(fp.add(fp.multiply(f, fp.load(desired_vector[first])), fp.load(desired_vector[second])));
+	ivp_x87_eliminate_row(second_line, first_line, factor, columns - first);
+	ivp_x87_eliminate_row(&desired_vector[second], &desired_vector[first], factor, 1);
 #else
 	IVP_VecFPU::fpu_add_multiple_row(second_line, first_line, factor, columns - first, IVP_FALSE);
 	desired_vector[second] += desired_vector[first] * factor;

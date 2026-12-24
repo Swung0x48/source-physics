@@ -43,6 +43,7 @@ static IVP_X87_LANES_OP IVP_X87_Lane_Mask lanes_less_equal(IVP_X87_Lanes a, IVP_
 static IVP_X87_LANES_OP IVP_X87_Lane_Mask lanes_and(IVP_X87_Lane_Mask a, IVP_X87_Lane_Mask b) { return _mm256_and_pd(a, b); }
 static IVP_X87_LANES_OP IVP_X87_Lane_Mask lanes_or(IVP_X87_Lane_Mask a, IVP_X87_Lane_Mask b) { return _mm256_or_pd(a, b); }
 static IVP_X87_LANES_OP IVP_X87_Lanes lanes_select(IVP_X87_Lane_Mask m, IVP_X87_Lanes a, IVP_X87_Lanes b) { return _mm256_blendv_pd(b, a, m); }
+static IVP_X87_LANES_OP IVP_X87_Lanes lanes_power(IVP_X87_Lanes a) { return _mm256_and_pd(a, _mm256_castsi256_pd(_mm256_set1_epi64x(0x7ff0000000000000))); } // 2^exponent
 static IVP_X87_LANES_OP unsigned lanes_bits(IVP_X87_Lane_Mask m) { return static_cast<unsigned>(_mm256_movemask_pd(m)); }
 
 static bool ivp_x87_find_lanes()
@@ -84,6 +85,7 @@ static IVP_X87_LANES_OP IVP_X87_Lane_Mask lanes_less_equal(IVP_X87_Lanes a, IVP_
 static IVP_X87_LANES_OP IVP_X87_Lane_Mask lanes_and(IVP_X87_Lane_Mask a, IVP_X87_Lane_Mask b) { return vandq_u64(a, b); }
 static IVP_X87_LANES_OP IVP_X87_Lane_Mask lanes_or(IVP_X87_Lane_Mask a, IVP_X87_Lane_Mask b) { return vorrq_u64(a, b); }
 static IVP_X87_LANES_OP IVP_X87_Lanes lanes_select(IVP_X87_Lane_Mask m, IVP_X87_Lanes a, IVP_X87_Lanes b) { return vbslq_f64(m, a, b); }
+static IVP_X87_LANES_OP IVP_X87_Lanes lanes_power(IVP_X87_Lanes a) { return vreinterpretq_f64_u64(vandq_u64(vreinterpretq_u64_f64(a), vdupq_n_u64(0x7ff0000000000000))); }
 static IVP_X87_LANES_OP unsigned lanes_bits(IVP_X87_Lane_Mask m) { return static_cast<unsigned>((vgetq_lane_u64(m, 0) & 1) | (vgetq_lane_u64(m, 1) & 2)); }
 static bool ivp_x87_has_lanes() { return true; }
 #endif
@@ -132,6 +134,23 @@ struct IVP_X87_Row_Multiple
         return lanes_store(sum, lo, lanes_rounded(sum, lo, error), decided);
     }
 };
+// IVP_X87_Certified::multiply_exactly, then add(IVP_X87_Sum, double)
+struct IVP_X87_Row_Elimination
+{
+    IVP_X87_Lanes factor;
+    IVP_X87_LANES_OP IVP_X87_Lanes operator()(IVP_X87_Lanes from, IVP_X87_Lanes to, IVP_X87_Lane_Mask *decided) const
+    {
+        const IVP_X87_Lanes product = lanes_mul(factor, from), rest = lanes_fms(factor, from, product), power = lanes_power(product);
+        const IVP_X87_Lane_Mask below = lanes_and(lanes_equal(lanes_abs(product), power), lanes_less_equal(lanes_mul(product, rest), lanes_all(0.0)));
+        const IVP_X87_Lanes step = lanes_mul(power, lanes_select(below, lanes_all(1.5 / 4096), lanes_all(1.5 / 2048)));
+        const IVP_X87_Lanes product_rest = lanes_sub(lanes_add(rest, step), step);
+        IVP_X87_Lanes sum_rest, last;
+        const IVP_X87_Lanes sum = lanes_two_sum(product, to, &sum_rest), lo = lanes_two_sum(sum_rest, product_rest, &last);
+        const IVP_X87_Lanes grid_step = lanes_mul(sum, lanes_all(1.0 / 1024.0)), grid = lanes_sub(lanes_add(lo, grid_step), grid_step);
+        *decided = lanes_and(lanes_loaded(from), lanes_loaded(to));
+        return lanes_store(sum, lo, lanes_rounded(sum, lanes_sub(lo, grid), lanes_abs(last)), decided);
+    }
+};
 struct IVP_X87_Row_Reciprocal // hi, normalized, is at least 2^-121: no product vanishes
 {
     IVP_X87_Lanes hi, lo, error;
@@ -143,31 +162,23 @@ struct IVP_X87_Row_Reciprocal // hi, normalized, is at least 2^-121: no product 
     }
 };
 
-// The elements of a group that has some undecided, or that is counted or checked: value[k] where bit k of `decided` is set,
-// else the model's.
-template <class Model>
+// The elements of a group that has some undecided, or that is counted or checked: value[k] where bit k of `decided` is set;
+// element(from, to) is the sequence of one element, for the others.
+template <class Element>
 static IVP_X87_NOINLINE void ivp_x87_finish_group(const char *place, double *to, const double *old_from, const double *old_to,
-    const double *value, unsigned decided, int size, const Model &model)
+    const double *value, unsigned decided, int size, const Element &element)
 {
-    (void)place;
     for (int k = 0; k < size; ++k)
     {
         const bool good = (decided >> k & 1) != 0;
-#if IVP_X87_CERTIFICATES >= IVP_X87_CERTIFICATES_COUNT
-        static IVP_X87_Certificate_Count *const count = ivp_x87_certificate_count(place);
-        ++count->calls;
-        count->undecided += !good;
-#endif
-#if IVP_X87_CERTIFICATES == IVP_X87_CERTIFICATES_CHECK
-        const double expected = model(old_from[k], old_to[k]);
-        if (good && memcmp(&value[k], &expected, sizeof(double))) ivp_x87_certificate_differs(place);
-#endif
-        to[k] = good ? value[k] : model(old_from[k], old_to[k]);
+        const auto sequence = element(old_from[k], old_to[k]);
+        ivp_x87_certificate_seen<double>(place, sequence, value[k], good);
+        to[k] = good ? value[k] : ivp_x87_evaluate_model<double>(sequence);
     }
 }
-// to[i] = operation(from[i], to[i]); model(from, to) is one element in the model
-template <class Operation, class Model>
-static IVP_X87_LANES_OP void ivp_x87_run_row(const char *place, double *to, const double *from, int size, const Operation &operation, const Model &model)
+// to[i] = operation(from[i], to[i])
+template <class Operation, class Element>
+static IVP_X87_LANES_OP void ivp_x87_run_row(const char *place, double *to, const double *from, int size, const Operation &operation, const Element &element)
 {
     const int COUNT = IVP_X87_LANE_COUNT;
     const unsigned all = IVP_X87_CERTIFICATES >= IVP_X87_CERTIFICATES_COUNT ? ~0u : (1u << COUNT) - 1; // ~0u: none is
@@ -186,7 +197,7 @@ static IVP_X87_LANES_OP void ivp_x87_run_row(const char *place, double *to, cons
         lanes_save(old_from, a);
         lanes_save(old_to, b);
         lanes_save(result, value);
-        ivp_x87_finish_group(place, to + i, old_from, old_to, result, decided, COUNT, model);
+        ivp_x87_finish_group(place, to + i, old_from, old_to, result, decided, COUNT, element);
     }
     if (i < size)
     {
@@ -203,17 +214,16 @@ static IVP_X87_LANES_OP void ivp_x87_run_row(const char *place, double *to, cons
         if (decided == all)
             for (int k = 0; i + k < size; ++k) to[i + k] = result[k];
         else
-            ivp_x87_finish_group(place, to + i, old_from, old_to, result, decided, size - i, model);
+            ivp_x87_finish_group(place, to + i, old_from, old_to, result, decided, size - i, element);
     }
 }
 
-static IVP_X87_ROWS_TARGET void ivp_x87_add_multiple_row_lanes(double *to, const double *from, double factor, int size)
+template <class Operation>
+static IVP_X87_ROWS_TARGET void ivp_x87_add_multiple_row_lanes(const char *place, double *to, const double *from, double factor, int size)
 {
-    const IVP_X87_Row_Multiple operation = {lanes_all(factor)};
-    ivp_x87_run_row("row plus multiple, lanes", to, from, size, operation, [factor](double a, double b) {
-        return ivp_x87_evaluate_model<double>([&](IVP_X87_Arithmetic &fp, double &result) {
-            result = fp.store_double(fp.add(fp.multiply(fp.load(factor), fp.load(a)), fp.load(b)));
-        });
+    const Operation operation = {lanes_all(factor)};
+    ivp_x87_run_row(place, to, from, size, operation, [factor](double a, double b) {
+        return [=](auto &fp, double &result) { result = fp.store_double(fp.add(fp.multiply(fp.load(factor), fp.load(a)), fp.load(b))); };
     });
 }
 static IVP_X87_ROWS_TARGET void ivp_x87_multiply_row_lanes(double *row, const IVP_X87_Pair &reciprocal, double divisor, int size)
@@ -221,9 +231,7 @@ static IVP_X87_ROWS_TARGET void ivp_x87_multiply_row_lanes(double *row, const IV
     const IVP_X87_Row_Reciprocal operation = {lanes_all(reciprocal.hi), lanes_all(reciprocal.lo),
         lanes_all(reciprocal.error)};
     ivp_x87_run_row("row times reciprocal, lanes", row, row, size, operation, [divisor](double a, double) {
-        return ivp_x87_evaluate_model<double>([&](IVP_X87_Arithmetic &fp, double &result) {
-            result = fp.store_double(fp.multiply(fp.divide(fp.load(1.0), fp.load(divisor)), fp.load(a)));
-        });
+        return [=](auto &fp, double &result) { result = fp.store_double(fp.multiply(fp.divide(fp.load(1.0), fp.load(divisor)), fp.load(a))); };
     });
 }
 #endif
@@ -235,7 +243,21 @@ void ivp_x87_add_multiple_row(double *to, const double *from, double factor, int
     fp.load(factor);
     if (fp.decided() && IVP_X87_Control::is_extended_nearest() && ivp_x87_has_lanes())
     {
-        ivp_x87_add_multiple_row_lanes(to, from, factor, size);
+        ivp_x87_add_multiple_row_lanes<IVP_X87_Row_Multiple>("row plus multiple, lanes", to, from, factor, size);
+        return;
+    }
+#endif
+    ivp_x87_add_multiple_row_scalar(to, from, factor, size);
+}
+
+void ivp_x87_eliminate_row(double *to, const double *from, double factor, int size)
+{
+#if IVP_X87_ROWS_AVX2 || IVP_X87_ROWS_NEON
+    IVP_X87_Certified fp;
+    fp.load(factor);
+    if (fp.decided() && IVP_X87_Control::is_extended_nearest() && ivp_x87_has_lanes())
+    {
+        ivp_x87_add_multiple_row_lanes<IVP_X87_Row_Elimination>("elimination row, lanes", to, from, factor, size);
         return;
     }
 #endif

@@ -36,7 +36,7 @@ void IVP_Core::inline_calc_at_position(IVP_Time current_time, IVP_U_Point *pos) 
     const IVP_X87_Vector<double> result = ivp_x87_evaluate<IVP_X87_Vector<double> >("position at a time", [&](auto &fp, IVP_X87_Vector<double> &out) {
         const auto d_time = fp.subtract(fp.load(current_time.get_seconds()), fp.load(time_of_last_psi.get_seconds()));
         for (int axis = 0; axis < 3; ++axis)
-            out.k[axis] = fp.store_double(fp.add(fp.multiply(fp.load(delta_world_f_core_psis.k[axis]), d_time),
+            out.k[axis] = fp.store_double(fp.add(ivp_x87_multiply_exactly(fp, fp.load(delta_world_f_core_psis.k[axis]), d_time),
                                                  fp.load(pos_world_f_core_last_psi.k[axis])));
     });
     for (int axis = 0; axis < 3; ++axis)
