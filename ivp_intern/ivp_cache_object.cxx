@@ -141,16 +141,18 @@ void IVP_Cache_Object::update_cache_object()
 #if IVP_ENABLE_X87_EMULATION
         // Retail RVA 0x18BED inlines the product with its own summation order;
         // each component is rounded once, at its double store.
-        IVP_X87_Arithmetic fp(IVP_X87_Control::current());
         const IVP_U_Quat *a = &q_world_f_object, *b = object->q_core_f_object;
-        const IVP_U_Float80 x1 = fp.load(a->x), y1 = fp.load(a->y), z1 = fp.load(a->z), w1 = fp.load(a->w);
-        const IVP_U_Float80 x2 = fp.load(b->x), y2 = fp.load(b->y), z2 = fp.load(b->z), w2 = fp.load(b->w);
-        const IVP_U_Float80 xx = fp.subtract(fp.add(fp.add(fp.multiply(w1, x2), fp.multiply(y1, z2)), fp.multiply(x1, w2)), fp.multiply(z1, y2));
-        const IVP_U_Float80 yy = fp.subtract(fp.add(fp.add(fp.multiply(w1, y2), fp.multiply(z1, x2)), fp.multiply(y1, w2)), fp.multiply(x1, z2));
-        const IVP_U_Float80 zz = fp.subtract(fp.add(fp.add(fp.multiply(w1, z2), fp.multiply(z1, w2)), fp.multiply(x1, y2)), fp.multiply(y1, x2));
-        const IVP_U_Float80 ww = fp.subtract(fp.subtract(fp.subtract(fp.multiply(w1, w2), fp.multiply(x1, x2)), fp.multiply(y1, y2)), fp.multiply(z1, z2));
-        q_world_f_object.x = fp.store_double(xx); q_world_f_object.y = fp.store_double(yy);
-        q_world_f_object.z = fp.store_double(zz); q_world_f_object.w = fp.store_double(ww);
+        struct Product { IVP_DOUBLE x, y, z, w; };
+        const Product product = ivp_x87_evaluate<Product>("cache object rotation", [&](auto &fp, Product &result) {
+            const auto x1 = fp.load(a->x), y1 = fp.load(a->y), z1 = fp.load(a->z), w1 = fp.load(a->w);
+            const auto x2 = fp.load(b->x), y2 = fp.load(b->y), z2 = fp.load(b->z), w2 = fp.load(b->w);
+            result.x = fp.store_double(ivp_x87_quat_sum<false>(fp, w1, x2, y1, z2, x1, w2, z1, y2));
+            result.y = fp.store_double(ivp_x87_quat_sum<false>(fp, w1, y2, z1, x2, y1, w2, x1, z2));
+            result.z = fp.store_double(ivp_x87_quat_sum<false>(fp, w1, z2, z1, w2, x1, y2, y1, x2));
+            result.w = fp.store_double(ivp_x87_quat_sum<true>(fp, w1, w2, x1, x2, y1, y2, z1, z2));
+        });
+        q_world_f_object.x = product.x; q_world_f_object.y = product.y;
+        q_world_f_object.z = product.z; q_world_f_object.w = product.w;
 #else
         q_world_f_object.inline_set_mult_quat(&q_world_f_object, object->q_core_f_object);
 #endif

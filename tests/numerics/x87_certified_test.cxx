@@ -185,6 +185,26 @@ struct Pairs
         out.relation[1] = fp.compare(fp.load(in.d[4]), fp.load(in.f[4]));
     }
 };
+struct Quat_Sums
+{
+    static const char *name() { return "quaternion sums"; }
+    template <class Fp> void operator()(Fp &fp, const Input &in, Output &out) const
+    {
+        const auto a = fp.load(in.d[0]), b = fp.load(in.d[1]), c = fp.load(in.d[2]), d = fp.load(in.d[3]), e = fp.load(in.d[4]),
+            f = fp.load(in.d[5]), g = fp.load(in.d[6]), h = fp.load(in.d[7]);
+        out.d[0] = fp.store_double(ivp_x87_quat_sum<false>(fp, a, b, c, d, e, f, g, h));
+        out.d[1] = fp.store_double(ivp_x87_quat_sum<true>(fp, a, b, c, d, f, g, h, e));
+    }
+};
+struct Quat_Sum_Few // products that differ from a double by few bits, one store
+{
+    static const char *name() { return "quaternion sum"; }
+    template <class Fp> void operator()(Fp &fp, const Input &in, Output &out) const
+    {
+        const auto a = fp.load(in.d[0]), b = fp.load(in.d[1]), c = fp.load(in.d[2]), d = fp.load(in.d[3]);
+        out.d[0] = fp.store_double(ivp_x87_quat_sum<false>(fp, a, b, c, d, fp.load(in.d[6]), fp.load(in.d[1]), fp.load(in.d[6]), fp.load(in.d[1])));
+    }
+};
 struct Float_Difference // alone: an undecided neighbour would hide it
 {
     static const char *name() { return "difference to a float"; }
@@ -344,6 +364,8 @@ int main(int argc, char **argv)
         }
     run<Cubes>(cases);
     run<Float_Difference>(cases);
+    run<Quat_Sums>(cases);
+    run<Quat_Sum_Few>(cases);
     run<Quotient>(cases);
     run<Root>(cases);
     run<Inverse_Root<2> >(cases);

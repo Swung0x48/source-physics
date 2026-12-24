@@ -1065,15 +1065,17 @@ void IVP_Cluster::remove_object(IVP_Object *object)
 // (RVA 0x9E35): each component sums in ST, in this order, and is rounded once.
 static void ivp_object_mult_quat(IVP_U_Quat *res, const IVP_U_Quat *a, const IVP_U_Quat *b)
 {
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_U_Float80 x1 = fp.load(a->x), y1 = fp.load(a->y), z1 = fp.load(a->z), w1 = fp.load(a->w);
-    const IVP_U_Float80 x2 = fp.load(b->x), y2 = fp.load(b->y), z2 = fp.load(b->z), w2 = fp.load(b->w);
-    const IVP_U_Float80 xx = fp.subtract(fp.add(fp.add(fp.multiply(x1, w2), fp.multiply(y1, z2)), fp.multiply(w1, x2)), fp.multiply(z1, y2));
-    const IVP_U_Float80 yy = fp.subtract(fp.add(fp.add(fp.multiply(y1, w2), fp.multiply(w1, y2)), fp.multiply(z1, x2)), fp.multiply(x1, z2));
-    const IVP_U_Float80 zz = fp.subtract(fp.add(fp.add(fp.multiply(z1, w2), fp.multiply(x1, y2)), fp.multiply(w1, z2)), fp.multiply(y1, x2));
-    const IVP_U_Float80 ww = fp.subtract(fp.subtract(fp.subtract(fp.multiply(w1, w2), fp.multiply(x1, x2)), fp.multiply(y1, y2)), fp.multiply(z1, z2));
-    res->x = fp.store_double(xx); res->y = fp.store_double(yy);
-    res->z = fp.store_double(zz); res->w = fp.store_double(ww);
+    struct Product { IVP_DOUBLE x, y, z, w; };
+    const Product product = ivp_x87_evaluate<Product>("object rotation", [&](auto &fp, Product &result) {
+        const auto x1 = fp.load(a->x), y1 = fp.load(a->y), z1 = fp.load(a->z), w1 = fp.load(a->w);
+        const auto x2 = fp.load(b->x), y2 = fp.load(b->y), z2 = fp.load(b->z), w2 = fp.load(b->w);
+        result.x = fp.store_double(ivp_x87_quat_sum<false>(fp, x1, w2, y1, z2, w1, x2, z1, y2));
+        result.y = fp.store_double(ivp_x87_quat_sum<false>(fp, y1, w2, w1, y2, z1, x2, x1, z2));
+        result.z = fp.store_double(ivp_x87_quat_sum<false>(fp, z1, w2, x1, y2, w1, z2, y1, x2));
+        result.w = fp.store_double(ivp_x87_quat_sum<true>(fp, w1, w2, x1, x2, y1, y2, z1, z2));
+    });
+    res->x = product.x; res->y = product.y;
+    res->z = product.z; res->w = product.w;
 }
 #endif
 

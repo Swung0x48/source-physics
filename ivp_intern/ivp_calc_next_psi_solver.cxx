@@ -237,14 +237,17 @@ void IVP_Calc_Next_PSI_Solver::calc_next_PSI_matrix(IVP_Event_Sim *event_sim, IV
 #if IVP_ENABLE_X87_EMULATION
         // RVA 0x1E5AE keeps d_last_time in ST; each coordinate is
         // fld float delta, fmul st(1), fadd double pos, fstp: rounded once.
-        IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-        const IVP_U_Float80 d_last_time = fp.subtract(fp.load(core->environment->get_current_time().get_seconds()),
-                                                      fp.load(core->time_of_last_psi.get_seconds()));
+        const IVP_X87_Vector<double> position = ivp_x87_evaluate<IVP_X87_Vector<double> >("position step", [&](auto &fp, IVP_X87_Vector<double> &result) {
+            const auto d_last_time = fp.subtract(fp.load(core->environment->get_current_time().get_seconds()),
+                                                 fp.load(core->time_of_last_psi.get_seconds()));
+            for (int axis = 0; axis < 3; ++axis)
+                result.k[axis] = fp.store_double(fp.add(
+                    fp.multiply(fp.load(core->delta_world_f_core_psis.k[axis]), d_last_time),
+                    fp.load(core->pos_world_f_core_last_psi.k[axis])));
+        });
         core->time_of_last_psi = core->environment->get_current_time();
         for (int axis = 0; axis < 3; ++axis)
-            core->pos_world_f_core_last_psi.k[axis] = fp.store_double(fp.add(
-                fp.multiply(fp.load(core->delta_world_f_core_psis.k[axis]), d_last_time),
-                fp.load(core->pos_world_f_core_last_psi.k[axis])));
+            core->pos_world_f_core_last_psi.k[axis] = position.k[axis];
 #else
         IVP_DOUBLE d_last_time = core->environment->get_current_time() - core->time_of_last_psi;
         core->time_of_last_psi = core->environment->get_current_time();

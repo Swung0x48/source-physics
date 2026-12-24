@@ -264,6 +264,23 @@ public:
             8 * (((magnitude(rest0) + magnitude(rest1)) + magnitude(rest2)) + (magnitude(rest3) + magnitude(rest4))));
         return result;
     }
+    // ((a0 * b0 + a1 * b1) + a2 * b2) + a3 * b3, the same way: four products, three sums; at most 15 times the rests.
+    IVP_X87_FORCEINLINE IVP_X87_Pair dot4(double a0, double b0, double a1, double b1, double a2, double b2, double a3, double b3)
+    {
+        double rest0, rest1, rest2, rest3, rest4, rest5, rest6;
+        const double product0 = two_product(a0, b0, &rest0), product1 = two_product(a1, b1, &rest1),
+            product2 = two_product(a2, b2, &rest2), product3 = two_product(a3, b3, &rest3);
+        const double part = two_sum(product0, product1, &rest4), most = two_sum(part, product2, &rest5),
+            sum = two_sum(most, product3, &rest6);
+        IVP_X87_Pair result;
+        result.hi = sum;
+        result.lo = (((rest0 + rest1) + rest4) + (rest2 + rest5)) + (rest3 + rest6);
+        result.error = smaller(half_ulp() * (((magnitude(product0) + magnitude(product1)) + (magnitude(product2) + magnitude(product3)))
+            + ((magnitude(part) + magnitude(most)) + magnitude(sum))),
+            16 * (((magnitude(rest0) + magnitude(rest1)) + (magnitude(rest2) + magnitude(rest3)))
+            + ((magnitude(rest4) + magnitude(rest5)) + magnitude(rest6))));
+        return result;
+    }
     // Products of floats are exact: the sum is followed exactly.
     IVP_X87_FORCEINLINE IVP_X87_Sum dot3(float a0, float b0, float a1, float b1, float a2, float b2)
     {
@@ -445,6 +462,24 @@ IVP_X87_FORCEINLINE auto ivp_x87_dot3(IVP_X87_Certified &fp, double a0, float b0
 IVP_X87_FORCEINLINE auto ivp_x87_dot3(IVP_X87_Certified &fp, float a0, double b0, float a1, double b1, float a2, double b2)
 {
     return fp.dot3(b0, a0, b1, a1, b2, a2);
+}
+#endif
+
+// A component of a quaternion product, of loaded doubles: ((a0 * b0 + a1 * b1) + a2 * b2) - a3 * b3, or with Real
+// ((a0 * b0 - a1 * b1) - a2 * b2) - a3 * b3.
+template <bool Real, class Fp, class V>
+IVP_X87_FORCEINLINE auto ivp_x87_quat_sum(Fp &fp, const V &a0, const V &b0, const V &a1, const V &b1, const V &a2, const V &b2,
+    const V &a3, const V &b3)
+{
+    const auto first = fp.multiply(a0, b0), second = fp.multiply(a1, b1), third = fp.multiply(a2, b2), last = fp.multiply(a3, b3);
+    return fp.subtract(Real ? fp.subtract(fp.subtract(first, second), third) : fp.add(fp.add(first, second), third), last);
+}
+#if IVP_X87_CERTIFICATES
+template <bool Real>
+IVP_X87_FORCEINLINE auto ivp_x87_quat_sum(IVP_X87_Certified &fp, const double &a0, const double &b0, const double &a1,
+    const double &b1, const double &a2, const double &b2, const double &a3, const double &b3)
+{
+    return fp.dot4(a0, b0, Real ? -a1 : a1, b1, Real ? -a2 : a2, b2, -a3, b3);
 }
 #endif
 
