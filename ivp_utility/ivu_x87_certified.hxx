@@ -186,6 +186,25 @@ public:
         const double product = two_product(a, b, &rest);
         return rounded(product, rest, 0);
     }
+    // The model's product itself, error 0: the exact one, product + rest, to the nearest multiple of its last of 64 bits.
+    // Where the next step cancels most of it. A tie goes to the even multiple, as in the model: product is an even one.
+    IVP_X87_FORCEINLINE IVP_X87_Sum multiply_exactly(double a, double b)
+    {
+        double rest;
+        const double product = two_product(a, b, &rest);
+        uint64_t bits;
+        memcpy(&bits, &product, sizeof(bits));
+        const bool below = (bits << 12) == 0 && product * rest < 0; // the exact product is in the binade below
+        bits &= UINT64_C(0x7ff0000000000000);
+        double step; // 1.5 * 2^52 units, a unit being the last of 64 bits: a sum with it has units for its last bit
+        memcpy(&step, &bits, sizeof(step));
+        step *= below ? 1.5 / 4096 : 1.5 / 2048;
+        IVP_X87_Sum result;
+        result.hi = product;
+        result.lo = (rest + step) - step;
+        result.error = 0;
+        return result;
+    }
     IVP_X87_FORCEINLINE IVP_X87_Pair multiply(IVP_X87_Pair a, double b)
     {
         double rest;
@@ -346,6 +365,116 @@ public:
     }
     template <class A, class B>
     IVP_X87_FORCEINLINE IVP_X87_Pair divide(const A &a, const B &b) { return divide(pair(a), pair(b)); }
+
+    // The model's sine below 1/4, where it has neither its table nor multiples of pi / 2 to subtract: a + a * (A1 s + A2 s^2
+    // + ... + A6 s^6), s = a * a, with the model's own coefficients (third_party/softfloat/cpu/fpu/fsincos.cc), evaluated
+    // closer than the model does. tools/x87_trig_bounds.py derives the bound, the roundings of both sides, in units of
+    // 2^-64 of the result. An error of the angle passes with a factor of at most 1.
+    IVP_X87_FORCEINLINE IVP_X87_Pair sine(IVP_X87_Pair angle)
+    {
+        static const double sine_bound = 1.8;
+        static const double A[7] = {-0.16666666666666666, -9.251293849911468e-18, 0.008333333333333333, -0.0001984126984126825,
+            2.7557319216902944e-06, -2.50520924413028e-08, 1.6041387688451354e-10}; // A1 and its rest, A2 ... A6
+        normalize(&angle);
+        if (angle.hi == 0 && angle.error == 0) return angle;
+        undecided |= static_cast<unsigned>(!in_range(angle.hi)) | static_cast<unsigned>(!(magnitude(angle.hi) + angle.error < 0.2499999999));
+        double square_rest, first_rest, product_rest, sum_rest;
+        const double square = two_product(angle.hi, angle.hi, &square_rest), square_low = square_rest + 2 * angle.hi * angle.lo;
+        const double tail = A[2] + square * (A[3] + square * (A[4] + square * (A[5] + square * A[6])));
+        const double high = two_product(A[0], square, &first_rest),
+            low = square * square * tail + (first_rest + (A[0] * square_low + A[1] * square));
+        const double product = two_product(angle.hi, high, &product_rest);
+        IVP_X87_Pair result;
+        result.hi = two_sum(angle.hi, product, &sum_rest);
+        result.lo = sum_rest + (angle.lo + (product_rest + (angle.hi * low + angle.lo * high)));
+        result.error = angle.error + sine_bound * half_ulp() * magnitude(angle.hi);
+        normalize(&result);
+        return result;
+    }
+    IVP_X87_FORCEINLINE IVP_X87_Pair sine(double angle) { return sine(pair(angle)); }
+
+    // The angle of (x, y), as fpatan.cc gives it. With v / u the smaller of |y / x| and |x / y| and k near 32 v / u it is
+    // atan(k / 32) + atan((32 v - k u) / (32 u + k v)), and that from pi / 2 or pi where the quadrant asks for it. Both
+    // sides are bounded against the true angle, so the choices (which is smaller, k) need not be the model's.
+    IVP_X87_FORCEINLINE IVP_X87_Pair arctangent(IVP_X87_Pair y, IVP_X87_Pair x)
+    {
+        static const double arctangent_bound = 4.7;
+        // atan(k / 32), pi / 2, pi
+        static const double angles[35][2] = {
+            {0.0, 0.0}, {0.031239833430268277, -1.188442711587748e-18},
+            {0.06241880999595735, -1.5490756308295046e-18}, {0.09347678115858947, -6.2844725995420954e-18},
+            {0.12435499454676144, -3.1253241424539383e-18}, {0.15499674192394097, 9.585415594114324e-18},
+            {0.18534794999569476, 4.180692268843079e-18}, {0.21535769969773805, 4.738160130078733e-19},
+            {0.24497866312686414, 1.0698755618734451e-17}, {0.2741674511196588, 8.261353575163773e-18},
+            {0.3028848683749714, -1.1010827903001369e-17}, {0.3310960767041321, -7.952610375793799e-18},
+            {0.35877067027057225, -2.4623815582638635e-17}, {0.38588266939807375, 2.378822732491941e-17},
+            {0.4124104415973873, -1.587652227770689e-17}, {0.43833655985795783, -2.494277030626541e-17},
+            {0.4636476090008061, 2.2698777452961687e-17}, {0.48833395105640554, -1.1373236189329585e-17},
+            {0.5123894603107377, -2.5462781472855804e-17}, {0.5358112379604637, -4.0637956834825575e-18},
+            {0.5585993153435624, -5.4556305485916264e-18}, {0.5807563535676704, -1.441464378193067e-17},
+            {0.6022873461349642, 2.950430737228402e-17}, {0.6231993299340659, 2.672403885140095e-17},
+            {0.6435011087932844, 1.5834785051444286e-17}, {0.6632029927060933, -3.076054864429649e-17},
+            {0.6823165548747481, 6.943223671560008e-18}, {0.7008544078844502, -1.987626234335816e-17},
+            {0.7188299996216245, -2.1478388444456983e-17}, {0.7362574289814281, 3.473937648299457e-17},
+            {0.7531512809621944, -2.4256934659182068e-17}, {0.7695264804056583, -3.704991905602721e-17},
+            {0.7853981633974483, 3.061616997868383e-17}, {1.5707963267948966, 6.123233995736766e-17},
+            {3.141592653589793, 1.2246467991473532e-16},
+        };
+        normalize(&y);
+        normalize(&x);
+        if (y.hi == 0 && y.error == 0 && x.hi > 0 && x.error <= x.hi * (1.0 / 1024.0)) return y;
+        undecided |= static_cast<unsigned>(!in_range(y.hi)) | static_cast<unsigned>(!in_range(x.hi))
+            | static_cast<unsigned>(!(y.error <= magnitude(y.hi) * (1.0 / 1125899906842624.0)))
+            | static_cast<unsigned>(!(x.error <= magnitude(x.hi) * (1.0 / 1125899906842624.0))); // 2^-50
+        if (undecided) return y;
+        const bool down = y.hi < 0, left = x.hi < 0, steep = magnitude(y.hi) > magnitude(x.hi);
+        if (down) y = negate(y);
+        if (left) x = negate(x);
+        const IVP_X87_Pair u = steep ? y : x, v = steep ? x : y;
+        const double ratio = v.hi / u.hi;
+        const int k = static_cast<int>(32 * ratio + 0.5);
+        double rest, sum_rest, low;
+        // 32 v - k u and 32 u + k v
+        double product = two_product(static_cast<double>(k), u.hi, &rest);
+        const double over = two_sum(32 * v.hi, -product, &sum_rest), over_low = (sum_rest - rest) + (32 * v.lo - k * u.lo);
+        product = two_product(static_cast<double>(k), v.hi, &rest);
+        const double under = two_sum(32 * u.hi, product, &sum_rest), under_low = (sum_rest + rest) + (32 * u.lo + k * v.lo);
+        const double z = over / under;
+        product = two_product(z, under, &rest);
+        const double z_low = (((over - product) - rest) + (over_low - z * under_low)) / under;
+        const double s = z * z, cube = s * z * (-1.0 / 3 + s * (1.0 / 5 + s * (-1.0 / 7 + s * (1.0 / 9 + s * (-1.0 / 11)))));
+        IVP_X87_Pair result;
+        result.hi = two_sum(angles[k][0], z, &sum_rest);
+        result.lo = sum_rest + (angles[k][1] + (z_low + cube));
+        normalize(&result);
+        if (steep || left)
+        {
+            const double (&whole)[2] = angles[steep ? 33 : 34];
+            const double sign = steep && left ? 1 : -1;
+            result.hi = two_sum(whole[0], sign * result.hi, &low);
+            result.lo = low + (whole[1] + sign * result.lo);
+            normalize(&result);
+        }
+        result.error = arctangent_bound * half_ulp() * magnitude(result.hi) + 1.001 * (v.error + ratio * u.error) / u.hi;
+        return down ? negate(result) : result;
+    }
+    template <class A, class B>
+    IVP_X87_FORCEINLINE IVP_X87_Pair arctangent(const A &y, const B &x) { return arctangent(pair(y), pair(x)); }
+
+    // The C runtime's asin and acos: the arc tangent, then once through a double (ivp_x87_runtime_result).
+    IVP_X87_FORCEINLINE double arcsine(double value) { return arc(value, false); }
+    IVP_X87_FORCEINLINE double arccosine(double value) { return arc(value, true); }
+
+private:
+    IVP_X87_FORCEINLINE double arc(double value, bool of_cosine)
+    {
+        undecided |= static_cast<unsigned>(!(magnitude(value) < 1));
+        if (undecided) return 0;
+        const IVP_X87_Pair root = square_root(multiply(add(1.0, value), add(1.0, -value)));
+        return store_double(of_cosine ? arctangent(root, value) : arctangent(value, root));
+    }
+
+public:
     IVP_X87_FORCEINLINE double absolute(double value) { return magnitude(value); }
     template <class V>
     IVP_X87_FORCEINLINE V absolute(const V &value)
@@ -422,6 +551,13 @@ struct IVP_X87_Vector // a result of three numbers
 {
     T k[3];
 };
+
+// a * b of loaded doubles, from which the next step cancels most
+template <class Fp, class V>
+IVP_X87_FORCEINLINE auto ivp_x87_multiply_exactly(Fp &fp, const V &a, const V &b) { return fp.multiply(a, b); }
+#if IVP_X87_CERTIFICATES
+IVP_X87_FORCEINLINE auto ivp_x87_multiply_exactly(IVP_X87_Certified &fp, const double &a, const double &b) { return fp.multiply_exactly(a, b); }
+#endif
 
 template <class Fp, class V>
 IVP_X87_FORCEINLINE void ivp_x87_store(Fp &fp, const V &value, float *to) { *to = fp.store_float(value); }

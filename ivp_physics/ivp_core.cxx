@@ -1070,11 +1070,13 @@ void IVP_Core::synchronize_with_rot_z()
 #if IVP_ENABLE_X87_EMULATION && IVP_X87_ARITHMETIC_TRANSCENDENTAL != IVP_X87_OFF
         // Retail RVA 0xD0C4: the CRT asin returns in ST0, so each component
         // is rounded once, at its float store.
-        IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-        const IVP_U_Float80 f = fp.round_double(fp.add(fp.load(i_delta_time), fp.load(i_delta_time)));
-        rot_speed.k[0] = fp.store_float(fp.multiply(fp.arcsine(fp.load(q_core_f_core.x)), f));
-        rot_speed.k[1] = fp.store_float(fp.multiply(fp.arcsine(fp.load(q_core_f_core.y)), f));
-        rot_speed.k[2] = fp.store_float(fp.multiply(fp.arcsine(fp.load(q_core_f_core.z)), f));
+        const IVP_X87_Vector<IVP_FLOAT> speed = ivp_x87_evaluate<IVP_X87_Vector<IVP_FLOAT> >("rotation speed", [&](auto &fp, IVP_X87_Vector<IVP_FLOAT> &out) {
+            const auto f = fp.round_double(fp.add(fp.load(i_delta_time), fp.load(i_delta_time)));
+            out.k[0] = fp.store_float(fp.multiply(fp.arcsine(fp.load(q_core_f_core.x)), f));
+            out.k[1] = fp.store_float(fp.multiply(fp.arcsine(fp.load(q_core_f_core.y)), f));
+            out.k[2] = fp.store_float(fp.multiply(fp.arcsine(fp.load(q_core_f_core.z)), f));
+        });
+        rot_speed.set(speed.k[0], speed.k[1], speed.k[2]);
 #else
         IVP_DOUBLE f = 2.0f * i_delta_time;
         rot_speed.set(f * IVP_Inline_Math::asind(q_core_f_core.x),

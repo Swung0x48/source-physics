@@ -465,8 +465,7 @@ public:
     };
     static IVP_DOUBLE sind(IVP_DOUBLE f)
     {
-        IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-        return fp.return_double(fp.sine(fp.load(f)));
+        return ivp_x87_evaluate_returned("sine", [&](auto &fp) { return fp.sine(fp.load(f)); });
     };
     static IVP_DOUBLE cosd(IVP_DOUBLE f)
     {
@@ -475,18 +474,15 @@ public:
     };
     static IVP_DOUBLE acosd(IVP_DOUBLE f)
     {
-        IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-        return fp.return_double(fp.arccosine(fp.load(f)));
+        return ivp_x87_evaluate_returned("arc cosine", [&](auto &fp) { return fp.arccosine(fp.load(f)); });
     };
     static IVP_DOUBLE asind(IVP_DOUBLE f)
     {
-        IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-        return fp.return_double(fp.arcsine(fp.load(f)));
+        return ivp_x87_evaluate_returned("arc sine", [&](auto &fp) { return fp.arcsine(fp.load(f)); });
     };
     static IVP_DOUBLE atand(IVP_DOUBLE f)
     {
-        IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-        return fp.return_double(fp.arctangent(fp.load(f), fp.load(1.0)));
+        return ivp_x87_evaluate_returned("arc tangent", [&](auto &fp) { return fp.arctangent(fp.load(f), fp.load(1.0)); });
     };
     static IVP_DOUBLE ivp_expf(IVP_DOUBLE f)
     {
@@ -495,8 +491,7 @@ public:
     };
     static IVP_DOUBLE atan2d(IVP_DOUBLE f1, IVP_DOUBLE f2)
     {
-        IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-        return fp.return_double(fp.arctangent(fp.load(f1), fp.load(f2)));
+        return ivp_x87_evaluate_returned("arc tangent of two", [&](auto &fp) { return fp.arctangent(fp.load(f1), fp.load(f2)); });
     };
 #else
     static IVP_DOUBLE ivp_sinf(IVP_DOUBLE f)

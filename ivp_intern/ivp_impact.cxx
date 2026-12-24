@@ -1150,15 +1150,19 @@ void IVP_Contact_Point::recompute_friction()
 void IVP_Impact_Solver::get_cos_sin_for_impact(IVP_FLOAT friction_val, IVP_FLOAT percent_energy_conservation, IVP_FLOAT *cos_val, IVP_FLOAT *sin_val)
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_U_Float80 one = fp.load(1.0f);
-    const IVP_U_Float80 friction = fp.multiply(fp.add(fp.square_root(fp.load(percent_energy_conservation)), one), fp.load(friction_val));
-    const IVP_U_Float80 angle = fp.arctangent(friction, one);
-    const IVP_U_Float80 square = fp.multiply(angle, angle);
-    const IVP_U_Float80 cosine = fp.add(fp.subtract(one, fp.multiply(square, fp.load(0.5f))),
-        fp.multiply(fp.multiply(square, square), fp.load(1.0f / 24.0f)));
-    *cos_val = fp.store_float(cosine);
-    *sin_val = fp.store_float(fp.multiply(cosine, friction));
+    struct Direction { IVP_FLOAT cosine, sine; };
+    const Direction cone = ivp_x87_evaluate<Direction>("friction cone", [&](auto &fp, Direction &out) {
+        const auto one = fp.load(1.0f);
+        const auto friction = fp.multiply(fp.add(fp.square_root(fp.load(percent_energy_conservation)), one), fp.load(friction_val));
+        const auto angle = fp.arctangent(friction, one);
+        const auto square = fp.multiply(angle, angle);
+        const auto cosine = fp.add(fp.subtract(one, fp.multiply(square, fp.load(0.5f))),
+            fp.multiply(fp.multiply(square, square), fp.load(1.0f / 24.0f)));
+        out.cosine = fp.store_float(cosine);
+        out.sine = fp.store_float(fp.multiply(cosine, friction));
+    });
+    *cos_val = cone.cosine;
+    *sin_val = cone.sine;
 #else
 	IVP_DOUBLE impact_fri_fact = friction_val * (1.0f + IVP_Inline_Math::ivp_sqrtf(percent_energy_conservation));
 	IVP_DOUBLE fri_angle = IVP_Inline_Math::atand(impact_fri_fact); // #+# bitter, kill,

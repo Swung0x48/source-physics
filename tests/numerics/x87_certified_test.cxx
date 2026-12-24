@@ -292,6 +292,32 @@ struct Inverse_Root
         out.f[0] = fp.store_float(inverse);
     }
 };
+struct Angles // the arguments: products and quotients of in, brought to the sizes that the solver has
+{
+    static const char *name() { return "angles"; }
+    template <class Fp> void operator()(Fp &fp, const Input &in, Output &out) const
+    {
+        const auto small = fp.multiply(fp.load(in.d[0]), fp.load(0.013)), other = fp.multiply(fp.load(in.f[1]), fp.load(0.0013));
+        out.d[0] = fp.store_double(fp.sine(small));
+        const auto wide = fp.sine(other);
+        out.d[1] = fp.store_double(fp.multiply(wide, wide));
+        out.f[0] = fp.store_float(wide);
+        out.d[2] = fp.store_double(fp.arctangent(fp.multiply(fp.load(in.d[2]), fp.load(in.d[3])), fp.load(in.d[4])));
+        out.d[3] = fp.store_double(fp.arctangent(fp.load(in.d[5]), fp.load(in.d[6])));
+        out.f[1] = fp.store_float(fp.arctangent(fp.load(in.f[0]), fp.load(1.0f)));
+    }
+};
+struct Arcs
+{
+    static const char *name() { return "arc sine and cosine"; }
+    template <class Fp> void operator()(Fp &fp, const Input &in, Output &out) const
+    {
+        const auto value = fp.load(in.d[0] * 0.0625);
+        out.d[0] = fp.store_double(fp.arcsine(value));
+        out.d[1] = fp.store_double(fp.arccosine(value));
+        out.d[2] = fp.store_double(fp.arccosine(fp.load(1 - fabs(in.d[1]) * 0.0009765625)));
+    }
+};
 struct Rounded_Between
 {
     static const char *name() { return "rounded in between"; }
@@ -340,6 +366,53 @@ void run(int cases)
     }
     std::printf("\n");
 }
+
+// How far the model is from hi + lo, against the bound: a wrong derivation shows here long before a store goes wrong.
+// `inside` is what the model's closing rounding cannot explain, in units of 2^-64 of the result.
+struct Distance
+{
+    double worst, inside;
+    void look(const IVP_X87_Certified &fp, const IVP_X87_Pair &certified, const IVP_U_Float80 &model)
+    {
+        if (!fp.decided() || certified.hi == 0) return;
+        const int scale = (model.get_sign_exponent() & 0x7fff) - 16383 - 63;
+        const double sign = model.get_sign_exponent() & 0x8000 ? -1 : 1,
+            high = ldexp(sign * static_cast<double>(model.get_significand() >> 32), scale + 32),
+            low = ldexp(sign * static_cast<double>(model.get_significand() & 0xffffffffu), scale);
+        const double distance = fabs(((high - certified.hi) + low) - certified.lo);
+        worst = fmax(worst, distance / certified.error);
+        inside = fmax(inside, (distance - ldexp(0.5, scale)) / ldexp(fabs(certified.hi), -64));
+    }
+};
+
+void angle_errors(int cases)
+{
+    Distance sine = {0, -1}, tangent = {0, -1};
+    for (int i = 0; i < cases; ++i)
+    {
+        IVP_X87_Arithmetic model;
+        double angle = ldexp(random_double(53, 0), -3 - static_cast<int>(next() % 4 ? next() % 3 : next() % 80));
+        if (i % 16 == 0) angle = 0.2499999998 * (1 - ldexp(1.0, -static_cast<int>(next() % 50) - 1));
+        {
+            IVP_X87_Certified fp;
+            sine.look(fp, fp.sine(angle), model.sine(model.load(angle)));
+        }
+        const double x = random_double(53, 2);
+        double ratio = ldexp(random_double(53, 0), static_cast<int>(next() % 8 ? next() % 9 : next() % 90) - 6);
+        if (i % 4 == 0) ratio = (static_cast<double>(next() % 33) + 0.5 * (next() % 2)) / 32 * (1 + ldexp(1.0, -2 - static_cast<int>(next() % 51)));
+        if (ratio == 0) continue;
+        const double y = next() % 2 ? x * ratio : x / ratio;
+        IVP_X87_Certified fp;
+        tangent.look(fp, fp.arctangent(y, x), model.arctangent(model.load(y), model.load(x)));
+    }
+    const Distance all[] = {sine, tangent};
+    static const char *const names[] = {"sine", "arctangent"};
+    for (int i = 0; i < 2; ++i)
+    {
+        std::printf("%-24s largest distance %.3f of the bound, %.3f without the closing rounding\n", names[i], all[i].worst, all[i].inside);
+        if (!(all[i].worst < 1) || !(all[i].worst > 0.1)) ++failures;
+    }
+}
 } // namespace
 
 int main(int argc, char **argv)
@@ -371,6 +444,9 @@ int main(int argc, char **argv)
     run<Inverse_Root<2> >(cases);
     run<Inverse_Root<3> >(cases);
     run<Rounded_Between>(cases);
+    run<Angles>(cases);
+    run<Arcs>(cases);
+    angle_errors(cases * 4);
 
     // Any other control goes to the model.
     const IVP_X87_Control narrow = {IVP_X87_Arithmetic::PRECISION_24, IVP_X87_Arithmetic::ROUND_NEAREST};

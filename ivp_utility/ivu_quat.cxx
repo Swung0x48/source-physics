@@ -59,9 +59,10 @@ struct IVP_Quat_Scaled
     }
 };
 
-static IVP_U_Float80 ivp_quat_sine_polynomial(IVP_X87_Arithmetic &fp, const IVP_U_Float80 &angle)
+template <class Fp, class V>
+static IVP_X87_FORCEINLINE auto ivp_quat_sine_polynomial(Fp &fp, const V &angle)
 {
-    const IVP_U_Float80 cube = fp.multiply(fp.multiply(angle, angle), angle);
+    const auto cube = fp.multiply(fp.multiply(angle, angle), angle);
     return fp.subtract(angle, fp.multiply(cube, fp.load(1.0f / 6.0f)));
 }
 #endif
@@ -95,15 +96,16 @@ inline IVP_DOUBLE ivp_very_fast_sin(IVP_DOUBLE x)
 void IVP_U_Quat::set_very_fast_multiple(const IVP_U_Float_Point *angles, IVP_DOUBLE factor)
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_U_Float80 half_factor = fp.multiply(fp.load(factor), fp.load(0.5));
-    x = fp.store_double(ivp_quat_sine_polynomial(fp, fp.multiply(fp.load(angles->k[0]), half_factor)));
-    y = fp.store_double(ivp_quat_sine_polynomial(fp, fp.multiply(fp.load(angles->k[1]), half_factor)));
-    const IVP_U_Float80 wide_z = ivp_quat_sine_polynomial(fp, fp.multiply(half_factor, fp.load(angles->k[2])));
-    z = fp.store_double(wide_z);
-    const IVP_U_Float80 square = fp.add(fp.add(fp.multiply(wide_z, wide_z),
-        fp.multiply(fp.load(y), fp.load(y))), fp.multiply(fp.load(x), fp.load(x)));
-    w = fp.store_double(fp.square_root(fp.subtract(fp.load(1.0), square)));
+    *this = ivp_x87_evaluate<IVP_U_Quat>("small rotation", [&](auto &fp, IVP_U_Quat &out) {
+        const auto half_factor = fp.multiply(fp.load(factor), fp.load(0.5));
+        out.x = fp.store_double(ivp_quat_sine_polynomial(fp, fp.multiply(fp.load(angles->k[0]), half_factor)));
+        out.y = fp.store_double(ivp_quat_sine_polynomial(fp, fp.multiply(fp.load(angles->k[1]), half_factor)));
+        const auto wide_z = ivp_quat_sine_polynomial(fp, fp.multiply(half_factor, fp.load(angles->k[2])));
+        out.z = fp.store_double(wide_z);
+        const auto square = fp.add(fp.add(fp.multiply(wide_z, wide_z),
+            fp.multiply(fp.load(out.y), fp.load(out.y))), fp.multiply(fp.load(out.x), fp.load(out.x)));
+        out.w = fp.store_double(fp.square_root(fp.subtract(fp.load(1.0), square)));
+    });
 #else
     IVP_DOUBLE f = factor * .5f;
     x = ivp_very_fast_sin(angles->k[0] * f);
@@ -116,26 +118,27 @@ void IVP_U_Quat::set_very_fast_multiple(const IVP_U_Float_Point *angles, IVP_DOU
 void IVP_U_Quat::set_fast_multiple_with_clip(const IVP_U_Float_Point *angles, IVP_DOUBLE factor)
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_U_Float80 one = fp.load(1.0);
-    const IVP_U_Float80 half_factor = fp.multiply(fp.load(factor), fp.load(0.5));
-    x = fp.store_double(fp.sine(fp.multiply(fp.load(angles->k[0]), half_factor)));
-    y = fp.store_double(fp.sine(fp.multiply(fp.load(angles->k[1]), half_factor)));
-    IVP_U_Float80 wide_z = fp.sine(fp.multiply(half_factor, fp.load(angles->k[2])));
-    z = fp.store_double(wide_z);
-    IVP_U_Float80 square = fp.add(fp.add(fp.multiply(fp.load(x), fp.load(x)),
-        fp.multiply(fp.load(y), fp.load(y))), fp.multiply(wide_z, wide_z));
-    if (fp.compare(square, one) == IVP_X87_Arithmetic::GREATER)
-    {
-        const IVP_U_Float80 scale = fp.divide(fp.load(1.0 - P_RES_EPS), fp.square_root(square));
-        x = fp.store_double(fp.multiply(scale, fp.load(x)));
-        y = fp.store_double(fp.multiply(scale, fp.load(y)));
-        wide_z = fp.multiply(scale, fp.load(z));
-        z = fp.store_double(wide_z);
-        square = fp.add(fp.add(fp.multiply(wide_z, wide_z),
-            fp.multiply(fp.load(y), fp.load(y))), fp.multiply(fp.load(x), fp.load(x)));
-    }
-    w = fp.store_double(fp.square_root(fp.subtract(one, square)));
+    *this = ivp_x87_evaluate<IVP_U_Quat>("rotation of a step", [&](auto &fp, IVP_U_Quat &out) {
+        const auto one = fp.load(1.0);
+        const auto half_factor = fp.multiply(fp.load(factor), fp.load(0.5));
+        out.x = fp.store_double(fp.sine(fp.multiply(fp.load(angles->k[0]), half_factor)));
+        out.y = fp.store_double(fp.sine(fp.multiply(fp.load(angles->k[1]), half_factor)));
+        auto wide_z = fp.sine(fp.multiply(half_factor, fp.load(angles->k[2])));
+        out.z = fp.store_double(wide_z);
+        auto square = fp.add(fp.add(fp.multiply(fp.load(out.x), fp.load(out.x)),
+            fp.multiply(fp.load(out.y), fp.load(out.y))), fp.multiply(wide_z, wide_z));
+        if (fp.compare(square, one) == IVP_X87_Arithmetic::GREATER)
+        {
+            const auto scale = fp.divide(fp.load(1.0 - P_RES_EPS), fp.square_root(square));
+            out.x = fp.store_double(fp.multiply(scale, fp.load(out.x)));
+            out.y = fp.store_double(fp.multiply(scale, fp.load(out.y)));
+            wide_z = fp.multiply(scale, fp.load(out.z));
+            out.z = fp.store_double(wide_z);
+            square = fp.add(fp.add(fp.multiply(wide_z, wide_z),
+                fp.multiply(fp.load(out.y), fp.load(out.y))), fp.multiply(fp.load(out.x), fp.load(out.x)));
+        }
+        out.w = fp.store_double(fp.square_root(fp.subtract(one, square)));
+    });
 #else
     IVP_DOUBLE f = factor * .5f;
     x = IVP_Inline_Math::ivp_sinf(angles->k[0] * f);
@@ -489,20 +492,21 @@ void IVP_U_Quat::set_interpolate_smoothly(const IVP_U_Quat *from, const IVP_U_Qu
     if (spherical)
     {  // 0.033 * 180/PI  degrees
 #if IVP_ENABLE_X87_EMULATION
-        IVP_X87_Arithmetic fp(IVP_X87_Control::current());
         const IVP_DOUBLE omega = IVP_Inline_Math::acosd(cosom);
-        const IVP_U_Float80 one = fp.load(1.0);
-        const IVP_U_Float80 inverse = fp.divide(one,
-            fp.square_root(fp.subtract(one, fp.multiply(fp.load(cosom), fp.load(cosom)))));
-        const IVP_DOUBLE inverse_sine = fp.store_double(inverse);
-        const IVP_U_Float80 scale0 = fp.multiply(inverse, fp.sine(
-            fp.multiply(fp.subtract(one, fp.load(t)), fp.load(omega))));
-        const IVP_U_Float80 scale1 = fp.multiply(fp.multiply(fp.sine(
-            fp.multiply(fp.load(omega), fp.load(t))), fp.load(sign)), fp.load(inverse_sine));
-        res->x = fp.store_double(fp.add(fp.multiply(scale0, fp.load(from->x)), fp.multiply(scale1, fp.load(to->x))));
-        res->y = fp.store_double(fp.add(fp.multiply(scale0, fp.load(from->y)), fp.multiply(scale1, fp.load(to->y))));
-        res->z = fp.store_double(fp.add(fp.multiply(scale0, fp.load(from->z)), fp.multiply(scale1, fp.load(to->z))));
-        res->w = fp.store_double(fp.add(fp.multiply(scale1, fp.load(to->w)), fp.multiply(scale0, fp.load(from->w))));
+        *res = ivp_x87_evaluate<IVP_U_Quat>("interpolation", [&](auto &fp, IVP_U_Quat &out) {
+            const auto one = fp.load(1.0);
+            const auto inverse = fp.divide(one,
+                fp.square_root(fp.subtract(one, ivp_x87_multiply_exactly(fp, fp.load(cosom), fp.load(cosom)))));
+            const IVP_DOUBLE inverse_sine = fp.store_double(inverse);
+            const auto scale0 = fp.multiply(inverse, fp.sine(
+                fp.multiply(fp.subtract(one, fp.load(t)), fp.load(omega))));
+            const auto scale1 = fp.multiply(fp.multiply(fp.sine(
+                fp.multiply(fp.load(omega), fp.load(t))), fp.load(sign)), fp.load(inverse_sine));
+            out.x = fp.store_double(fp.add(fp.multiply(scale0, fp.load(from->x)), fp.multiply(scale1, fp.load(to->x))));
+            out.y = fp.store_double(fp.add(fp.multiply(scale0, fp.load(from->y)), fp.multiply(scale1, fp.load(to->y))));
+            out.z = fp.store_double(fp.add(fp.multiply(scale0, fp.load(from->z)), fp.multiply(scale1, fp.load(to->z))));
+            out.w = fp.store_double(fp.add(fp.multiply(scale1, fp.load(to->w)), fp.multiply(scale0, fp.load(from->w))));
+        });
 #else
         IVP_DOUBLE scale0, scale1;
         // standard case (slerp)

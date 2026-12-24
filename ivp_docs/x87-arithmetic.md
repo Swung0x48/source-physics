@@ -135,6 +135,22 @@ value lies within `error * (1 + 2^-20)` of `hi + lo`.
   An error of the square enters with half its relative size (0.51 is used). A
   square whose error could change that word, or fewer than two steps, is left
   to the model.
+- **Sine** below 1/4, where the model uses one polynomial, `a + a F(a^2)`, without
+  its table and without reducing the angle. The certified value is the same
+  polynomial with the model's coefficients, so only roundings separate the two:
+  the model's inside `F` count for little because `|F|` is below 1/90, its
+  closing one is `u`. 1.8 `u` is used. The polynomial's slope is at most 1: an
+  error of the angle passes unchanged. Larger angles go to the model.
+- **Arctangent** of `(x, y)`. The model's choices (which operand is larger, which
+  of 33 table entries, which of two polynomials) need not be repeated: both
+  sides are bounded against the true angle, the model with the errors of its
+  table, of its polynomials and of its `pi`, and 4.7 `u` covers both. `asin` and
+  `acos` are the arctangent of a certified root, rounded once as a double like
+  the runtime's.
+- **A product before a cancellation** (`multiply_exactly`). The exact product is
+  known, so the model's rounded one can be made: the rest cut to a multiple of
+  the last of 64 bits, ties to even. It has error 0, and `1 - c c` with `c`
+  near 1 keeps its precision.
 - **Store as a double.** `hi` is the nearest double to `hi + lo`. The store is
   decided when adding `lo + error` and `lo - error` to `hi` both give `hi`. The
   model's value has 64 bits, so one that lies beyond the tie lies beyond it by
@@ -171,8 +187,13 @@ sequence; the library does not read them.
 
 `tests/numerics/x87_certified_test.cxx` compares every kind of sequence with the
 model on random operands, on constructed ones at and beside ties, with
-cancellation, near the ends of the range, and on special values. The derivations
-above were made by hand and are not machine-checked. The factors 8 and 16 of
+cancellation, near the ends of the range, and on special values. For the sine and
+the arctangent it also measures the distance between the model and the certified
+value and requires it to stay inside the bound. Their bounds are computed by
+`tools/x87_trig_bounds.py` in exact rational arithmetic from the constants in
+`third_party`; the script fails when a bound or a constant in the header is not
+what it derives. The other derivations above were made by hand and are not
+machine-checked. The factors 8 and 16 of
 the rests are one part the test cannot falsify: a sum with rests that small is
 decided the same way with a smaller factor.
 
