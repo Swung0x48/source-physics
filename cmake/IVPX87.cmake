@@ -15,6 +15,8 @@ function(ivp_configure_x87_arithmetic target)
     add_library(${target} STATIC "${IVP_DIR}/ivp_utility/ivu_x87.cxx" "${IVP_DIR}/ivp_utility/ivu_x87_rows.cxx")
     if(NOT MSVC)
         set_source_files_properties("${IVP_DIR}/ivp_utility/ivu_x87_rows.cxx" PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+    else()
+        target_compile_definitions(${target} PRIVATE _CRT_SECURE_NO_WARNINGS) # getenv
     endif()
     target_link_libraries(${target} PUBLIC libx87::x87)
     target_include_directories(${target} PUBLIC

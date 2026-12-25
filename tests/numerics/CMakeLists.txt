@@ -58,6 +58,8 @@ endif()
 foreach(part 1 2 3) # other numbers in every part
     add_test(NAME ivp_x87_certified_${part} COMMAND ivp_certified_test 134000 ${part}1)
 endforeach()
+add_test(NAME ivp_x87_certified_portable COMMAND ivp_certified_test 134000 41)
+set_tests_properties(ivp_x87_certified_portable PROPERTIES ENVIRONMENT IVP_X87_PORTABLE=1)
 if(MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND CMAKE_SYSTEM_PROCESSOR MATCHES "AMD64|x86_64")
     # With /arch:AVX, MSVC lets "a == b ? a : b" give the zero of the wrong sign.
     add_executable(ivp_certified_avx_test x87_certified_test.cxx)

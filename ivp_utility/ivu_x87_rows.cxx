@@ -10,6 +10,7 @@
 #if IVP_X87_CERTIFICATES && (defined(_M_X64) || defined(__x86_64__))
 #define IVP_X87_ROWS_AVX2 1
 #include <immintrin.h>
+#include <stdlib.h>
 #if defined(_MSC_VER) && !defined(__clang__)
 #include <intrin.h>
 #define IVP_X87_ROWS_TARGET
@@ -63,6 +64,7 @@ static IVP_X87_LANES_OP unsigned lanes_bits(IVP_X87_Lane_Mask m) { return static
 
 static bool ivp_x87_find_lanes()
 {
+    if (getenv("IVP_X87_PORTABLE")) return false; // for tests: the forms of a processor without AVX2 and FMA
 #if defined(_MSC_VER) && !defined(__clang__)
     int info[4];
     __cpuid(info, 0);

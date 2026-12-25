@@ -117,11 +117,14 @@ generic function of its arithmetic, and `ivp_x87_evaluate` runs it.
 
 One library serves every x64 processor. Where AVX2 and FMA are found at run time
 (`ivp_x87_processor_fuses`, asked once for a sequence), the lane forms and the
-second and third form with fused products run; otherwise the portable ones. All
-fused instructions are in functions named `ivp_x87_evaluate_fused...` or
-`..._lanes`. On ARM64 the fused product is always there; its lanes serve the rows
-of the solver only. A fused operation gives the rest of a product and never
-replaces two roundings of the model by one. A 32-bit build has the model alone.
+second and third form with fused products run; otherwise the portable ones. With
+the environment variable `IVP_X87_PORTABLE` set, to any value, the portable ones
+run on every x64 processor, which is how a test reaches them; the results are
+the same. All fused instructions are in functions named
+`ivp_x87_evaluate_fused...` or `..._lanes`. On ARM64 the fused product is always
+there; its lanes serve the rows of the solver only. A fused operation gives the
+rest of a product and never replaces two roundings of the model by one. A 32-bit
+build has the model alone.
 
 ### Bounds
 
