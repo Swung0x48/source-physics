@@ -617,7 +617,7 @@ void IVP_Core::damp_object(IVP_DOUBLE delta_time_, const IVP_U_Float_Point *rota
     {
         IVP_FLOAT rot[3], speed[3];
     };
-    const Speeds damped = ivp_x87_evaluate<Speeds>("damping", [&](auto &fp, Speeds &out) {
+    const Speeds damped = ivp_x87_evaluate_quick<Speeds>("damping", [&](auto &fp, Speeds &out) {
         const auto delta = fp.load(delta_time_);
         const auto turn0 = fp.multiply(fp.load(rotation_factor->k[0]), delta), turn1 = fp.multiply(fp.load(rotation_factor->k[1]), delta),
             turn2 = fp.multiply(fp.load(rotation_factor->k[2]), delta);

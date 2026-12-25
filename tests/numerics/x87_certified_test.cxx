@@ -766,6 +766,25 @@ struct Distances // what the engine's walk along the edges does with a distance'
         }
     }
 };
+struct Exponentials
+{
+    static const char *name() { return "exponentials"; }
+    template <class Fp>
+    void operator()(Fp &fp, const Input &in, Output &out) const
+    {
+        for (int i = 0; i < 4; ++i)
+        {
+            // from the inputs' digits, a third each: within 1, 45 and 128
+            uint64_t bits;
+            memcpy(&bits, &in.d[i], sizeof(bits));
+            const double part = static_cast<double>(static_cast<int64_t>(bits << 12)) / 9223372036854775808.0,
+                size = bits % 3 == 0 ? 1.0 : bits % 3 == 1 ? 45.0 : 127.9;
+            const auto power = ivp_x87_exponential(fp, fp.multiply(fp.load(part), fp.load(size)));
+            out.f[i] = fp.store_float(power);
+            out.f[i + 4] = fp.store_float(fp.multiply(power, fp.load(in.f[i])));
+        }
+    }
+};
 template <class Sequence>
 struct In_Floats
 {
@@ -864,6 +883,8 @@ int main(int argc, char **argv)
 #endif
     run<Distances>(cases);
     run_quick<Distances>(cases);
+    run<Exponentials>(cases);
+    run_as<IVP_X87_Quick, Exponentials>(" quick", cases, 95);
     run_quick<Sums>(cases);
     run_quick<Dots>(cases);
     run_quick<Dot_Order>(cases);

@@ -628,6 +628,7 @@ class IVP_X87_Quick
 
 public:
     IVP_X87_FORCEINLINE bool decided() const { return undecided == 0; }
+    IVP_X87_FORCEINLINE void give_up() { undecided = 1; }
 
     IVP_X87_FORCEINLINE Near load(float value) { return load_exactly(value); }
     IVP_X87_FORCEINLINE Near load(int32_t value) { return load_exactly(value); }
@@ -906,17 +907,56 @@ IVP_X87_FORCEINLINE double ivp_x87_exact_difference(IVP_X87_Certified_As<Fused> 
 // value stored as a double and loaded again, where only comparisons or a store as a float follow
 template <class Fp, class V>
 IVP_X87_FORCEINLINE auto ivp_x87_within_double(Fp &fp, const V &value) { return fp.round_double(value); }
-// e to the value: the model's alone
+// e to the value
 template <class Fp, class V>
 IVP_X87_FORCEINLINE auto ivp_x87_exponential(Fp &fp, const V &value) { return fp.exponential(value); }
 #if IVP_X87_CERTIFICATES
 template <bool Fused, class V>
 IVP_X87_FORCEINLINE auto ivp_x87_within_double(IVP_X87_Certified_As<Fused> &fp, const V &value) { return fp.within_double(value); }
-template <bool Fused, class V>
-IVP_X87_FORCEINLINE V ivp_x87_exponential(IVP_X87_Certified_As<Fused> &fp, const V &value)
+// e to the value within 2^-51 of itself, for sizes below 128: 2^n * e^r with r = value - n * ln 2 within 0.35 of 0, of whose
+// series the terms after the 14th are below 2^-62. n * ln 2 is subtracted in two parts, the first one exactly; the
+// roundings of r and of the sum, whose terms fall by three and more, stay below 3 * 2^-53.
+inline double ivp_x87_exponential_near(double value)
 {
-    fp.give_up();
-    return value;
+    static const double inverse[15] = {1.0, 1.0, 1.0 / 2, 1.0 / 6, 1.0 / 24, 1.0 / 120, 1.0 / 720, 1.0 / 5040, 1.0 / 40320, 1.0 / 362880,
+        1.0 / 3628800, 1.0 / 39916800, 1.0 / 479001600, 1.0 / 6227020800.0, 1.0 / 87178291200.0};
+    const int n = static_cast<int>(value * 1.4426950408889634 + (value < 0 ? -0.5 : 0.5));
+    const double r = (value - n * 6.93147180369123816490e-01) - n * 1.90821492927058770002e-10;
+    double sum = inverse[14];
+    for (int i = 13; i >= 0; --i) sum = sum * r + inverse[i];
+    const uint64_t bits = static_cast<uint64_t>(1023 + n) << 52;
+    double power;
+    memcpy(&power, &bits, sizeof(power));
+    return sum * power;
+}
+// The model multiplies by its log2(e), subtracts the integral part, and has f2xm1, a sum and a scaling: within
+// 2^-63 * |value| + 2^-61 of the exponential, and with the above within 2^-50.
+template <bool Fused, class V>
+IVP_X87_FORCEINLINE IVP_X87_Pair ivp_x87_exponential(IVP_X87_Certified_As<Fused> &fp, const V &value)
+{
+    const IVP_X87_Pair exponent = IVP_X87_Certified_As<Fused>::pair(value);
+    const double beside = (exponent.lo < 0 ? -exponent.lo : exponent.lo) + exponent.error;
+    IVP_X87_Pair result = {1, 0, 0};
+    if (!(exponent.hi < 128 && exponent.hi > -128 && beside < 1.0 / 1048576.0))
+    {
+        fp.give_up();
+        return result;
+    }
+    result.hi = ivp_x87_exponential_near(exponent.hi);
+    result.error = result.hi * (1.0 / 1125899906842624.0 + 1.01 * beside);
+    return result;
+}
+IVP_X87_FORCEINLINE IVP_X87_Near ivp_x87_exponential(IVP_X87_Quick &fp, const IVP_X87_Near &value)
+{
+    IVP_X87_Near result = {1, 0};
+    if (!(value.hi < 128 && value.hi > -128 && value.error < 1.0 / 1048576.0))
+    {
+        fp.give_up();
+        return result;
+    }
+    result.hi = ivp_x87_exponential_near(value.hi);
+    result.error = result.hi * (1.0 / 1125899906842624.0 + 1.01 * value.error);
+    return result;
 }
 #endif
 
