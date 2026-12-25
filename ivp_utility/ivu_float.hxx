@@ -141,8 +141,8 @@ public:
         return isqrt_extended(fp, fp.load(square), resolution_steps);
     }
 #if IVP_X87_CERTIFICATES
-    template <class V>
-    static IVP_X87_Pair isqrt_extended(IVP_X87_Certified &fp, const V &square, int resolution_steps)
+    template <bool Fused, class V>
+    static IVP_X87_Pair isqrt_extended(IVP_X87_Certified_As<Fused> &fp, const V &square, int resolution_steps)
     {
         return fp.inverse_root(square, resolution_steps);
     }

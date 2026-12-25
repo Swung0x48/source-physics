@@ -60,7 +60,23 @@ struct IVP_X87_Sum
     }
 };
 
-class IVP_X87_Certified
+// The rest of a product comes from a fused multiply-add or from Dekker's product: the same number. ARM64 always has the
+// first; on x64 ivp_x87_evaluate asks the processor. Never a * b + c rounded once in place of the model's roundings.
+#if defined(__aarch64__) || defined(_M_ARM64)
+#define IVP_X87_ALWAYS_FUSED true
+#else
+#define IVP_X87_ALWAYS_FUSED false
+#define IVP_X87_FUSED_BY_PROCESSOR 1
+#endif
+#if IVP_X87_FUSED_BY_PROCESSOR && defined(_MSC_VER) && !defined(__clang__)
+#include <immintrin.h>
+#define IVP_X87_FUSED_TARGET
+#elif IVP_X87_FUSED_BY_PROCESSOR // __builtin_fma is the instruction in what is inlined there, and a library call elsewhere
+#define IVP_X87_FUSED_TARGET __attribute__((target("avx2,fma"), flatten))
+#endif
+
+template <bool Fused>
+class IVP_X87_Certified_As
 {
     // not 0: a loaded value was out of range (2) or an answer undecided (1)
     unsigned undecided;
@@ -94,9 +110,25 @@ class IVP_X87_Certified
         *low = a - high;
         return high;
     }
-    // Dekker: product + rest is a * b
+    static IVP_X87_FORCEINLINE double fused_rest(double a, double b, double product)
+    {
+#if IVP_X87_FUSED_BY_PROCESSOR && defined(_MSC_VER) && !defined(__clang__)
+        return _mm_cvtsd_f64(_mm_fmsub_sd(_mm_set_sd(a), _mm_set_sd(b), _mm_set_sd(product)));
+#elif defined(_MSC_VER) && !defined(__clang__)
+        return fma(a, b, -product);
+#else
+        return __builtin_fma(a, b, -product);
+#endif
+    }
+    // product + rest is a * b; Dekker's without the fused operation
     static IVP_X87_FORCEINLINE double two_product(double a, double b, double *rest)
     {
+        if (Fused)
+        {
+            const double fused_product = a * b;
+            *rest = fused_rest(a, b, fused_product);
+            return fused_product;
+        }
         double a_low, b_low;
         const double product = a * b, a_high = split(a, &a_low), b_high = split(b, &b_low);
         *rest = (((a_high * b_high - product) + a_high * b_low) + a_low * b_high) + a_low * b_low;
@@ -104,6 +136,7 @@ class IVP_X87_Certified
     }
     static IVP_X87_FORCEINLINE double two_product(double a, float b, double *rest)
     {
+        if (Fused) return two_product(a, static_cast<double>(b), rest);
         double low;
         const double wide_b = b, product = a * wide_b, high = split(a, &low);
         *rest = (high * wide_b - product) + low * wide_b;
@@ -155,7 +188,7 @@ public:
 
     typedef IVP_X87_Arithmetic::Relation Relation;
 
-    IVP_X87_Certified() : undecided(0) {}
+    IVP_X87_Certified_As() : undecided(0) {}
     bool decided() const { return undecided == 0; }
     bool out_of_range() const { return (undecided & 2) != 0; } // a loaded value
     void give_up() { undecided = 1; }
@@ -564,6 +597,12 @@ public:
         return IVP_X87_Arithmetic::EQUAL;
     }
 };
+typedef IVP_X87_Certified_As<IVP_X87_ALWAYS_FUSED> IVP_X87_Certified;
+typedef IVP_X87_Certified_As<true> IVP_X87_Certified_Fused;
+#if IVP_X87_FUSED_BY_PROCESSOR
+// AVX2 and FMA (ivu_x87_rows.cxx); false before that file's initialization, which is only slower
+extern const bool ivp_x87_processor_fuses;
+#endif
 
 #if IVP_X87_CERTIFICATES >= IVP_X87_CERTIFICATES_COUNT
 struct IVP_X87_Certificate_Count
@@ -590,10 +629,10 @@ IVP_X87_FORCEINLINE auto ivp_x87_multiply_exactly(Fp &fp, const A &a, const B &b
 template <class Fp, class V>
 IVP_X87_FORCEINLINE auto ivp_x87_exact_difference(Fp &fp, const V &a, const V &b) { return fp.subtract(a, b); }
 #if IVP_X87_CERTIFICATES
-template <class A, class B>
-IVP_X87_FORCEINLINE auto ivp_x87_multiply_exactly(IVP_X87_Certified &fp, const A &a, const B &b) { return fp.multiply_exactly(a, b); }
-template <class V>
-IVP_X87_FORCEINLINE double ivp_x87_exact_difference(IVP_X87_Certified &fp, const V &a, const V &b) { return fp.exact_difference(a, b); }
+template <bool Fused, class A, class B>
+IVP_X87_FORCEINLINE auto ivp_x87_multiply_exactly(IVP_X87_Certified_As<Fused> &fp, const A &a, const B &b) { return fp.multiply_exactly(a, b); }
+template <bool Fused, class V>
+IVP_X87_FORCEINLINE double ivp_x87_exact_difference(IVP_X87_Certified_As<Fused> &fp, const V &a, const V &b) { return fp.exact_difference(a, b); }
 #endif
 
 // value stored as a double and loaded again, where only comparisons or a store as a float follow
@@ -603,10 +642,10 @@ IVP_X87_FORCEINLINE auto ivp_x87_within_double(Fp &fp, const V &value) { return 
 template <class Fp, class V>
 IVP_X87_FORCEINLINE auto ivp_x87_exponential(Fp &fp, const V &value) { return fp.exponential(value); }
 #if IVP_X87_CERTIFICATES
-template <class V>
-IVP_X87_FORCEINLINE auto ivp_x87_within_double(IVP_X87_Certified &fp, const V &value) { return fp.within_double(value); }
-template <class V>
-IVP_X87_FORCEINLINE V ivp_x87_exponential(IVP_X87_Certified &fp, const V &value)
+template <bool Fused, class V>
+IVP_X87_FORCEINLINE auto ivp_x87_within_double(IVP_X87_Certified_As<Fused> &fp, const V &value) { return fp.within_double(value); }
+template <bool Fused, class V>
+IVP_X87_FORCEINLINE V ivp_x87_exponential(IVP_X87_Certified_As<Fused> &fp, const V &value)
 {
     fp.give_up();
     return value;
@@ -626,11 +665,11 @@ struct IVP_X87_Wide
     static IVP_X87_FORCEINLINE type from(const IVP_U_Float80 &value) { return value; }
 };
 #if IVP_X87_CERTIFICATES
-template <>
-struct IVP_X87_Wide<IVP_X87_Certified>
+template <bool Fused>
+struct IVP_X87_Wide<IVP_X87_Certified_As<Fused> >
 {
     typedef IVP_X87_Pair type;
-    static IVP_X87_FORCEINLINE type from(double value) { return IVP_X87_Certified::pair(value); }
+    static IVP_X87_FORCEINLINE type from(double value) { return IVP_X87_Certified_As<Fused>::pair(value); }
 };
 #endif
 
@@ -641,15 +680,18 @@ IVP_X87_FORCEINLINE auto ivp_x87_dot3(Fp &fp, const A &a0, const B &b0, const A 
     return fp.add(fp.add(fp.multiply(a0, b0), fp.multiply(a1, b1)), fp.multiply(a2, b2));
 }
 #if IVP_X87_CERTIFICATES
-IVP_X87_FORCEINLINE auto ivp_x87_dot3(IVP_X87_Certified &fp, double a0, double b0, double a1, double b1, double a2, double b2)
+template <bool Fused>
+IVP_X87_FORCEINLINE auto ivp_x87_dot3(IVP_X87_Certified_As<Fused> &fp, double a0, double b0, double a1, double b1, double a2, double b2)
 {
     return fp.dot3(a0, b0, a1, b1, a2, b2);
 }
-IVP_X87_FORCEINLINE auto ivp_x87_dot3(IVP_X87_Certified &fp, double a0, float b0, double a1, float b1, double a2, float b2)
+template <bool Fused>
+IVP_X87_FORCEINLINE auto ivp_x87_dot3(IVP_X87_Certified_As<Fused> &fp, double a0, float b0, double a1, float b1, double a2, float b2)
 {
     return fp.dot3(a0, b0, a1, b1, a2, b2);
 }
-IVP_X87_FORCEINLINE auto ivp_x87_dot3(IVP_X87_Certified &fp, float a0, double b0, float a1, double b1, float a2, double b2)
+template <bool Fused>
+IVP_X87_FORCEINLINE auto ivp_x87_dot3(IVP_X87_Certified_As<Fused> &fp, float a0, double b0, float a1, double b1, float a2, double b2)
 {
     return fp.dot3(b0, a0, b1, a1, b2, a2);
 }
@@ -665,8 +707,8 @@ IVP_X87_FORCEINLINE auto ivp_x87_quat_sum(Fp &fp, const V &a0, const V &b0, cons
     return fp.subtract(Real ? fp.subtract(fp.subtract(first, second), third) : fp.add(fp.add(first, second), third), last);
 }
 #if IVP_X87_CERTIFICATES
-template <bool Real>
-IVP_X87_FORCEINLINE auto ivp_x87_quat_sum(IVP_X87_Certified &fp, const double &a0, const double &b0, const double &a1,
+template <bool Real, bool Fused>
+IVP_X87_FORCEINLINE auto ivp_x87_quat_sum(IVP_X87_Certified_As<Fused> &fp, const double &a0, const double &b0, const double &a1,
     const double &b1, const double &a2, const double &b2, const double &a3, const double &b3)
 {
     return fp.dot4(a0, b0, Real ? -a1 : a1, b1, Real ? -a2 : a2, b2, -a3, b3);
@@ -703,6 +745,24 @@ IVP_X87_FORCEINLINE void ivp_x87_certificate_seen(const char *place, const Seque
 
 // Runs `sequence`, a function of (auto &fp, Result &result) that writes nothing but `result`, and returns the result the
 // model gives. Result is a plain struct without padding (the check compares bytes).
+#if IVP_X87_FUSED_BY_PROCESSOR && IVP_X87_CERTIFICATES
+// Functions of their own: their caller then holds a call and not the sequence twice, and with GCC and Clang every fused
+// operation is in a function of this name (or in ivu_x87_rows.cxx), which the server's build checks.
+template <class Result, class Sequence>
+IVP_X87_NOINLINE IVP_X87_FUSED_TARGET bool ivp_x87_evaluate_fused(const Sequence &sequence, Result &result)
+{
+    IVP_X87_Certified_Fused fp;
+    sequence(fp, result);
+    return fp.decided();
+}
+template <class Result, class Sequence>
+IVP_X87_NOINLINE bool ivp_x87_evaluate_split(const Sequence &sequence, Result &result)
+{
+    IVP_X87_Certified fp;
+    sequence(fp, result);
+    return fp.decided();
+}
+#endif
 template <class Result, class Sequence>
 IVP_X87_FORCEINLINE Result ivp_x87_evaluate(const char *place, const Sequence &sequence)
 {
@@ -710,11 +770,17 @@ IVP_X87_FORCEINLINE Result ivp_x87_evaluate(const char *place, const Sequence &s
 #if IVP_X87_CERTIFICATES
     if (IVP_X87_Control::is_extended_nearest())
     {
-        IVP_X87_Certified fp;
         Result result = Result();
+#if IVP_X87_FUSED_BY_PROCESSOR
+        const bool decided = ivp_x87_processor_fuses ? ivp_x87_evaluate_fused<Result>(sequence, result) :
+            ivp_x87_evaluate_split<Result>(sequence, result);
+#else
+        IVP_X87_Certified fp;
         sequence(fp, result);
-        ivp_x87_certificate_seen<Result>(place, sequence, result, fp.decided());
-        if (fp.decided()) return result;
+        const bool decided = fp.decided();
+#endif
+        ivp_x87_certificate_seen<Result>(place, sequence, result, decided);
+        if (decided) return result;
     }
 #endif
     return ivp_x87_evaluate_model<Result>(sequence);
@@ -752,7 +818,6 @@ IVP_X87_FORCEINLINE void ivp_x87_evaluate_row(const char *place, double *to, int
 // the last one and is stored once, as a double.
 #if IVP_X87_CERTIFICATES && (defined(_M_X64) || defined(__x86_64__))
 // ivu_x87_rows.cxx: the three axes side by side; false when an axis is not certain, and out is then no result
-bool ivp_x87_has_position_lanes();
 bool ivp_x87_inverse_position_lanes(const double *row0, const double *row1, const double *row2, const double *origin,
     const double *point, double *out);
 #endif
@@ -767,7 +832,7 @@ inline IVP_X87_Vector<double> ivp_x87_inverse_position(const char *place, const 
             out.k[axis] = fp.store_double(ivp_x87_dot3(fp, fp.load(row2[axis]), z, fp.load(row1[axis]), y, fp.load(row0[axis]), x));
     };
 #if IVP_X87_CERTIFICATES && (defined(_M_X64) || defined(__x86_64__))
-    if (ivp_x87_has_position_lanes() && IVP_X87_Control::is_extended_nearest())
+    if (ivp_x87_processor_fuses && IVP_X87_Control::is_extended_nearest())
     {
         IVP_X87_Vector<double> result;
         const bool decided = ivp_x87_inverse_position_lanes(row0, row1, row2, origin, point, result.k);

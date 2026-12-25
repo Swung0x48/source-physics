@@ -61,11 +61,8 @@ static bool ivp_x87_find_lanes()
     return __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma");
 #endif
 }
-static bool ivp_x87_has_lanes()
-{
-    static const bool found = ivp_x87_find_lanes();
-    return found;
-}
+extern const bool ivp_x87_processor_fuses = ivp_x87_find_lanes();
+static bool ivp_x87_has_lanes() { return ivp_x87_processor_fuses; }
 #else
 typedef float64x2_t IVP_X87_Lanes;
 enum { IVP_X87_LANE_COUNT = 2 };
@@ -237,7 +234,6 @@ static IVP_X87_ROWS_TARGET void ivp_x87_multiply_row_lanes(double *row, const IV
 #endif
 
 #if IVP_X87_ROWS_AVX2
-bool ivp_x87_has_position_lanes() { return ivp_x87_has_lanes(); }
 // One lane an axis: ((row2 * z + row1 * y) + row0 * x), x, y and z being point - origin, rounded once each. The bound is
 // that of IVP_X87_Certified: half a unit of the model for every rounding, and what the offsets' own roundings become; the
 // 1.01 covers the low parts, left out of the sizes, and the roundings of `low`, 2^-104 of the same numbers.

@@ -414,7 +414,7 @@ void positions(Kind kind, int cases)
         bool same = !memcmp(result.k, model, sizeof(model));
 #if IVP_X87_CERTIFICATES && (defined(_M_X64) || defined(__x86_64__))
         double lanes[3];
-        if (ivp_x87_has_position_lanes() && ivp_x87_inverse_position_lanes(rows[0], rows[1], rows[2], origin, point, lanes))
+        if (ivp_x87_processor_fuses && ivp_x87_inverse_position_lanes(rows[0], rows[1], rows[2], origin, point, lanes))
         {
             ++decided;
             same = same && !memcmp(lanes, model, sizeof(model));
@@ -425,10 +425,10 @@ void positions(Kind kind, int cases)
     printf(" %s %.2f%%", kind_names[kind], 100.0 * decided / cases);
 }
 
-template <class Sequence>
-void run(int cases, double least = 95)
+template <class Fast, class Sequence>
+void run_as(const char *way, int cases, double least)
 {
-    std::printf("%-24s", Sequence::name());
+    std::printf("%-24s%s", Sequence::name(), way);
     for (int kind = 0; kind < KINDS; ++kind)
     {
         int decided = 0;
@@ -436,7 +436,7 @@ void run(int cases, double least = 95)
         {
             const Input in = input(static_cast<Kind>(kind));
             Output certified = Output(), model = Output();
-            IVP_X87_Certified fast;
+            Fast fast;
             Sequence()(fast, in, certified);
             if (!fast.decided()) continue;
             ++decided;
@@ -457,6 +457,15 @@ void run(int cases, double least = 95)
         }
     }
     std::printf("\n");
+}
+
+template <class Sequence>
+void run(int cases, double least = 95)
+{
+    run_as<IVP_X87_Certified, Sequence>("", cases, least);
+#if IVP_X87_FUSED_BY_PROCESSOR
+    if (ivp_x87_processor_fuses) run_as<IVP_X87_Certified_Fused, Sequence>(" fused", cases / 2, least);
+#endif
 }
 
 // How far the model is from hi + lo, against the bound: a wrong derivation shows here long before a store goes wrong.
