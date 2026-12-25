@@ -59,6 +59,7 @@ foreach(defect
     merged_core
     zero_inertia
     client_data_order
+    unordered_compares
 )
     add_test(
         NAME ivp_legacy_${defect}

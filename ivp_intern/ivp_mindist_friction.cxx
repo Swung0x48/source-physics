@@ -268,7 +268,8 @@ void IVP_Contact_Point::p_calc_friction_s_PK(const IVP_U_Point *pp, const IVP_Co
         this->cp_status = IVP_CPBS_NORMAL;
         IVP_DOUBLE iqlen = i_len * i_len;
         IVP_DOUBLE s = vec1.dot_product(&vec2) * iqlen;
-        if (s < 0.0f || s > 1.0f)
+        // RVA 0x1F372 tests C0 alone: a NaN breaks the friction too.
+        if (!(s >= 0.0f) || s > 1.0f)
         {
             info->friction_is_broken = IVP_TRUE;
         }

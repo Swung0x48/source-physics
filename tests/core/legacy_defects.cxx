@@ -2,6 +2,9 @@
 #include <ivp_cache_object.hxx>
 #include <ivp_3d_solver.hxx>
 #include <ivp_anomaly_manager.hxx>
+#include <ivp_cache_ledge_point.hxx>
+#include <ivp_mindist.hxx>
+#include <ivp_mindist_minimize.hxx>
 #include <ivp_ball.hxx>
 #include <ivp_clustering_longrange.hxx>
 #include <ivp_compact_surface.hxx>
@@ -31,6 +34,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 
 #define CHECK(condition) do { if (!(condition)) { \
     std::fprintf(stderr, "check failed at line %d: %s\n", __LINE__, #condition); \
@@ -1049,6 +1053,88 @@ static int test_client_data_order()
     return 0;
 }
 
+class Ball_Face : public IVP_Mindist_Minimize_Solver
+{
+public:
+    explicit Ball_Face(IVP_Mindist *md) : IVP_Mindist_Minimize_Solver(md) {}
+    IVP_MRC_TYPE minimize(IVP_Cache_Ball *ball, IVP_Cache_Ledge_Point *face)
+    {
+        return p_minimize_BF(ball, mindist->get_synapse(1)->edge, face);
+    }
+};
+
+class Contact_Info : public IVP_Contact_Point_Fast
+{
+public:
+    static IVP_Impact_Solver_Long_Term *of(IVP_Contact_Point *contact)
+    {
+        return contact->*(&Contact_Info::tmp_contact_info);
+    }
+};
+
+// The 2002 physics_RT.dll tests C0 alone after these compares, so an unordered one decides like "less".
+static int test_unordered_compares()
+{
+    const IVP_DOUBLE nan = std::numeric_limits<IVP_DOUBLE>::quiet_NaN();
+    IVP_U_Point a(-1.0, 0.0, -1.0), b(1.0, 0.0, -1.0), c(0.0, 0.0, 1.0);
+    IVP_SurfaceBuilder_Ledge_Soup soup;
+    soup.insert_ledge(IVP_SurfaceBuilder_Pointsoup::convert_triangle_to_compace_ledge(&a, &b, &c));
+    IVP_Compact_Surface *surface = soup.compile();
+    CHECK(surface);
+    IVP_SurfaceManager_Polygon manager(surface);
+    IVP_Material_Simple material(0.5, 0.0);
+
+    IVP_Environment *environment = make_environment("unordered-compares");
+    IVP_Template_Real_Object object_template;
+    object_template.material = &material;
+    object_template.physical_unmoveable = IVP_TRUE;
+    IVP_U_Quat rotation;
+    rotation.init();
+    IVP_U_Point position(0, 0, 0);
+    IVP_Polygon *polygon = environment->create_polygon(&manager, &object_template, &rotation, &position);
+    polygon->enable_collision_detection();
+    IVP_Ball *over_face = make_ball(environment, &material, 0.0, 0.51, 0.0, IVP_TRUE);
+    IVP_Ball *at_edge = make_ball(environment, &material, 0.0, 0.0, -1.51, IVP_TRUE);
+
+    over_face->enable_collision_detection();
+    CHECK(over_face->get_first_exact_synapse());
+    IVP_Mindist *mindist = over_face->get_first_exact_synapse()->get_mindist();
+    CHECK(mindist->get_synapse(1)->get_status() == IVP_ST_TRIANGLE);
+    IVP_Cache_Object *cache = over_face->get_cache_object();
+    {
+        IVP_Synapse_Real *face = mindist->get_synapse(1);
+        IVP_Cache_Ledge_Point cache_face(polygon, face->edge->get_compact_ledge());
+        cache_face.tmp.synapse = face;
+        IVP_Cache_Ball cache_ball;
+        cache_ball.object = over_face;
+        cache_ball.cache_object = cache;
+        cache_ball.tmp.synapse = mindist->get_synapse(0);
+        CHECK(Ball_Face(mindist).minimize(&cache_ball, &cache_face) == IVP_MRC_OK);
+        cache->m_world_f_object.vv.set(nan, nan, nan);
+        CHECK(Ball_Face(mindist).minimize(&cache_ball, &cache_face) == IVP_MRC_BACKSIDE);
+        cache_face.remove_reference();
+    }
+    cache->remove_reference();
+
+    at_edge->enable_collision_detection();
+    IVP_Synapse_Real *synapse = at_edge->get_first_exact_synapse();
+    while (synapse && synapse->get_mindist()->get_synapse(1)->get_status() != IVP_ST_EDGE) synapse = synapse->get_next();
+    CHECK(synapse);
+    mindist = synapse->get_mindist();
+    IVP_Contact_Point *contact = new IVP_Contact_Point(mindist);
+    cache = at_edge->get_cache_object();
+    environment->get_sim_unit_mem()->start_memory_transaction();
+    contact->recalc_friction_s_vals();
+    CHECK(!Contact_Info::of(contact)->friction_is_broken);
+    cache->m_world_f_object.vv.set(nan, nan, nan);
+    contact->recalc_friction_s_vals();
+    CHECK(Contact_Info::of(contact)->friction_is_broken);
+    environment->get_sim_unit_mem()->end_memory_transaction();
+    cache->remove_reference();
+    // The environment holds positions that are not numbers now: it is not taken down.
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2)
@@ -1077,6 +1163,7 @@ int main(int argc, char **argv)
     if (std::strcmp(argv[1], "constraint_rows") == 0) return test_constraint_rows();
     if (std::strcmp(argv[1], "contact_reaction") == 0) return test_contact_reaction();
     if (std::strcmp(argv[1], "zero_inertia") == 0) return test_zero_inertia();
+    if (std::strcmp(argv[1], "unordered_compares") == 0) return test_unordered_compares();
     if (std::strcmp(argv[1], "client_data_order") == 0) return test_client_data_order();
     std::fprintf(stderr, "unknown defect: %s\n", argv[1]);
     return 2;

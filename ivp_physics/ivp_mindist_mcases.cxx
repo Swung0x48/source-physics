@@ -112,7 +112,8 @@ IVP_MRC_TYPE IVP_Mindist_Minimize_Solver::p_minimize_BF(IVP_Cache_Ball *m_cache_
 
         IVP_DOUBLE dist_plus_radius = p_Fos.dot_product(&wHesse_vecF_os) - wHesse_vecF_os.dot_product(F_O_os);
         m_cache_F->tmp.synapse->update_synapse(F, IVP_ST_TRIANGLE);
-        if (dist_plus_radius < 0.0f)
+        // RVA 0x30E65 tests C0 alone: a NaN is behind the face too.
+        if (!(dist_plus_radius >= 0.0f))
         { // check for backside
             m_cache_F->tmp.synapse->update_synapse(F, IVP_ST_BACKSIDE);
             this->pos_opposite_BacksideOs.set(&p_Fos);
