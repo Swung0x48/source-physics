@@ -31,6 +31,21 @@ typedef __m256d IVP_X87_Lane_Mask;
 static IVP_X87_LANES_OP IVP_X87_Lanes lanes_all(double x) { return _mm256_set1_pd(x); }
 static IVP_X87_LANES_OP IVP_X87_Lanes lanes_load(const double *p) { return _mm256_loadu_pd(p); }
 static IVP_X87_LANES_OP void lanes_save(double *p, IVP_X87_Lanes a) { _mm256_storeu_pd(p, a); }
+// the first `size` lanes, 1 to 3 of them, and 0 in the others
+static IVP_X87_LANES_OP IVP_X87_Lanes lanes_load_first(const double *p, int size)
+{
+    const __m256d first = _mm256_zextpd128_pd256(size == 1 ? _mm_load_sd(p) : _mm_loadu_pd(p));
+    return size == 3 ? _mm256_insertf128_pd(first, _mm_load_sd(p + 2), 1) : first;
+}
+// Both halves are taken before the branches: MSVC may clear the upper halves of the registers ahead of a branch and use one
+// after it again, and then all other code runs slowly.
+static IVP_X87_LANES_OP void lanes_save_first(double *p, IVP_X87_Lanes a, int size)
+{
+    const __m128d low = _mm256_castpd256_pd128(a), high = _mm256_extractf128_pd(a, 1);
+    if (size == 1) _mm_store_sd(p, low);
+    else _mm_storeu_pd(p, low);
+    if (size == 3) _mm_store_sd(p + 2, high);
+}
 static IVP_X87_LANES_OP IVP_X87_Lanes lanes_add(IVP_X87_Lanes a, IVP_X87_Lanes b) { return _mm256_add_pd(a, b); }
 static IVP_X87_LANES_OP IVP_X87_Lanes lanes_sub(IVP_X87_Lanes a, IVP_X87_Lanes b) { return _mm256_sub_pd(a, b); }
 static IVP_X87_LANES_OP IVP_X87_Lanes lanes_mul(IVP_X87_Lanes a, IVP_X87_Lanes b) { return _mm256_mul_pd(a, b); }
@@ -71,6 +86,8 @@ typedef uint64x2_t IVP_X87_Lane_Mask;
 static IVP_X87_LANES_OP IVP_X87_Lanes lanes_all(double x) { return vdupq_n_f64(x); }
 static IVP_X87_LANES_OP IVP_X87_Lanes lanes_load(const double *p) { return vld1q_f64(p); }
 static IVP_X87_LANES_OP void lanes_save(double *p, IVP_X87_Lanes a) { vst1q_f64(p, a); }
+static IVP_X87_LANES_OP IVP_X87_Lanes lanes_load_first(const double *p, int) { return vcombine_f64(vld1_f64(p), vdup_n_f64(0.0)); } // one of two
+static IVP_X87_LANES_OP void lanes_save_first(double *p, IVP_X87_Lanes a, int) { vst1_f64(p, vget_low_f64(a)); }
 static IVP_X87_LANES_OP IVP_X87_Lanes lanes_add(IVP_X87_Lanes a, IVP_X87_Lanes b) { return vaddq_f64(a, b); }
 static IVP_X87_LANES_OP IVP_X87_Lanes lanes_sub(IVP_X87_Lanes a, IVP_X87_Lanes b) { return vsubq_f64(a, b); }
 static IVP_X87_LANES_OP IVP_X87_Lanes lanes_mul(IVP_X87_Lanes a, IVP_X87_Lanes b) { return vmulq_f64(a, b); }
@@ -196,22 +213,21 @@ static IVP_X87_LANES_OP void ivp_x87_run_row(const char *place, double *to, cons
         lanes_save(result, value);
         ivp_x87_finish_group(place, to + i, old_from, old_to, result, decided, COUNT, element);
     }
-    if (i < size)
+    if (i < size) // the places beyond the row are 0, which is decided
     {
-        double old_from[COUNT], old_to[COUNT], result[COUNT];
-        for (int k = 0; k < COUNT; ++k) // the last element again in the places beyond the row
-        {
-            const int at = i + k < size ? i + k : size - 1;
-            old_from[k] = from[at];
-            old_to[k] = to[at];
-        }
-        const IVP_X87_Lanes value = operation(lanes_load(old_from), lanes_load(old_to), &mask);
+        const int left = size - i;
+        const IVP_X87_Lanes a = lanes_load_first(from + i, left), b = lanes_load_first(to + i, left), value = operation(a, b, &mask);
         const unsigned decided = lanes_bits(mask);
-        lanes_save(result, value);
         if (decided == all)
-            for (int k = 0; i + k < size; ++k) to[i + k] = result[k];
-        else
-            ivp_x87_finish_group(place, to + i, old_from, old_to, result, decided, size - i, element);
+        {
+            lanes_save_first(to + i, value, left);
+            return;
+        }
+        double old_from[COUNT], old_to[COUNT], result[COUNT];
+        lanes_save(old_from, a);
+        lanes_save(old_to, b);
+        lanes_save(result, value);
+        ivp_x87_finish_group(place, to + i, old_from, old_to, result, decided, left, element);
     }
 }
 

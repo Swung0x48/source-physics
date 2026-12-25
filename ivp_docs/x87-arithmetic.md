@@ -223,7 +223,10 @@ column cancels to the rounding of the product.
 
 A kernel ends with one test over all its lanes. With MSVC a second branch between
 two lane tests kept values in ymm registers behind `vzeroupper`: the upper halves
-stayed dirty and all SSE code after the call slowed down.
+stayed dirty and all SSE code after the call slowed down. The end of a row stores 1 to
+3 elements, which needs branches, so it takes both halves of the result before them.
+MSVC 14.44 shows this and 14.51 does not: look at the compiled functions, not only at
+a benchmark of one.
 
 ### Positions
 
