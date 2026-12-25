@@ -383,6 +383,48 @@ struct Rounded_Between
 
 int failures = 0;
 
+// The inverse of a placement times a point, three axes side by side where the processor can: always the model's result.
+void positions(Kind kind, int cases)
+{
+    int decided = 0;
+    for (int i = 0; i < cases; ++i)
+    {
+        const Input first = input(kind), second = input(kind);
+        double rows[3][3], origin[3], point[3];
+        for (int k = 0; k < 9; ++k) rows[k / 3][k % 3] = k < 8 ? first.d[k] : second.d[7];
+        for (int k = 0; k < 3; ++k)
+        {
+            origin[k] = second.d[k];
+            point[k] = i % 3 == 0 ? second.d[k + 3] : i % 3 == 1 ? origin[k] * (1 + ldexp(first.d[k] > 0 ? 1.0 : -1.0, -static_cast<int>(next() % 56))) :
+                origin[k] + second.d[k + 3];
+        }
+        if (i % 5 == 4) // a row that nearly cancels the two others
+            for (int k = 0; k < 3; ++k) rows[0][k] = -(rows[2][k] * (point[2] - origin[2]) + rows[1][k] * (point[1] - origin[1])) / (point[0] - origin[0]);
+        bool finite = true;
+        for (int k = 0; k < 3; ++k) finite = finite && fabs(rows[0][k]) < HUGE_VAL;
+        if (!finite) continue;
+        double model[3];
+        IVP_X87_Arithmetic fp;
+        const IVP_U_Float80 x = fp.subtract(fp.load(point[0]), fp.load(origin[0])), y = fp.subtract(fp.load(point[1]), fp.load(origin[1])),
+            z = fp.subtract(fp.load(point[2]), fp.load(origin[2]));
+        for (int k = 0; k < 3; ++k)
+            model[k] = fp.store_double(fp.add(fp.add(fp.multiply(fp.load(rows[2][k]), z), fp.multiply(fp.load(rows[1][k]), y)),
+                fp.multiply(fp.load(rows[0][k]), x)));
+        const IVP_X87_Vector<double> result = ivp_x87_inverse_position("test", rows[0], rows[1], rows[2], origin, point);
+        bool same = !memcmp(result.k, model, sizeof(model));
+#if IVP_X87_CERTIFICATES && (defined(_M_X64) || defined(__x86_64__))
+        double lanes[3];
+        if (ivp_x87_has_position_lanes() && ivp_x87_inverse_position_lanes(rows[0], rows[1], rows[2], origin, point, lanes))
+        {
+            ++decided;
+            same = same && !memcmp(lanes, model, sizeof(model));
+        }
+#endif
+        if (!same && failures++ < 5) printf("FAILED position, %s, case %d\n", kind_names[kind], i);
+    }
+    printf(" %s %.2f%%", kind_names[kind], 100.0 * decided / cases);
+}
+
 template <class Sequence>
 void run(int cases, double least = 95)
 {
@@ -487,6 +529,9 @@ int main(int argc, char **argv)
                     if (failures++ < 5) printf("FAILED rows, %s, way %d, size %d\n", kind_names[kind], way, i % 9);
                 }
         }
+    printf("%-24s", "position, lanes");
+    for (int kind = 0; kind < KINDS; ++kind) positions(static_cast<Kind>(kind), cases);
+    printf("\n");
     run<Before_Cancelling>(cases);
     run<Float_Edges>(cases, 75); // sums of a few bits more than 53 end at ties
     run<Cubes>(cases);

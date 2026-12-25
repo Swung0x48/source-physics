@@ -748,6 +748,36 @@ IVP_X87_FORCEINLINE void ivp_x87_evaluate_row(const char *place, double *to, int
     const IVP_U_Float80 common = shared(fp);
     for (int i = 0; i < size; ++i) to[i] = fp.store_double(element(fp, common, i));
 }
+// out = the inverse of the placement (rows, origin) times point: the offsets stay extended, each axis sums the rows from
+// the last one and is stored once, as a double.
+#if IVP_X87_CERTIFICATES && (defined(_M_X64) || defined(__x86_64__))
+// ivu_x87_rows.cxx: the three axes side by side; false when an axis is not certain, and out is then no result
+bool ivp_x87_has_position_lanes();
+bool ivp_x87_inverse_position_lanes(const double *row0, const double *row1, const double *row2, const double *origin,
+    const double *point, double *out);
+#endif
+inline IVP_X87_Vector<double> ivp_x87_inverse_position(const char *place, const double *row0, const double *row1, const double *row2,
+    const double *origin, const double *point)
+{
+    const auto sequence = [&](auto &fp, IVP_X87_Vector<double> &out) {
+        const auto x = fp.subtract(fp.load(point[0]), fp.load(origin[0]));
+        const auto y = fp.subtract(fp.load(point[1]), fp.load(origin[1]));
+        const auto z = fp.subtract(fp.load(point[2]), fp.load(origin[2]));
+        for (int axis = 0; axis < 3; ++axis)
+            out.k[axis] = fp.store_double(ivp_x87_dot3(fp, fp.load(row2[axis]), z, fp.load(row1[axis]), y, fp.load(row0[axis]), x));
+    };
+#if IVP_X87_CERTIFICATES && (defined(_M_X64) || defined(__x86_64__))
+    if (ivp_x87_has_position_lanes() && IVP_X87_Control::is_extended_nearest())
+    {
+        IVP_X87_Vector<double> result;
+        const bool decided = ivp_x87_inverse_position_lanes(row0, row1, row2, origin, point, result.k);
+        ivp_x87_certificate_seen<IVP_X87_Vector<double> >("inverse position, lanes", sequence, result, decided);
+        if (decided) return result;
+    }
+#endif
+    return ivp_x87_evaluate<IVP_X87_Vector<double> >(place, sequence);
+}
+
 // ivu_x87_rows.cxx has these, several elements at a time where the processor can.
 // to[i] = factor * from[i] + to[i]
 void ivp_x87_add_multiple_row(double *to, const double *from, double factor, int size);

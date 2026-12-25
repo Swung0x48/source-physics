@@ -255,21 +255,18 @@ void IVP_Compact_Ledge_Solver::calc_radius_to_given_center(const IVP_Compact_Sur
 static void ivp_transform_collision_point(const IVP_U_Float_Point *point,
     const IVP_U_Matrix *forward, const IVP_U_Matrix *inverse, IVP_U_Point *output)
 {
-    const IVP_X87_Vector<double> result = ivp_x87_evaluate<IVP_X87_Vector<double> >("collision point", [&](auto &fp, IVP_X87_Vector<double> &out) {
+    const IVP_X87_Vector<double> world = ivp_x87_evaluate<IVP_X87_Vector<double> >("collision point", [&](auto &fp, IVP_X87_Vector<double> &out) {
         const auto x = fp.load(point->k[0]), y = fp.load(point->k[1]), z = fp.load(point->k[2]);
         const auto product = [&](int row, int col, const auto &factor) { return fp.multiply(fp.load(forward->get_elem(row, col)), factor); };
-        const auto translate = [&](int row, const auto &sum) {
-            return fp.subtract(fp.round_double(fp.add(sum, fp.load(forward->vv.k[row]))), fp.load(inverse->vv.k[row]));
-        };
         const auto spilled = [&](int row) {
             return fp.add(product(row, 2, z), fp.round_double(fp.add(product(row, 1, y), fp.round_double(product(row, 0, x)))));
         };
-        const auto x_translated = translate(0, spilled(0)), y_translated = translate(1, spilled(1));
-        const auto z_translated = translate(2, fp.add(product(2, 2, z), fp.add(product(2, 1, y), product(2, 0, x))));
-        for (int axis = 0; axis < 3; ++axis)
-            out.k[axis] = fp.store_double(ivp_x87_dot3(fp, fp.load(inverse->get_elem(2, axis)), z_translated,
-                fp.load(inverse->get_elem(1, axis)), y_translated, fp.load(inverse->get_elem(0, axis)), x_translated));
+        out.k[0] = fp.store_double(fp.add(spilled(0), fp.load(forward->vv.k[0])));
+        out.k[1] = fp.store_double(fp.add(spilled(1), fp.load(forward->vv.k[1])));
+        out.k[2] = fp.store_double(fp.add(fp.add(product(2, 2, z), fp.add(product(2, 1, y), product(2, 0, x))), fp.load(forward->vv.k[2])));
     });
+    const IVP_X87_Vector<double> result = ivp_x87_inverse_position("collision point, other space", inverse->get_row(0),
+        inverse->get_row(1), inverse->get_row(2), inverse->vv.k, world.k);
     for (int axis = 0; axis < 3; ++axis)
         output->k[axis] = result.k[axis];
 }

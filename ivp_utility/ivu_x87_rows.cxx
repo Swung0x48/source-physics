@@ -236,6 +236,46 @@ static IVP_X87_ROWS_TARGET void ivp_x87_multiply_row_lanes(double *row, const IV
 }
 #endif
 
+#if IVP_X87_ROWS_AVX2
+bool ivp_x87_has_position_lanes() { return ivp_x87_has_lanes(); }
+// One lane an axis: ((row2 * z + row1 * y) + row0 * x), x, y and z being point - origin, rounded once each. The bound is
+// that of IVP_X87_Certified: half a unit of the model for every rounding, and what the offsets' own roundings become; the
+// 1.01 covers the low parts, left out of the sizes, and the roundings of `low`, 2^-104 of the same numbers.
+IVP_X87_ROWS_TARGET bool ivp_x87_inverse_position_lanes(const double *row0, const double *row1, const double *row2,
+    const double *origin, const double *point, double *out)
+{
+    const double *const rows[3] = {row0, row1, row2};
+    const __m256i three = _mm256_set_epi64x(0, -1, -1, -1);
+    const IVP_X87_Lanes at = _mm256_set_pd(0, point[2], point[1], point[0]), from = _mm256_maskload_pd(origin, three);
+    IVP_X87_Lane_Mask decided = lanes_and(lanes_loaded(at), lanes_loaded(from));
+    IVP_X87_Lanes offset_rest;
+    const IVP_X87_Lanes half = lanes_all(1.0 / 18446744073709551616.0),
+        offset = lanes_two_sum(at, _mm256_xor_pd(from, lanes_all(-0.0)), &offset_rest),
+        offset_error = lanes_min(lanes_mul(half, lanes_abs(offset)), lanes_abs(offset_rest));
+    const IVP_X87_Lanes hi[3] = {_mm256_permute4x64_pd(offset, 0x00), _mm256_permute4x64_pd(offset, 0x55), _mm256_permute4x64_pd(offset, 0xaa)};
+    const IVP_X87_Lanes lo[3] = {_mm256_permute4x64_pd(offset_rest, 0x00), _mm256_permute4x64_pd(offset_rest, 0x55), _mm256_permute4x64_pd(offset_rest, 0xaa)};
+    const IVP_X87_Lanes off[3] = {_mm256_permute4x64_pd(offset_error, 0x00), _mm256_permute4x64_pd(offset_error, 0x55), _mm256_permute4x64_pd(offset_error, 0xaa)};
+    IVP_X87_Lanes product[3], rest[3], error = lanes_all(0.0), size = lanes_all(0.0);
+    for (int i = 0; i < 3; ++i)
+    {
+        const IVP_X87_Lanes row = _mm256_maskload_pd(rows[i], three);
+        decided = lanes_and(decided, lanes_loaded(row));
+        product[i] = lanes_mul(row, hi[i]);
+        rest[i] = lanes_add(lanes_fms(row, hi[i], product[i]), lanes_mul(row, lo[i]));
+        error = lanes_add(error, lanes_mul(lanes_abs(row), off[i]));
+        size = lanes_add(size, lanes_abs(product[i]));
+    }
+    IVP_X87_Lanes part_rest, sum_rest;
+    const IVP_X87_Lanes part = lanes_two_sum(product[2], product[1], &part_rest), sum = lanes_two_sum(part, product[0], &sum_rest);
+    const IVP_X87_Lanes low = lanes_add(lanes_add(lanes_add(rest[2], rest[1]), part_rest), lanes_add(rest[0], sum_rest));
+    size = lanes_add(size, lanes_add(lanes_abs(part), lanes_abs(sum)));
+    const IVP_X87_Lanes value = lanes_store(sum, low, lanes_add(error, lanes_mul(lanes_all(1.01 / 18446744073709551616.0), size)), &decided);
+    decided = _mm256_andnot_pd(lanes_equal(value, lanes_all(0.0)), decided); // the sign of a zero is left to the scalar form
+    _mm256_maskstore_pd(out, three, value);
+    return (lanes_bits(decided) & 7) == 7;
+}
+#endif
+
 void ivp_x87_add_multiple_row(double *to, const double *from, double factor, int size)
 {
 #if IVP_X87_ROWS_AVX2 || IVP_X87_ROWS_NEON

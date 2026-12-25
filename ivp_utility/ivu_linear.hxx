@@ -628,6 +628,7 @@ public:
     {
         return rows[row].k[col];
     };
+    inline const IVP_DOUBLE *get_row(int row) const { return rows[row].k; }
     inline void set_elem(int row, int col, IVP_DOUBLE val)
     {
         rows[row].k[col] = val;
