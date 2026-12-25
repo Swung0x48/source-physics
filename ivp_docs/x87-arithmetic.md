@@ -158,6 +158,10 @@ value lies within `error * (1 + 2^-20)` of `hi + lo`.
 - **Store as a float.** Rounding is monotonic: when both ends of the interval,
   widened by 2^-52 of `hi`, give one float, every value between does. An
   interval that contains zero is not decided (the sign of a zero result).
+- **A double on its way to a float or a comparison** (`ivp_x87_within_double`). The
+  model's double lies within 2^-53 of its extended value. The bound grows by
+  2^-52 of the sizes, and which double it is stays open; only the float or the
+  answer has to be certain.
 - **Comparison.** Decided when the difference exceeds its bound, or is exactly
   zero.
 
@@ -189,6 +193,15 @@ either way. (`a * b + c` fused to one rounding would not be the model's result: 
 model rounds the product, the sum and the store.) The elimination of the dense
 solver is the same operation with the products rounded exactly, because its pivot
 column cancels to the rounding of the product.
+
+### Positions
+
+`ivp_x87_inverse_position`, the inverse of a placement times a point, computes its
+three axes side by side with AVX2 and FMA, detected at run time (x64). The bound
+of an axis is `u` times the sizes of its three products and two sums, plus the
+roundings of the three differences times the matrix elements; 1.01 `u` covers what
+the double arithmetic of the low parts loses. When one axis is not certain, or
+is zero, the whole position goes to the scalar form, and from there to the model.
 
 ### Conditions
 
