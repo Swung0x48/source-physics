@@ -203,7 +203,8 @@ void IVP_U_Quat::set_matrix(IVP_U_Matrix3 *mat) const
 {
 #if IVP_ENABLE_X87_EMULATION
     struct Elements { IVP_DOUBLE k[3][3]; };
-    const Elements elements = ivp_x87_evaluate<Elements>("quat to matrix", [&](auto &fp, Elements &result) {
+    const double numbers[4] = {x, y, z, w};
+    const Elements elements = ivp_x87_evaluate_lanes<Elements>("quat to matrix", IVP_X87_LANES_CALL(ivp_x87_quat_matrix_lanes(numbers, out.k)), [&](auto &fp, Elements &result) {
         const auto one = fp.load(1.0);
         // A load is exact, so each component is loaded once (the original reloads
         // them from memory; the values are the same).
@@ -219,7 +220,7 @@ void IVP_U_Quat::set_matrix(IVP_U_Matrix3 *mat) const
         const auto zz = fp.round_double(fp.multiply(z2, qz));
         const auto wx = fp.round_double(fp.multiply(x2, qw));
         const auto wy = fp.round_double(fp.multiply(y2, qw));
-        const auto wz = fp.multiply(z2, qw);
+        const auto wz = ivp_x87_multiply_exactly(fp, qw, z2);
         result.k[0][0] = fp.store_double(fp.subtract(one, fp.add(zz, yy)));
         result.k[0][1] = fp.store_double(fp.subtract(xy, wz));
         result.k[0][2] = fp.store_double(fp.add(wy, xz));

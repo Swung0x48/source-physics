@@ -629,7 +629,6 @@ class IVP_X87_Careful_As
     // hi + lo itself). A unit is the last of 64 bits; `step` is 1.5 * 2^52 units, so the sum with it ends at a unit, a tie
     // at the even one, as the model's: hi is an even number of units. A power of two may stand for a number just below it,
     // where the units are half as large; they are taken unless lo leads away from there.
-    // Every value is 0 or within 2^-900 ... 2^500: rests of products, 2^-106 of them, are then exact.
     IVP_X87_FORCEINLINE Value rounded(double hi, double lo, double error)
     {
         uint64_t bits;
@@ -641,10 +640,16 @@ class IVP_X87_Careful_As
         const double step = power * (below ? 1.5 / 4096 : 1.5 / 2048),
             half = power * (below ? 0.5 / 18446744073709551616.0 : 1.0 / 18446744073709551616.0);
         const Value result = {hi, (lo + step) - step};
-        undecided |= (static_cast<unsigned>(error != 0) & static_cast<unsigned>(!(magnitude(lo - result.lo) + error < half)))
-            | static_cast<unsigned>(!(magnitude(hi) < 3.273390607896142e150))
-            | (static_cast<unsigned>(magnitude(hi) < 1.1830521861667747e-271) & static_cast<unsigned>(hi != 0));
+        undecided |= static_cast<unsigned>(error != 0) & static_cast<unsigned>(!(magnitude(lo - result.lo) + error < half));
         return result;
+    }
+    // A loaded value, a product, a quotient and a root are 0 or within 2^-900 ... 2^500: rests of products, 2^-106 of them,
+    // are then exact, and sums, which have no smaller units, too. A sum out of range (they cannot reach an infinity) is
+    // found where it is used next.
+    IVP_X87_FORCEINLINE void ranged(double hi)
+    {
+        undecided |= static_cast<unsigned>(!(magnitude(hi) < 3.273390607896142e150))
+            | (static_cast<unsigned>(magnitude(hi) < 1.1830521861667747e-271) & static_cast<unsigned>(hi != 0));
     }
     // first + second, |second| far below |first|, to 2^-100 of it
     IVP_X87_FORCEINLINE Value rounded_sum(double first, double second)
@@ -669,7 +674,11 @@ public:
         return value(x);
     }
     IVP_X87_FORCEINLINE Value load(int32_t x) { return value(x); }
-    IVP_X87_FORCEINLINE Value load(double x) { return rounded(x, 0, 0); }
+    IVP_X87_FORCEINLINE Value load(double x)
+    {
+        ranged(x);
+        return value(x);
+    }
 
     IVP_X87_FORCEINLINE Value add(const Value &a, const Value &b)
     {
@@ -695,6 +704,7 @@ public:
         double rest;
         const double product = Steps::two_product(a.hi, b.hi, &rest);
         undecided |= static_cast<unsigned>(product == 0) & static_cast<unsigned>(a.hi != 0) & static_cast<unsigned>(b.hi != 0);
+        ranged(product);
         if (a.lo == 0 && b.lo == 0) return rounded(product, rest, 0);
         return rounded_sum(product, (rest + (a.hi * b.lo + a.lo * b.hi)) + a.lo * b.lo);
     }
@@ -705,11 +715,15 @@ public:
         undecided |= static_cast<unsigned>(b.hi == 0);
         double rest;
         const double quotient = a.hi / b.hi, product = Steps::two_product(quotient, b.hi, &rest);
+        ranged(a.hi);
+        ranged(b.hi);
+        ranged(quotient);
         return rounded_sum(quotient, ((((a.hi - product) - rest) + a.lo) - quotient * b.lo) / b.hi);
     }
     IVP_X87_FORCEINLINE Value square_root(const Value &a)
     {
         undecided |= static_cast<unsigned>(a.hi < 0);
+        ranged(a.hi);
         if (!(a.hi > 0)) return a;
         double rest;
         const double root = sqrt(a.hi), square = Steps::two_product(root, root, &rest);
@@ -876,6 +890,13 @@ IVP_X87_FORCEINLINE auto ivp_x87_dot3(IVP_X87_Certified_As<Fused> &fp, float a0,
 }
 #endif
 
+// The same of loaded values whose products and sums often end at a tie of doubles: every step is followed exactly.
+template <class Fp, class A, class B>
+IVP_X87_FORCEINLINE auto ivp_x87_dot3_exactly(Fp &fp, const A &a0, const B &b0, const A &a1, const B &b1, const A &a2, const B &b2)
+{
+    return fp.add(fp.add(ivp_x87_multiply_exactly(fp, a0, b0), ivp_x87_multiply_exactly(fp, a1, b1)), ivp_x87_multiply_exactly(fp, a2, b2));
+}
+
 // A component of a quaternion product, of loaded doubles: ((a0 * b0 + a1 * b1) + a2 * b2) - a3 * b3, or with Real
 // ((a0 * b0 - a1 * b1) - a2 * b2) - a3 * b3.
 template <bool Real, class Fp, class V>
@@ -1032,33 +1053,59 @@ IVP_X87_FORCEINLINE void ivp_x87_evaluate_row(const char *place, double *to, int
     const IVP_U_Float80 common = shared(fp);
     for (int i = 0; i < size; ++i) to[i] = fp.store_double(element(fp, common, i));
 }
-// out = the inverse of the placement (rows, origin) times point: the offsets stay extended, each axis sums the rows from
-// the last one and is stored once, as a double.
+// Points and matrices, one lane an axis: ivu_x87_rows.cxx, on processors with AVX2 and FMA. Each returns whether all it
+// wrote is certain.
 #if IVP_X87_CERTIFICATES && (defined(_M_X64) || defined(__x86_64__))
-// ivu_x87_rows.cxx: the three axes side by side; false when an axis is not certain, and out is then no result
-bool ivp_x87_inverse_position_lanes(const double *row0, const double *row1, const double *row2, const double *origin,
-    const double *point, double *out);
+#define IVP_X87_POINT_LANES 1
+bool ivp_x87_direction_lanes(const double *const rows[3], bool inverse, const double *point, double *out);
+bool ivp_x87_direction_lanes(const double *const rows[3], bool inverse, const float *point, float *out);
+bool ivp_x87_inverse_position_lanes(const double *const rows[3], const double *origin, const double *point, double *out);
+bool ivp_x87_inverse_position_lanes(const double *const rows[3], const double *origin, const double *point, float *out);
+bool ivp_x87_inverse_position_lanes(const double *const rows[3], const double *origin, const float *point, double *out);
+bool ivp_x87_inverse_position_lanes(const double *const rows[3], const double *origin, const float *point, float *out);
+bool ivp_x87_position_lanes(const double *const rows[3], const double *origin, const double *point, bool first_sum, double *out);
+bool ivp_x87_cross_product_lanes(const double *a, const double *b, double *out);
+bool ivp_x87_quat_matrix_lanes(const double *quat, double out[3][3]);
+// this one: a bit for every row
+unsigned ivp_x87_matrix_product_lanes(const double factors[3][3], const double *const rows[3], bool transposed, double out[3][3]);
 #endif
-inline IVP_X87_Vector<double> ivp_x87_inverse_position(const char *place, const double *row0, const double *row1, const double *row2,
-    const double *origin, const double *point)
+// ivp_x87_evaluate for a sequence that has such a form: lanes(result) runs it.
+template <class Result, class Lanes, class Sequence>
+IVP_X87_FORCEINLINE Result ivp_x87_evaluate_lanes(const char *place, const Lanes &lanes, const Sequence &sequence)
 {
-    const auto sequence = [&](auto &fp, IVP_X87_Vector<double> &out) {
-        const auto x = fp.subtract(fp.load(point[0]), fp.load(origin[0]));
-        const auto y = fp.subtract(fp.load(point[1]), fp.load(origin[1]));
-        const auto z = fp.subtract(fp.load(point[2]), fp.load(origin[2]));
-        for (int axis = 0; axis < 3; ++axis)
-            out.k[axis] = fp.store_double(ivp_x87_dot3(fp, fp.load(row2[axis]), z, fp.load(row1[axis]), y, fp.load(row0[axis]), x));
-    };
-#if IVP_X87_CERTIFICATES && (defined(_M_X64) || defined(__x86_64__))
+    (void)lanes;
+#if IVP_X87_POINT_LANES
     if (ivp_x87_processor_fuses && IVP_X87_Control::is_extended_nearest())
     {
-        IVP_X87_Vector<double> result;
-        const bool decided = ivp_x87_inverse_position_lanes(row0, row1, row2, origin, point, result.k);
-        ivp_x87_certificate_seen<IVP_X87_Vector<double> >("inverse position, lanes", sequence, result, decided);
-        return decided ? result : ivp_x87_evaluate_undecided<IVP_X87_Vector<double> >("inverse position, lanes", sequence);
+        Result result;
+        const bool decided = lanes(result);
+        ivp_x87_certificate_seen<Result>(place, sequence, result, decided);
+        return decided ? result : ivp_x87_evaluate_undecided<Result>(place, sequence);
     }
 #endif
-    return ivp_x87_evaluate<IVP_X87_Vector<double> >(place, sequence);
+    return ivp_x87_evaluate<Result>(place, sequence);
+}
+#if IVP_X87_POINT_LANES
+#define IVP_X87_LANES_CALL(call) [&](auto &out) { return call; }
+#else
+#define IVP_X87_LANES_CALL(call) 0
+#endif
+
+// out = the inverse of the placement (rows, origin) times point: the offsets stay extended, each axis sums the rows from
+// the last one and is stored once.
+template <class Out, class In>
+inline IVP_X87_Vector<Out> ivp_x87_inverse_position(const char *place, const double *row0, const double *row1, const double *row2,
+    const double *origin, const In *point)
+{
+    const double *const rows[3] = {row0, row1, row2};
+    return ivp_x87_evaluate_lanes<IVP_X87_Vector<Out> >(place, IVP_X87_LANES_CALL(ivp_x87_inverse_position_lanes(rows, origin, point, out.k)),
+        [&](auto &fp, IVP_X87_Vector<Out> &out) {
+            const auto x = fp.subtract(fp.load(point[0]), fp.load(origin[0]));
+            const auto y = fp.subtract(fp.load(point[1]), fp.load(origin[1]));
+            const auto z = fp.subtract(fp.load(point[2]), fp.load(origin[2]));
+            for (int axis = 0; axis < 3; ++axis)
+                ivp_x87_store(fp, ivp_x87_dot3(fp, fp.load(row2[axis]), z, fp.load(row1[axis]), y, fp.load(row0[axis]), x), &out.k[axis]);
+        });
 }
 
 // ivu_x87_rows.cxx has these, several elements at a time where the processor can.

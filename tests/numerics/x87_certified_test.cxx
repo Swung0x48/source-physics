@@ -410,11 +410,12 @@ void positions(Kind kind, int cases)
         for (int k = 0; k < 3; ++k)
             model[k] = fp.store_double(fp.add(fp.add(fp.multiply(fp.load(rows[2][k]), z), fp.multiply(fp.load(rows[1][k]), y)),
                 fp.multiply(fp.load(rows[0][k]), x)));
-        const IVP_X87_Vector<double> result = ivp_x87_inverse_position("test", rows[0], rows[1], rows[2], origin, point);
+        const IVP_X87_Vector<double> result = ivp_x87_inverse_position<double>("test", rows[0], rows[1], rows[2], origin, point);
         bool same = !memcmp(result.k, model, sizeof(model));
 #if IVP_X87_CERTIFICATES && (defined(_M_X64) || defined(__x86_64__))
         double lanes[3];
-        if (ivp_x87_processor_fuses && ivp_x87_inverse_position_lanes(rows[0], rows[1], rows[2], origin, point, lanes))
+        const double *const row[3] = {rows[0], rows[1], rows[2]};
+        if (ivp_x87_processor_fuses && ivp_x87_inverse_position_lanes(row, origin, point, lanes))
         {
             ++decided;
             same = same && !memcmp(lanes, model, sizeof(model));
@@ -424,6 +425,133 @@ void positions(Kind kind, int cases)
     }
     printf(" %s %.2f%%", kind_names[kind], 100.0 * decided / cases);
 }
+
+#if IVP_X87_POINT_LANES
+// The forms with one lane an axis against the model, the sums in every order that the engine has: what they decide is the
+// model's result, zeros' signs included, and on ordinary numbers they decide nearly always.
+struct Places
+{
+    double rows[3][4], point[4], origin[4];
+    float floats[4];
+    const double *row[3];
+};
+template <int First, int Second, int Third, class V>
+IVP_U_Float80 model_dot(IVP_X87_Arithmetic &fp, const V *point, double a, double b, double c)
+{
+    const double m[3] = {a, b, c};
+    return fp.add(fp.add(fp.multiply(fp.load(m[First]), fp.load(point[First])), fp.multiply(fp.load(m[Second]), fp.load(point[Second]))),
+        fp.multiply(fp.load(m[Third]), fp.load(point[Third])));
+}
+template <class V>
+IVP_U_Float80 model_dot(IVP_X87_Arithmetic &fp, int order, const V *point, double a, double b, double c)
+{
+    return order == 0 ? model_dot<0, 1, 2>(fp, point, a, b, c) : order == 1 ? model_dot<2, 1, 0>(fp, point, a, b, c) : model_dot<0, 2, 1>(fp, point, a, b, c);
+}
+template <class T>
+bool agree(bool decided, const T *lanes, const T *model, int count, int *all)
+{
+    *all += decided;
+    return !decided || !memcmp(lanes, model, sizeof(T) * count);
+}
+void points(Kind kind, int cases)
+{
+    enum { DIRECTION, FLOAT_DIRECTION, POSITION, PRODUCT, CROSS, ROTATION, FORMS };
+    static const char *const names[FORMS] = {"direction", "float direction", "position", "product", "cross", "rotation"};
+    int decided[FORMS] = {};
+    if (!ivp_x87_processor_fuses) return;
+    for (int i = 0; i < cases; ++i)
+    {
+        const Input in = input(kind), more = input(kind);
+        Places at;
+        for (int k = 0; k < 9; ++k) at.rows[k / 3][k % 3] = i % 4 == 0 ? (k % 4 == 0) * (next() & 1 ? 1.0 : -1.0) : k < 8 ? in.d[k] : more.d[7];
+        for (int k = 0; k < 3; ++k)
+        {
+            at.rows[k][3] = std::numeric_limits<double>::quiet_NaN(); // the fourth numbers are nobody's
+            at.row[k] = at.rows[k];
+            at.point[k] = i % 7 == 6 ? 0.0 : more.d[k];
+            at.origin[k] = more.d[k + 3];
+            at.floats[k] = more.f[k];
+        }
+        at.point[3] = at.origin[3] = std::numeric_limits<double>::quiet_NaN();
+        at.floats[3] = std::numeric_limits<float>::quiet_NaN();
+        if (i % 5 == 4) at.rows[0][0] = -(at.rows[1][0] * at.point[1] + at.rows[2][0] * at.point[2]) / at.point[0]; // cancels
+        IVP_X87_Arithmetic fp;
+        bool same[FORMS] = {true, true, true, true, true, true};
+        double out[3][3], model[3][3];
+        float narrow[3], model_narrow[3];
+        const bool inverse = (i & 1) != 0;
+        for (int order = 0; order < 3; ++order)
+        {
+            for (int k = 0; k < 3; ++k)
+            {
+                const double a = inverse ? at.rows[0][k] : at.rows[k][0], b = inverse ? at.rows[1][k] : at.rows[k][1], c = inverse ? at.rows[2][k] : at.rows[k][2];
+                model[0][k] = fp.store_double(model_dot(fp, order, at.point, a, b, c));
+                const IVP_U_Float80 sum = model_dot(fp, order, at.floats, a, b, c);
+                model_narrow[k] = fp.store_float(order == 1 ? fp.round_double(sum) : sum);
+            }
+            int ignored = 0;
+            same[DIRECTION] = same[DIRECTION] && agree(ivp_x87_direction_lanes(at.row, inverse, at.point, out[0]), out[0], model[0], 3, order ? &ignored : &decided[DIRECTION]);
+            same[FLOAT_DIRECTION] = same[FLOAT_DIRECTION] && agree(ivp_x87_direction_lanes(at.row, inverse, at.floats, narrow), narrow, model_narrow, 3,
+                order ? &ignored : &decided[FLOAT_DIRECTION]);
+        }
+        for (int k = 0; k < 3; ++k)
+        {
+            const auto product = [&](int col) { return fp.multiply(fp.load(at.rows[k][col]), fp.load(at.point[col])); };
+            const auto spill = [&](const IVP_U_Float80 &value, bool now) { return now ? fp.round_double(value) : value; };
+            IVP_U_Float80 sum = spill(product(0), k < 2);
+            sum = fp.add(product(2), spill(fp.add(product(1), sum), k < 2));
+            model[0][k] = fp.store_double(fp.add(spill(sum, k == 0 && inverse), fp.load(at.origin[k])));
+        }
+        same[POSITION] = agree(ivp_x87_position_lanes(at.row, at.origin, at.point, inverse, out[0]), out[0], model[0], 3, &decided[POSITION]);
+        {
+            double factors[3][3];
+            for (int k = 0; k < 9; ++k) factors[k / 3][k % 3] = i % 4 == 0 ? at.rows[k % 3][k / 3] : k < 8 ? more.d[k] : in.d[0];
+            const unsigned rows = ivp_x87_matrix_product_lanes(factors, at.row, inverse, out);
+            decided[PRODUCT] += rows == 7;
+            for (int r = 0; r < 3; ++r)
+                for (int c = 0; c < 3; ++c)
+                {
+                    model[r][c] = fp.store_double(inverse ? model_dot(fp, i % 3, factors[r], at.rows[c][0], at.rows[c][1], at.rows[c][2])
+                        : model_dot(fp, i % 3, factors[r], at.rows[0][c], at.rows[1][c], at.rows[2][c]));
+                    if ((rows >> r & 1) && memcmp(&model[r][c], &out[r][c], 8)) same[PRODUCT] = false;
+                }
+        }
+        {
+            const double *const a = at.point, *const b = at.rows[i % 3];
+            const auto part = [&](int m, int n) { return fp.subtract(fp.multiply(fp.load(a[m]), fp.load(b[n])), fp.multiply(fp.load(a[n]), fp.load(b[m]))); };
+            const double cross[3] = {fp.store_double(part(1, 2)), fp.store_double(part(2, 0)), fp.store_double(part(0, 1))};
+            same[CROSS] = agree(ivp_x87_cross_product_lanes(a, b, out[0]), out[0], cross, 3, &decided[CROSS]);
+        }
+        {
+            double q[4] = {in.d[0], in.d[1], in.d[2], in.d[3]};
+            if (i % 2) for (int k = 0; k < 4; ++k) q[k] *= i % 4 == 1 ? 0.0625 : (next() & 1) * 0.0625;
+            const auto number = [&](int k) { return fp.load(q[k]); };
+            const auto twice = [&](int k) { return fp.add(number(k), number(k)); };
+            const auto stored = [&](int m, int n) { return fp.round_double(fp.multiply(twice(m), number(n))); };
+            const IVP_U_Float80 one = fp.load(1.0), xx = stored(0, 0), xy = stored(1, 0), xz = stored(2, 0), yy = stored(1, 1), yz = stored(2, 1),
+                zz = stored(2, 2), wx = stored(0, 3), wy = stored(1, 3), wz = fp.multiply(twice(2), number(3));
+            const double matrix[3][3] = {
+                {fp.store_double(fp.subtract(one, fp.add(zz, yy))), fp.store_double(fp.subtract(xy, wz)), fp.store_double(fp.add(wy, xz))},
+                {fp.store_double(fp.add(wz, xy)), fp.store_double(fp.subtract(one, fp.add(zz, xx))), fp.store_double(fp.subtract(yz, wx))},
+                {fp.store_double(fp.subtract(xz, wy)), fp.store_double(fp.add(wx, yz)), fp.store_double(fp.subtract(one, fp.add(yy, xx)))}};
+            same[ROTATION] = agree(ivp_x87_quat_matrix_lanes(q, out), out[0], matrix[0], 9, &decided[ROTATION]);
+        }
+        for (int form = 0; form < FORMS; ++form)
+            if (!same[form] && failures++ < 9) printf("FAILED %s, lanes, %s, case %d\n", names[form], kind_names[kind], i);
+    }
+    printf("%-10s", kind_names[kind]);
+    for (int form = 0; form < FORMS; ++form)
+    {
+        printf(" %s %.2f%%", names[form], 100.0 * decided[form] / cases);
+        if (kind == ORDINARY && decided[form] < cases * 0.6)
+        {
+            ++failures;
+            printf(" (too few)");
+        }
+    }
+    printf("\n");
+}
+#endif
 
 template <class Fast, class Sequence>
 void run_as(const char *way, int cases, double least)
@@ -543,6 +671,9 @@ int main(int argc, char **argv)
     printf("%-24s", "position, lanes");
     for (int kind = 0; kind < KINDS; ++kind) positions(static_cast<Kind>(kind), cases);
     printf("\n");
+#if IVP_X87_POINT_LANES
+    for (int kind = 0; kind < KINDS; ++kind) points(static_cast<Kind>(kind), cases / 2);
+#endif
     run<Before_Cancelling>(cases);
     run<Float_Edges>(cases, 75); // sums of a few bits more than 53 end at ties
     run<Cubes>(cases);

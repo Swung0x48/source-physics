@@ -255,7 +255,10 @@ void IVP_Compact_Ledge_Solver::calc_radius_to_given_center(const IVP_Compact_Sur
 static void ivp_transform_collision_point(const IVP_U_Float_Point *point,
     const IVP_U_Matrix *forward, const IVP_U_Matrix *inverse, IVP_U_Point *output)
 {
-    const IVP_X87_Vector<double> world = ivp_x87_evaluate<IVP_X87_Vector<double> >("collision point", [&](auto &fp, IVP_X87_Vector<double> &out) {
+    const double *const rows[3] = {forward->get_row(0), forward->get_row(1), forward->get_row(2)};
+    const double local[3] = {point->k[0], point->k[1], point->k[2]};
+    const IVP_X87_Vector<double> world = ivp_x87_evaluate_lanes<IVP_X87_Vector<double> >("collision point",
+        IVP_X87_LANES_CALL(ivp_x87_position_lanes(rows, forward->vv.k, local, false, out.k)), [&](auto &fp, IVP_X87_Vector<double> &out) {
         const auto x = fp.load(point->k[0]), y = fp.load(point->k[1]), z = fp.load(point->k[2]);
         const auto product = [&](int row, int col, const auto &factor) { return fp.multiply(fp.load(forward->get_elem(row, col)), factor); };
         const auto spilled = [&](int row) {
@@ -265,7 +268,7 @@ static void ivp_transform_collision_point(const IVP_U_Float_Point *point,
         out.k[1] = fp.store_double(fp.add(spilled(1), fp.load(forward->vv.k[1])));
         out.k[2] = fp.store_double(fp.add(fp.add(product(2, 2, z), fp.add(product(2, 1, y), product(2, 0, x))), fp.load(forward->vv.k[2])));
     });
-    const IVP_X87_Vector<double> result = ivp_x87_inverse_position("collision point, other space", inverse->get_row(0),
+    const IVP_X87_Vector<double> result = ivp_x87_inverse_position<double>("collision point, other space", inverse->get_row(0),
         inverse->get_row(1), inverse->get_row(2), inverse->vv.k, world.k);
     for (int axis = 0; axis < 3; ++axis)
         output->k[axis] = result.k[axis];
@@ -487,9 +490,9 @@ void IVP_Compact_Ledge_Solver::calc_unscaled_qr_vals_F_space(const IVP_Compact_L
                 Rz = ivp_x87_exact_difference(fp, fp.load(tp_prev->k[2]), z);
             const auto Px = fp.round_double(fp.subtract(fp.load(p_object->k[0]), x)), Py = fp.round_double(fp.subtract(fp.load(p_object->k[1]), y)),
                 Pz = fp.round_double(fp.subtract(fp.load(p_object->k[2]), z));
-            const auto QQ = fp.round_double(ivp_x87_dot3(fp, Qz, Qz, Qx, Qx, Qy, Qy));
-            const auto RR = fp.round_double(ivp_x87_dot3(fp, Rz, Rz, Ry, Ry, Rx, Rx));
-            const auto QR = fp.round_double(ivp_x87_dot3(fp, Rz, Qz, Ry, Qy, Rx, Qx));
+            const auto QQ = fp.round_double(ivp_x87_dot3_exactly(fp, Qz, Qz, Qx, Qx, Qy, Qy));
+            const auto RR = fp.round_double(ivp_x87_dot3_exactly(fp, Rz, Rz, Ry, Ry, Rx, Rx));
+            const auto QR = fp.round_double(ivp_x87_dot3_exactly(fp, Rz, Qz, Ry, Qy, Rx, Qx));
             const auto Det = fp.round_double(fp.subtract(ivp_x87_multiply_exactly(fp, RR, QQ), ivp_x87_multiply_exactly(fp, QR, QR)));
             const auto sq = fp.round_double(ivp_x87_dot3(fp, Pz, Qz, Py, Qy, Px, Qx));
             const auto sr = fp.round_double(ivp_x87_dot3(fp, Pz, Rz, Py, Ry, Px, Rx));

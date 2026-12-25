@@ -407,7 +407,8 @@ void IVP_U_Point::calc_cross_product(const IVP_U_Point *v1, const IVP_U_Point *v
 #if IVP_ENABLE_X87_EMULATION
     // Retail RVA 0xE280: the double products and differences in ST, each
     // component rounded once at its double store (all read before any write).
-    const IVP_X87_Vector<double> result = ivp_x87_evaluate<IVP_X87_Vector<double> >("cross product", [&](auto &fp, IVP_X87_Vector<double> &out) {
+    const IVP_X87_Vector<double> result = ivp_x87_evaluate_lanes<IVP_X87_Vector<double> >("cross product",
+        IVP_X87_LANES_CALL(ivp_x87_cross_product_lanes(v1->k, v2->k, out.k)), [&](auto &fp, IVP_X87_Vector<double> &out) {
         const auto a0 = fp.load(v1->k[0]), a1 = fp.load(v1->k[1]), a2 = fp.load(v1->k[2]);
         const auto b0 = fp.load(v2->k[0]), b1 = fp.load(v2->k[1]), b2 = fp.load(v2->k[2]);
         out.k[0] = fp.store_double(fp.subtract(fp.multiply(a1, b2), fp.multiply(a2, b1)));
@@ -1468,13 +1469,35 @@ void IVP_U_Matrix::init_rot_multiple(const IVP_U_Point *angles, IVP_DOUBLE facto
 }
 
 #if IVP_ENABLE_X87_EMULATION && !defined(IVP_NO_DOUBLE)
-// Three elements, one row of a 3x3 product; `row` computes each in retail's order, (p*q + r*s) + t*u in ST, one double store.
-template <class Row>
-static IVP_X87_FORCEINLINE void ivp_matrix_product_row(IVP_DOUBLE *out, const Row &row)
+// A 3x3 product: out[r][c] is the sum of factors[r][k] * right(k, c) over k, right being transposed for Transposed, added
+// in the order that `row(r)`, the sequence of a row, has; one double store each.
+template <bool Transposed, class Row>
+static IVP_X87_FORCEINLINE void ivp_matrix_product_rows(const IVP_DOUBLE factors[3][3], const IVP_U_Matrix3 *right, IVP_DOUBLE out[3][3], const Row &row)
 {
-    const IVP_X87_Vector<double> result = ivp_x87_evaluate<IVP_X87_Vector<double> >("matrix product", row);
-    for (int col = 0; col < 3; ++col)
-        out[col] = result.k[col];
+    typedef IVP_X87_Vector<double> Three;
+    (void)factors, (void)right;
+#if IVP_X87_POINT_LANES
+    if (ivp_x87_processor_fuses && IVP_X87_Control::is_extended_nearest())
+    {
+        const double *const rows[3] = {right->get_row(0), right->get_row(1), right->get_row(2)};
+        const unsigned decided = ivp_x87_matrix_product_lanes(factors, rows, Transposed, out);
+        for (int r = 0; r < 3; ++r)
+        {
+            const bool good = (decided >> r & 1) != 0;
+            const Three seen = {{out[r][0], out[r][1], out[r][2]}};
+            ivp_x87_certificate_seen<Three>("matrix product", row(r), seen, good);
+            if (good) continue;
+            const Three result = ivp_x87_evaluate_undecided<Three>("matrix product", row(r));
+            for (int c = 0; c < 3; ++c) out[r][c] = result.k[c];
+        }
+        return;
+    }
+#endif
+    for (int r = 0; r < 3; ++r)
+    {
+        const Three result = ivp_x87_evaluate<Three>("matrix product", row(r));
+        for (int c = 0; c < 3; ++c) out[r][c] = result.k[c];
+    }
 }
 // a - b, or a + b: one rounding per component
 template <bool Add>
@@ -1497,17 +1520,19 @@ void IVP_U_Matrix::mmult4(const IVP_U_Matrix *mb, IVP_U_Matrix *m_out) const
     // the shift is v + this.vv, one rounding per component
     IVP_U_Point shift;
     this->vmult3(&mb->vv, &shift);
-    IVP_DOUBLE out[3][3];
+    IVP_DOUBLE out[3][3], factors[3][3];
     for (int r = 0; r < 3; ++r)
-    {
-        ivp_matrix_product_row(out[r], [&](auto &fp, IVP_X87_Vector<double> &result) {
+        for (int k = 0; k < 3; ++k)
+            factors[r][k] = get_elem(r, k);
+    ivp_matrix_product_rows<false>(factors, mb, out, [&](int r) {
+        return [=](auto &fp, IVP_X87_Vector<double> &result) {
             const auto a0 = fp.load(get_elem(r, 0)), a1 = fp.load(get_elem(r, 1)), a2 = fp.load(get_elem(r, 2));
             const auto b = [&](int row, int col) { return fp.load(mb->get_elem(row, col)); };
             result.k[0] = fp.store_double(ivp_x87_dot3(fp, b(0, 0), a0, b(2, 0), a2, b(1, 0), a1));
             result.k[1] = fp.store_double(ivp_x87_dot3(fp, b(2, 1), a2, b(1, 1), a1, b(0, 1), a0));
             result.k[2] = fp.store_double(ivp_x87_dot3(fp, b(2, 2), a2, b(1, 2), a1, b(0, 2), a0));
-        });
-    }
+        };
+    });
     for (int r = 0; r < 3; ++r)
         for (int c = 0; c < 3; ++c)
             m_out->set_elem(r, c, out[r][c]);
@@ -1526,17 +1551,19 @@ void IVP_U_Matrix::mimult4(const IVP_U_Matrix *mb, IVP_U_Matrix *m_out) const
     IVP_U_Point difference;
     ivp_point_sum<false>(&difference, &mb->vv, &vv);
     this->vimult3(&difference, &m_out->vv);
-    IVP_DOUBLE out[3][3];
+    IVP_DOUBLE out[3][3], factors[3][3];
     for (int r = 0; r < 3; ++r)
-    {
-        ivp_matrix_product_row(out[r], [&](auto &fp, IVP_X87_Vector<double> &result) {
+        for (int k = 0; k < 3; ++k)
+            factors[r][k] = get_elem(k, r);
+    ivp_matrix_product_rows<false>(factors, mb, out, [&](int r) {
+        return [=](auto &fp, IVP_X87_Vector<double> &result) {
             const auto a0 = fp.load(get_elem(0, r)), a1 = fp.load(get_elem(1, r)), a2 = fp.load(get_elem(2, r));
             const auto b = [&](int row, int col) { return fp.load(mb->get_elem(row, col)); };
             result.k[0] = fp.store_double(ivp_x87_dot3(fp, b(0, 0), a0, b(2, 0), a2, b(1, 0), a1));
             result.k[1] = fp.store_double(ivp_x87_dot3(fp, b(1, 1), a1, b(2, 1), a2, b(0, 1), a0));
             result.k[2] = fp.store_double(ivp_x87_dot3(fp, b(0, 2), a0, b(2, 2), a2, b(1, 2), a1));
-        });
-    }
+        };
+    });
     for (int r = 0; r < 3; ++r)
         for (int c = 0; c < 3; ++c)
             m_out->set_elem(r, c, out[r][c]);
@@ -1573,15 +1600,19 @@ static void ivp_matrix_product(const IVP_U_Matrix3 *left,
     const IVP_U_Matrix3 *right, IVP_U_Matrix3 *output)
 {
     // the output is written at the end, so it may be either input
-    IVP_DOUBLE values[3][3];
+    IVP_DOUBLE values[3][3], factors[3][3];
     for (int row = 0; row < 3; ++row)
-        ivp_matrix_product_row(values[row], [&](auto &fp, IVP_X87_Vector<double> &result) {
+        for (int col = 0; col < 3; ++col)
+            factors[row][col] = left->get_elem(row, col);
+    ivp_matrix_product_rows<Transpose>(factors, right, values, [&](int row) {
+        return [=](auto &fp, IVP_X87_Vector<double> &result) {
             const decltype(fp.load(left->get_elem(0, 0))) point[3] = {fp.load(left->get_elem(row, 0)),
                 fp.load(left->get_elem(row, 1)), fp.load(left->get_elem(row, 2))};
             result.k[0] = fp.store_double(ivp_matrix_projection<!Transpose, 1, 0, 2>(fp, right, point, 0));
             result.k[1] = fp.store_double(ivp_matrix_projection<!Transpose, 2, 1, 0>(fp, right, point, 1));
             result.k[2] = fp.store_double(ivp_matrix_projection<!Transpose, 2, 1, 0>(fp, right, point, 2));
-        });
+        };
+    });
     for (int row = 0; row < 3; ++row)
         for (int col = 0; col < 3; ++col)
             output->set_elem(row, col, values[row][col]);
@@ -1591,7 +1622,10 @@ template <class Point>
 static void ivp_matrix_transform_position(const IVP_U_Matrix *matrix,
     const Point *input, IVP_U_Point *output)
 {
-    const IVP_X87_Vector<double> result = ivp_x87_evaluate<IVP_X87_Vector<double> >("position", [&](auto &fp, IVP_X87_Vector<double> &out) {
+    const double *const rows[3] = {matrix->get_row(0), matrix->get_row(1), matrix->get_row(2)};
+    const double local[3] = {input->k[0], input->k[1], input->k[2]};
+    const IVP_X87_Vector<double> result = ivp_x87_evaluate_lanes<IVP_X87_Vector<double> >("position",
+        IVP_X87_LANES_CALL(ivp_x87_position_lanes(rows, matrix->vv.k, local, true, out.k)), [&](auto &fp, IVP_X87_Vector<double> &out) {
         const auto x = fp.load(input->k[0]), y = fp.load(input->k[1]), z = fp.load(input->k[2]);
         const auto product = [&](int row, int col, const auto &factor) { return fp.multiply(fp.load(matrix->get_elem(row, col)), factor); };
         // The product is added to the previously accumulated sum; the sums of row 0 and the first two of row 1 are doubles.
@@ -1611,11 +1645,13 @@ template <bool Inverse>
 static void ivp_matrix_transform_direction(const IVP_U_Matrix3 *matrix,
     const IVP_U_Float_Point *input, IVP_U_Float_Point *output)
 {
-    const IVP_X87_Vector<float> result = ivp_x87_evaluate<IVP_X87_Vector<float> >("direction", [&](auto &fp, IVP_X87_Vector<float> &out) {
+    const double *const rows[3] = {matrix->get_row(0), matrix->get_row(1), matrix->get_row(2)};
+    const IVP_X87_Vector<float> result = ivp_x87_evaluate_lanes<IVP_X87_Vector<float> >("direction",
+        IVP_X87_LANES_CALL(ivp_x87_direction_lanes(rows, Inverse, input->k, out.k)), [&](auto &fp, IVP_X87_Vector<float> &out) {
         const decltype(fp.load(input->k[0])) point[3] = {fp.load(input->k[0]), fp.load(input->k[1]), fp.load(input->k[2])};
         out.k[0] = fp.store_float(ivp_matrix_projection<Inverse, 1, 2, 0>(fp, matrix, point, 0));
         out.k[1] = fp.store_float(ivp_matrix_projection<Inverse, 0, 1, 2>(fp, matrix, point, 1));
-        out.k[2] = fp.store_float(fp.round_double(ivp_matrix_projection<Inverse, 0, 1, 2>(fp, matrix, point, 2)));
+        out.k[2] = fp.store_float(ivp_x87_within_double(fp, ivp_matrix_projection<Inverse, 0, 1, 2>(fp, matrix, point, 2)));
     });
     for (int axis = 0; axis < 3; ++axis)
         output->k[axis] = result.k[axis];
@@ -1625,7 +1661,9 @@ static void ivp_matrix_transform_direction(const IVP_U_Matrix3 *matrix,
 template <bool Inverse>
 static void ivp_matrix_transform_direction(const IVP_U_Matrix3 *matrix, const IVP_U_Point *input, IVP_U_Point *output)
 {
-    const IVP_X87_Vector<double> result = ivp_x87_evaluate<IVP_X87_Vector<double> >("double direction", [&](auto &fp, IVP_X87_Vector<double> &out) {
+    const double *const rows[3] = {matrix->get_row(0), matrix->get_row(1), matrix->get_row(2)};
+    const IVP_X87_Vector<double> result = ivp_x87_evaluate_lanes<IVP_X87_Vector<double> >("double direction",
+        IVP_X87_LANES_CALL(ivp_x87_direction_lanes(rows, Inverse, input->k, out.k)), [&](auto &fp, IVP_X87_Vector<double> &out) {
         const decltype(fp.load(input->k[0])) point[3] = {fp.load(input->k[0]), fp.load(input->k[1]), fp.load(input->k[2])};
         out.k[0] = fp.store_double(ivp_matrix_projection<Inverse, 2, 1, 0>(fp, matrix, point, 0));
         out.k[1] = fp.store_double(ivp_matrix_projection<Inverse, 0, 2, 1>(fp, matrix, point, 1));
@@ -1641,14 +1679,7 @@ template <class In, class Out>
 static void ivp_matrix_inverse_position(const char *place, const IVP_U_Matrix *matrix, const In *input, Out *output)
 {
     typedef typename std::remove_reference<decltype(output->k[0])>::type T;
-    const IVP_X87_Vector<T> result = ivp_x87_evaluate<IVP_X87_Vector<T> >(place, [&](auto &fp, IVP_X87_Vector<T> &out) {
-        const decltype(fp.subtract(fp.load(input->k[0]), fp.load(matrix->vv.k[0]))) translated[3] = {
-            fp.subtract(fp.load(input->k[0]), fp.load(matrix->vv.k[0])),
-            fp.subtract(fp.load(input->k[1]), fp.load(matrix->vv.k[1])),
-            fp.subtract(fp.load(input->k[2]), fp.load(matrix->vv.k[2]))};
-        for (int axis = 0; axis < 3; ++axis)
-            ivp_x87_store(fp, ivp_matrix_projection<true, 2, 1, 0>(fp, matrix, translated, axis), &out.k[axis]);
-    });
+    const IVP_X87_Vector<T> result = ivp_x87_inverse_position<T>(place, matrix->get_row(0), matrix->get_row(1), matrix->get_row(2), matrix->vv.k, input->k);
     for (int axis = 0; axis < 3; ++axis)
         output->k[axis] = result.k[axis];
 }
@@ -1668,17 +1699,19 @@ void IVP_U_Matrix3::mimult3(const IVP_U_Matrix3 *mb, IVP_U_Matrix3 *m_out) const
 #if IVP_ENABLE_X87_EMULATION && !defined(IVP_NO_DOUBLE)
     // RVA 0x0EFE0: out = this^T * mb with a = column r of this: columns 0 and 2 as (b0c*a0 + b2c*a2) + b1c*a1,
     // column 1 as (b01*a0 + b11*a1) + b21*a2
-    IVP_DOUBLE out[3][3];
+    IVP_DOUBLE out[3][3], factors[3][3];
     for (int r = 0; r < 3; ++r)
-    {
-        ivp_matrix_product_row(out[r], [&](auto &fp, IVP_X87_Vector<double> &result) {
+        for (int k = 0; k < 3; ++k)
+            factors[r][k] = get_elem(k, r);
+    ivp_matrix_product_rows<false>(factors, mb, out, [&](int r) {
+        return [=](auto &fp, IVP_X87_Vector<double> &result) {
             const auto a0 = fp.load(get_elem(0, r)), a1 = fp.load(get_elem(1, r)), a2 = fp.load(get_elem(2, r));
             const auto b = [&](int row, int col) { return fp.load(mb->get_elem(row, col)); };
             result.k[0] = fp.store_double(ivp_x87_dot3(fp, b(0, 0), a0, b(2, 0), a2, b(1, 0), a1));
             result.k[1] = fp.store_double(ivp_x87_dot3(fp, b(0, 1), a0, b(1, 1), a1, b(2, 1), a2));
             result.k[2] = fp.store_double(ivp_x87_dot3(fp, b(0, 2), a0, b(2, 2), a2, b(1, 2), a1));
-        });
-    }
+        };
+    });
     for (int r = 0; r < 3; ++r)
         for (int c = 0; c < 3; ++c)
             m_out->set_elem(r, c, out[r][c]);
