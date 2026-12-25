@@ -18,7 +18,7 @@ IVP_FLOAT IVP_Mindist_Minimize_Solver::calc_contact_center_projection(const IVP_
     const IVP_U_Point *b, const IVP_U_Float_Point *normal)
 {
 #if IVP_ENABLE_X87_EMULATION
-    return ivp_x87_evaluate<float>("contact center projection", [&](auto &fp, float &out) {
+    return ivp_x87_evaluate_quick<float>("contact center projection", [&](auto &fp, float &out) {
         const auto difference = [&](int i) { return fp.subtract(fp.load(a->k[i]), fp.load(b->k[i])); };
         out = fp.store_float(fp.add(fp.add(fp.multiply(difference(1), fp.load(normal->k[1])),
             fp.multiply(difference(2), fp.load(normal->k[2]))), fp.multiply(difference(0), fp.load(normal->k[0]))));
@@ -175,7 +175,7 @@ static IVP_FLOAT ivp_pf_signed_distance(const IVP_U_Point *normal,
                                         const IVP_U_Float_Point *face_point)
 {
 #if IVP_ENABLE_X87_EMULATION
-    return ivp_x87_evaluate<float>("signed distance", [&](auto &fp, float &out) {
+    return ivp_x87_evaluate_quick<float>("signed distance", [&](auto &fp, float &out) {
         const auto x = fp.load(normal->k[0]), y = fp.load(normal->k[1]), z = fp.load(normal->k[2]);
         out = fp.store_float(fp.subtract(
             ivp_x87_dot3(fp, z, fp.load(point->k[2]), x, fp.load(point->k[0]), y, fp.load(point->k[1])),
@@ -492,7 +492,7 @@ static bool ivp_kk_better_gradient(const IVP_U_Point *edge, const IVP_U_Point *h
         double gradient;
         int64_t better;
     };
-    const Better found = ivp_x87_evaluate<Better>("edge-edge gradient", [&](auto &fp, Better &result) {
+    const Better found = ivp_x87_evaluate_quick<Better>("edge-edge gradient", [&](auto &fp, Better &result) {
         const auto delta = fp.add(fp.add(
             fp.multiply(fp.load(edge->k[1]), fp.load(hesse->k[1])),
             fp.multiply(fp.load(edge->k[2]), fp.load(hesse->k[2]))),
@@ -1004,7 +1004,7 @@ IVP_MRC_TYPE IVP_Mindist_Minimize_Solver::p_minimize_PP(const IVP_Compact_Edge *
                 double scaled;
                 int64_t greater;
             };
-            const Step step = ivp_x87_evaluate<Step>("mindist walk: edge", [&](auto &fp, Step &result) {
+            const Step step = ivp_x87_evaluate_quick<Step>("mindist walk: edge", [&](auto &fp, Step &result) {
                 const auto grad_extended = fp.subtract(fp.add(fp.add(
                     fp.multiply(fp.load(tp_next_os->k[0]), fp.load(Pm_P_Pmos.k[0])),
                     fp.multiply(fp.load(tp_next_os->k[1]), fp.load(Pm_P_Pmos.k[1]))),
@@ -1248,7 +1248,7 @@ IVP_MRC_TYPE IVP_Mindist_Minimize_Solver::p_minimize_Leave_BK(IVP_Cache_Ball *m_
         {
             float k[3], length;
         };
-        const Plane plane = ivp_x87_evaluate<Plane>("ball-edge plane", [&](auto &fp, Plane &out) {
+        const Plane plane = ivp_x87_evaluate_quick<Plane>("ball-edge plane", [&](auto &fp, Plane &out) {
             out.length = fp.store_float(fp.subtract(fp.multiply(fp.load(inv_len), fp.load(qdist)), fp.load(mindist->sum_extra_radius)));
             const auto f = fp.negate(fp.multiply(fp.load(inv_len), fp.load(iqK_len)));
             out.k[0] = fp.store_float(fp.multiply(fp.load(Lot2.k[0]), f));

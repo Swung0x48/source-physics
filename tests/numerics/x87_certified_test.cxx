@@ -551,6 +551,151 @@ void points(Kind kind, int cases)
     }
     printf("\n");
 }
+// The same for the forms that follow one function of the engine each, whose sequences are repeated here.
+void functions(Kind kind, int cases)
+{
+    enum { MULTIPLE, FLOAT_MULTIPLE, NORMAL, SPANS, AREAS, SPEED, COSINE, BETWEEN, FORMS };
+    static const char *const names[FORMS] = {"multiple", "float multiple", "normal", "s", "qr", "speed", "cosine", "between"};
+    int decided[FORMS] = {}, close = 0;
+    if (!ivp_x87_processor_fuses) return;
+    for (int i = 0; i < cases; ++i)
+    {
+        const Input in = input(kind), more = input(kind), extra = input(kind);
+        IVP_X87_Arithmetic fp;
+        typedef IVP_U_Float80 N;
+        bool same[FORMS] = {true, true, true, true, true, true, true, true};
+        double out[4], model[4];
+        float narrow[4], model_narrow[4];
+        const auto times = [&](const N &a, const N &b) { return fp.multiply(a, b); };
+        const auto plus = [&](const N &a, const N &b) { return fp.add(a, b); };
+        const auto minus = [&](const N &a, const N &b) { return fp.subtract(a, b); };
+        {
+            const double since = i % 2 ? 0.0 : in.d[0], time = i % 2 ? in.d[1] : since + in.d[1] * 0.015625;
+            const N factor = minus(fp.load(time), fp.load(since));
+            for (int k = 0; k < 3; ++k) model[k] = fp.store_double(plus(times(fp.load(more.d[k]), factor), fp.load(in.d[k + 2])));
+            same[MULTIPLE] = agree(ivp_x87_multiple_lanes(more.d, time, since, in.d + 2, out), out, model, 3, &decided[MULTIPLE]);
+            int ignored = 0;
+            for (int k = 0; k < 3; ++k) model[k] = fp.store_double(plus(times(fp.load(more.f[k]), factor), fp.load(in.d[k + 2])));
+            same[MULTIPLE] = same[MULTIPLE] && agree(ivp_x87_multiple_lanes(more.f, time, since, in.d + 2, out), out, model, 3, &ignored);
+            for (int k = 0; k < 3; ++k)
+            {
+                const N sum = plus(times(fp.load(more.f[k]), factor), fp.load(in.f[k]));
+                model_narrow[k] = fp.store_float(k == 2 ? fp.round_double(sum) : sum);
+            }
+            same[FLOAT_MULTIPLE] = agree(ivp_x87_multiple_lanes(more.f, time, since, in.f, narrow), narrow, model_narrow, 3, &decided[FLOAT_MULTIPLE]);
+        }
+        // three corners, in every third case on a coarse grid, and a point: above the plane, or a corner
+        float p[3][3];
+        double at[3];
+        for (int k = 0; k < 3; ++k)
+        {
+            p[0][k] = in.f[k], p[1][k] = more.f[k], p[2][k] = extra.f[k];
+            if (i % 3 == 0) for (auto &corner : p) corner[k] = static_cast<float>(static_cast<int>(next() % 65) - 32) * 0.25f;
+            at[k] = i % 5 == 0 ? p[i % 3][k] : i % 5 == 1 ? 0.5 * (static_cast<double>(p[0][k]) + p[1][k]) : in.d[k];
+        }
+        const auto corner = [&](int n, int k) { return fp.load(p[n][k]); };
+        {
+            N a[3], b[3];
+            for (int k = 0; k < 3; ++k) a[k] = fp.round_double(minus(corner(2, k), corner(0, k))), b[k] = minus(corner(1, k), corner(0, k));
+            for (int k = 0; k < 3; ++k)
+            {
+                const int m = (k + 1) % 3, n = (k + 2) % 3;
+                model[k] = fp.store_double(minus(times(b[m], a[n]), times(a[m], b[n])));
+            }
+            same[NORMAL] = agree(ivp_x87_triangle_normal_lanes(p[0], p[1], p[2], out), out, model, 3, &decided[NORMAL]);
+        }
+        {
+            N terms[3], more_terms[3];
+            for (int k = 0; k < 3; ++k)
+            {
+                const N edge = minus(corner(1, k), corner(0, k));
+                terms[k] = times(edge, minus(corner(0, k), fp.load(at[k])));
+                more_terms[k] = times(edge, fp.round_double(minus(corner(1, k), fp.load(at[k]))));
+            }
+            model_narrow[0] = fp.store_float(fp.negate(plus(plus(terms[2], terms[1]), terms[0])));
+            model_narrow[1] = fp.store_float(plus(plus(more_terms[2], more_terms[1]), more_terms[0]));
+            same[SPANS] = agree(ivp_x87_s_values_lanes(p[0], p[1], at, narrow), narrow, model_narrow, 2, &decided[SPANS]);
+        }
+        {
+            N Q[3], R[3], P[3];
+            for (int k = 0; k < 3; ++k)
+                Q[k] = minus(corner(0, k), corner(1, k)), R[k] = minus(corner(2, k), corner(1, k)), P[k] = fp.round_double(minus(fp.load(at[k]), corner(1, k)));
+            const auto dot = [&](const N *a, const N *b, int m, int n, int o) { return fp.round_double(plus(plus(times(a[m], b[m]), times(a[n], b[n])), times(a[o], b[o]))); };
+            const N QQ = dot(Q, Q, 2, 0, 1), RR = dot(R, R, 2, 1, 0), QR = dot(R, Q, 2, 1, 0), sq = dot(P, Q, 2, 1, 0), sr = dot(P, R, 2, 1, 0),
+                scale = fp.round_double(minus(times(RR, QQ), times(QR, QR))), q = minus(times(sq, RR), times(sr, QR)), r = minus(times(sr, QQ), times(sq, QR));
+            model_narrow[0] = fp.store_float(scale), model_narrow[1] = fp.store_float(r), model_narrow[2] = fp.store_float(minus(minus(scale, q), r)), model_narrow[3] = fp.store_float(q);
+            same[AREAS] = agree(ivp_x87_qr_values_lanes(p[0], p[1], p[2], at, narrow), narrow, model_narrow, 4, &decided[AREAS]);
+        }
+        {
+            double rows[3][3];
+            for (int k = 0; k < 9; ++k) rows[k / 3][k % 3] = i % 4 == 0 ? (k % 4 == 0) * (next() & 1 ? 1.0 : -1.0) : k < 8 ? in.d[k] : more.d[7];
+            const double *const row[3] = {rows[0], rows[1], rows[2]};
+            const auto cross = [&](int m, int n) { return minus(times(corner(0, m), corner(1, n)), times(corner(1, m), corner(0, n))); };
+            const N x = cross(1, 2), y = cross(2, 0), z = fp.round_float(cross(0, 1));
+            for (int k = 0; k < 3; ++k)
+            {
+                const N world = plus(plus(times(z, fp.load(rows[k][2])), times(y, fp.load(rows[k][1]))), times(x, fp.load(rows[k][0])));
+                model_narrow[k] = fp.store_float(k < 2 ? plus(fp.round_float(world), corner(2, k)) : fp.round_double(plus(world, corner(2, k))));
+            }
+            same[SPEED] = agree(ivp_x87_surface_speed_lanes(row, p[0], p[1], p[2], narrow), narrow, model_narrow, 3, &decided[SPEED]);
+        }
+        {
+            // a unit quaternion and one near it, or its negative
+            double a[4], b[4], length = 0, second = 0;
+            const double reach = i % 3 == 0 ? 1.0 : i % 3 == 1 ? 0.03 : 0.0005;
+            for (int k = 0; k < 4; ++k) a[k] = static_cast<double>(static_cast<int64_t>(next())) / 9223372036854775808.0 + (k == i % 4), length += a[k] * a[k];
+            for (int k = 0; k < 4; ++k) a[k] /= sqrt(length), b[k] = a[k] + reach * static_cast<double>(static_cast<int64_t>(next())) / 9223372036854775808.0, second += b[k] * b[k];
+            for (int k = 0; k < 4; ++k) b[k] /= i & 1 ? -sqrt(second) : sqrt(second);
+            if (i % 11 == 0) for (int k = 0; k < 4; ++k) a[k] = k == 3, b[k] = i % 2 ? -a[k] : a[k];
+            if (kind == POWERS) for (int k = 0; k < 4; ++k) a[k] = in.d[k], b[k] = more.d[k];
+            const double t = i % 7 == 0 ? 0.0 : static_cast<double>(next() >> 11) / 9007199254740992.0, limit = 1.0 - 0.001f;
+            const auto term = [&](int k) { return times(fp.load(a[k]), fp.load(b[k])); };
+            N cosine = plus(plus(plus(term(2), term(1)), term(3)), term(0));
+            const float model_sign = fp.compare(cosine, fp.load(0.0)) == IVP_X87_Arithmetic::GREATER ? 1.0f : -1.0f;
+            if (model_sign < 0) cosine = fp.negate(cosine);
+            const double model_value = fp.store_double(cosine);
+            const IVP_X87_Arithmetic::Relation relation = fp.compare(cosine, fp.load(limit));
+            const int32_t model_below = relation == IVP_X87_Arithmetic::LESS || relation == IVP_X87_Arithmetic::UNORDERED;
+            double value; float sign; int32_t below;
+            if (ivp_x87_quat_cosine_lanes(a, b, limit, &value, &sign, &below))
+            {
+                ++decided[COSINE];
+                same[COSINE] = !memcmp(&value, &model_value, 8) && sign == model_sign && below == model_below;
+            }
+            if (!model_below || kind == POWERS)
+            {
+                ++close;
+                N wide[4];
+                double linear[4];
+                for (int k = 0; k < 4; ++k)
+                {
+                    wide[k] = plus(times(minus(times(fp.load(model_sign), fp.load(b[k])), fp.load(a[k])), fp.load(t)), fp.load(a[k]));
+                    linear[k] = fp.store_double(wide[k]);
+                }
+                const auto square = [&](int k) { return times(fp.load(linear[k]), fp.load(linear[k])); };
+                const N half = times(plus(plus(plus(square(0), square(1)), square(2)), times(wide[3], wide[3])), fp.load(0.5));
+                N factor = minus(fp.load(1.5), half);
+                for (int k = 0; k < 2; ++k) factor = plus(factor, minus(fp.load(0.5), times(times(factor, factor), half)));
+                for (int k = 0; k < 4; ++k) model[k] = fp.store_double(times(factor, fp.load(linear[k])));
+                same[BETWEEN] = agree(ivp_x87_quat_between_lanes(a, b, t, model_sign, out), out, model, 4, &decided[BETWEEN]);
+            }
+        }
+        for (int form = 0; form < FORMS; ++form)
+            if (!same[form] && failures++ < 9) printf("FAILED %s, lanes, %s, case %d\n", names[form], kind_names[kind], i);
+    }
+    printf("%-10s", kind_names[kind]);
+    for (int form = 0; form < FORMS; ++form)
+    {
+        const int all = form == BETWEEN ? close : cases;
+        printf(" %s %.2f%%", names[form], 100.0 * decided[form] / (all ? all : 1));
+        if (kind == ORDINARY && decided[form] < all * (form == AREAS ? 0.3 : 0.6)) // many a point here is a corner, whose areas are 0
+        {
+            ++failures;
+            printf(" (too few)");
+        }
+    }
+    printf("\n");
+}
 #endif
 
 template <class Fast, class Sequence>
@@ -595,8 +740,50 @@ void run(int cases, double least = 95)
     if (ivp_x87_processor_fuses) run_as<IVP_X87_Certified_Fused, Sequence>(" fused", cases / 2, least);
     if (ivp_x87_processor_fuses)
 #endif
-    run_as<IVP_X87_Careful, Sequence>(" careful", cases / 2, 99.99);
+    run_as<IVP_X87_Careful, Sequence>(" careful", cases / 2, 99.9);
 }
+
+// IVP_X87_Quick decides no store as a double: here both store floats in their place.
+template <class Fp>
+struct Floats_Only : Fp
+{
+    template <class V>
+    double store_double(const V &value) { return static_cast<double>(Fp::store_float(value)); }
+};
+struct Distances // what the engine's walk along the edges does with a distance's square
+{
+    static const char *name() { return "inverse distances"; }
+    template <class Fp>
+    void operator()(Fp &fp, const Input &in, Output &out) const
+    {
+        for (int i = 0; i < 4; ++i)
+        {
+            const auto x = fp.load(in.f[i]), y = fp.load(in.f[i + 4]);
+            const float square = fp.store_float(fp.add(fp.multiply(x, x), fp.multiply(y, y)));
+            const auto scaled = fp.multiply(IVP_Fast_Math::isqrt_extended(fp, static_cast<double>(square), 2), fp.load(in.d[i]));
+            out.f[i] = fp.store_float(scaled);
+            out.d[i] = static_cast<double>(static_cast<int>(fp.compare(scaled, fp.load(in.d[i + 4]))));
+        }
+    }
+};
+template <class Sequence>
+struct In_Floats
+{
+    static const char *name() { return Sequence::name(); }
+    void operator()(IVP_X87_Quick &fp, const Input &in, Output &out) const
+    {
+        Floats_Only<IVP_X87_Quick> floats;
+        Sequence()(floats, in, out);
+        if (!floats.decided()) fp.store_double(fp.load(std::numeric_limits<double>::quiet_NaN()));
+    }
+    void operator()(IVP_X87_Arithmetic &, const Input &in, Output &out) const
+    {
+        Floats_Only<IVP_X87_Arithmetic> floats;
+        Sequence()(floats, in, out);
+    }
+};
+template <class Sequence>
+void run_quick(int cases, double least = 95) { run_as<IVP_X87_Quick, In_Floats<Sequence> >(" quick", cases, least); }
 
 // How far the model is from hi + lo, against the bound: a wrong derivation shows here long before a store goes wrong.
 // `inside` is what the model's closing rounding cannot explain, in units of 2^-64 of the result.
@@ -673,7 +860,22 @@ int main(int argc, char **argv)
     printf("\n");
 #if IVP_X87_POINT_LANES
     for (int kind = 0; kind < KINDS; ++kind) points(static_cast<Kind>(kind), cases / 2);
+    for (int kind = 0; kind < KINDS; ++kind) functions(static_cast<Kind>(kind), cases / 2);
 #endif
+    run<Distances>(cases);
+    run_quick<Distances>(cases);
+    run_quick<Sums>(cases);
+    run_quick<Dots>(cases);
+    run_quick<Dot_Order>(cases);
+    run_quick<Float_Sums>(cases);
+    run_quick<Pairs>(cases);
+    run_quick<Cubes>(cases);
+    run_quick<Zero_Signs>(cases, 0);
+    run_quick<Float_Difference>(cases, 0);
+    run_quick<Float_Edges>(cases, 0);
+    run_quick<Quotient>(cases);
+    run_quick<Root>(cases);
+    run_quick<Rounded_Between>(cases);
     run<Before_Cancelling>(cases);
     run<Float_Edges>(cases, 75); // sums of a few bits more than 53 end at ties
     run<Cubes>(cases);

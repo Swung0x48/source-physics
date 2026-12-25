@@ -27,7 +27,7 @@ static void contact_normal_cross(const IVP_U_Matrix *matrix,
     IVP_U_Float_Point *cross, bool second_core)
 {
 #if IVP_ENABLE_X87_EMULATION
-    const IVP_X87_Vector<float> result = ivp_x87_evaluate<IVP_X87_Vector<float> >("normal cross point", [&](auto &fp, IVP_X87_Vector<float> &out) {
+    const IVP_X87_Vector<float> result = ivp_x87_evaluate_quick<IVP_X87_Vector<float> >("normal cross point", [&](auto &fp, IVP_X87_Vector<float> &out) {
         const int first = second_core ? 0 : 2, last = second_core ? 2 : 0;
         const auto element = [&](int row, int col) { return fp.load(matrix->get_elem(row, col)); };
         const auto vx = fp.load(normal->k[0]), vy = fp.load(normal->k[1]), vz = fp.load(normal->k[2]);
@@ -60,7 +60,7 @@ static void contact_normal_cross(const IVP_U_Matrix *matrix,
 static void contact_point_to_core(const IVP_U_Matrix *m, const IVP_U_Point *point_ws,
     IVP_U_Float_Point *point_cs, bool second_core)
 {
-    const IVP_X87_Vector<float> result = ivp_x87_evaluate<IVP_X87_Vector<float> >("contact point to core", [&](auto &fp, IVP_X87_Vector<float> &out) {
+    const IVP_X87_Vector<float> result = ivp_x87_evaluate_quick<IVP_X87_Vector<float> >("contact point to core", [&](auto &fp, IVP_X87_Vector<float> &out) {
         const auto x = fp.subtract(fp.load(point_ws->k[0]), fp.load(m->vv.k[0]));
         const auto y = fp.subtract(fp.load(point_ws->k[1]), fp.load(m->vv.k[1]));
         const auto z = fp.subtract(fp.load(point_ws->k[2]), fp.load(m->vv.k[2]));
@@ -713,7 +713,7 @@ void IVP_Contact_Point::recalc_friction_s_vals()
         {
             float k[2];
         };
-        const Spans spans = ivp_x87_evaluate<Spans>("friction spans", [&](auto &fp, Spans &out) {
+        const Spans spans = ivp_x87_evaluate_quick<Spans>("friction spans", [&](auto &fp, Spans &out) {
             const auto dt = fp.round_double(fp.subtract(fp.load(ctime.get_seconds()), fp.load(this->last_time_of_recalc_friction_s_vals.get_seconds())));
             for (int i = 0; i < 2; i++)
             {

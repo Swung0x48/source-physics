@@ -147,17 +147,21 @@ public:
     }
 #if IVP_X87_CERTIFICATES
     template <bool Fused, class V>
-    static IVP_X87_Pair isqrt_extended(IVP_X87_Certified_As<Fused> &fp, const V &square, int resolution_steps)
+    static IVP_X87_FORCEINLINE IVP_X87_Pair isqrt_extended(IVP_X87_Certified_As<Fused> &fp, const V &square, int resolution_steps)
+    {
+        return fp.inverse_root(square, resolution_steps);
+    }
+    static IVP_X87_FORCEINLINE IVP_X87_Near isqrt_extended(IVP_X87_Quick &fp, double square, int resolution_steps)
     {
         return fp.inverse_root(square, resolution_steps);
     }
     template <bool Fused>
-    static IVP_X87_Value isqrt_extended(IVP_X87_Careful_As<Fused> &fp, const IVP_X87_Value &square, int resolution_steps)
+    static IVP_X87_FORCEINLINE IVP_X87_Value isqrt_extended(IVP_X87_Careful_As<Fused> &fp, const IVP_X87_Value &square, int resolution_steps)
     {
         return isqrt_steps(fp, square, resolution_steps);
     }
     template <bool Fused>
-    static IVP_X87_Value isqrt_extended(IVP_X87_Careful_As<Fused> &fp, double square, int resolution_steps)
+    static IVP_X87_FORCEINLINE IVP_X87_Value isqrt_extended(IVP_X87_Careful_As<Fused> &fp, double square, int resolution_steps)
     {
         return isqrt_steps(fp, fp.load(square), resolution_steps);
     }

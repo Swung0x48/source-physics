@@ -603,6 +603,114 @@ public:
     }
 };
 
+// The arithmetic for sequences that store floats and compare: the model's value is within `error` of the double hi, which is
+// all that they mostly need. Every operation costs its own rounding, 2^-53 of its result, and the model's 2^-64. A store as
+// a double is decided only for what is exact; ivp_x87_evaluate_quick goes on to IVP_X87_Certified if anything is undecided.
+struct IVP_X87_Near
+{
+    double hi, error;
+};
+class IVP_X87_Quick
+{
+    typedef IVP_X87_Near Near;
+    typedef IVP_X87_Arithmetic::Relation Relation;
+    unsigned undecided = 0;
+
+    static IVP_X87_FORCEINLINE double magnitude(double value) { return value < 0 ? -value : value; }
+    static IVP_X87_FORCEINLINE Near reached(double hi, double error)
+    {
+        const Near result = {hi, error + magnitude(hi) * (1.001 / 9007199254740992.0)};
+        return result;
+    }
+
+    // a result that is not a true zero, and whose rounding or error may have been lost below the normal numbers
+    IVP_X87_FORCEINLINE void below_normal(double value, unsigned real) { undecided |= static_cast<unsigned>(magnitude(value) < 1e-290) & real; }
+
+public:
+    IVP_X87_FORCEINLINE bool decided() const { return undecided == 0; }
+
+    IVP_X87_FORCEINLINE Near load(float value) { return load_exactly(value); }
+    IVP_X87_FORCEINLINE Near load(int32_t value) { return load_exactly(value); }
+    IVP_X87_FORCEINLINE Near load(double value) // 0, or 2^-190 ... below 2^121, as in IVP_X87_Certified
+    {
+        const double size = magnitude(value);
+        undecided |= static_cast<unsigned>(!(size < 2.6584559915698317e36)) | (static_cast<unsigned>(size < 6.372367644529809e-58) & static_cast<unsigned>(size != 0));
+        return load_exactly(value);
+    }
+    IVP_X87_FORCEINLINE Near add(const Near &a, const Near &b) { return reached(a.hi + b.hi, a.error + b.error); }
+    IVP_X87_FORCEINLINE Near subtract(const Near &a, const Near &b) { return reached(a.hi - b.hi, a.error + b.error); }
+    IVP_X87_FORCEINLINE Near negate(const Near &a)
+    {
+        const Near result = {-a.hi, a.error};
+        return result;
+    }
+    IVP_X87_FORCEINLINE Near absolute(const Near &a)
+    {
+        const Near result = {magnitude(a.hi), a.error};
+        return result;
+    }
+    IVP_X87_FORCEINLINE Near multiply(const Near &a, const Near &b)
+    {
+        const double product = a.hi * b.hi;
+        below_normal(product, (static_cast<unsigned>(a.hi != 0) | static_cast<unsigned>(a.error != 0)) & (static_cast<unsigned>(b.hi != 0) | static_cast<unsigned>(b.error != 0)));
+        return reached(product, (magnitude(a.hi) + a.error) * b.error + magnitude(b.hi) * a.error);
+    }
+    IVP_X87_FORCEINLINE Near divide(const Near &a, const Near &b)
+    {
+        const double quotient = a.hi / b.hi, size = magnitude(b.hi);
+        undecided |= static_cast<unsigned>(!(size > b.error * 1048576.0));
+        below_normal(quotient, static_cast<unsigned>(a.hi != 0) | static_cast<unsigned>(a.error != 0));
+        return reached(quotient, (a.error + magnitude(quotient) * b.error) / size * (1.0 + 1.0 / 65536.0));
+    }
+    // |sqrt(v) - sqrt(hi)| <= |v - hi| / sqrt(hi)
+    IVP_X87_FORCEINLINE Near square_root(const Near &a)
+    {
+        const double root = sqrt(a.hi);
+        undecided |= static_cast<unsigned>(!(a.hi > a.error * 1048576.0));
+        return reached(root, a.error / root);
+    }
+    // IVP_X87_Certified::inverse_root for a square that is a double: there the iteration ends within 2^-55 of the inverse root.
+    IVP_X87_FORCEINLINE Near inverse_root(double square, int resolution_steps)
+    {
+        undecided |= static_cast<unsigned>(!(square > 0 && square < 1e300)) | static_cast<unsigned>(resolution_steps < 2);
+        const double inverse = 1.0 / sqrt(square);
+        const Near result = {inverse, inverse * (1.0 / 2251799813685248.0)}; // 2^-51: a root and a quotient, and the model's
+        return result;
+    }
+
+    IVP_X87_FORCEINLINE double store_double(const Near &a)
+    {
+        undecided |= static_cast<unsigned>(!(a.error == 0)) | static_cast<unsigned>(a.hi != a.hi);
+        return a.hi;
+    }
+    // Rounding is monotonic, as in IVP_X87_Certified.
+    IVP_X87_FORCEINLINE float store_float(const Near &a)
+    {
+        const double slack = a.error * (1.0 + 1.0 / 1048576.0) + (a.error == 0 ? 0 : magnitude(a.hi) * (1.0 / 4503599627370496.0));
+        const float low = static_cast<float>(a.hi - slack), high = static_cast<float>(a.hi + slack);
+        undecided |= static_cast<unsigned>(!(low == high)) | static_cast<unsigned>(!(magnitude(a.hi) >= slack));
+        return static_cast<float>(a.hi);
+    }
+    // the model's double is within 2^-53 of its value
+    IVP_X87_FORCEINLINE Near round_double(const Near &a) { return a.error == 0 ? a : reached(a.hi, a.error * (1.0 + 1.0 / 1048576.0)); }
+    IVP_X87_FORCEINLINE Near round_float(const Near &a) { return load_exactly(store_float(a)); }
+    IVP_X87_FORCEINLINE Relation compare(const Near &a, const Near &b)
+    {
+        const double difference = a.hi - b.hi, reach = (a.error + b.error) * (1.0 + 1.0 / 1048576.0);
+        if (difference > reach) return IVP_X87_Arithmetic::GREATER;
+        if (difference < -reach) return IVP_X87_Arithmetic::LESS;
+        undecided |= static_cast<unsigned>(!(difference == 0 && reach == 0));
+        return IVP_X87_Arithmetic::EQUAL;
+    }
+
+private:
+    static IVP_X87_FORCEINLINE Near load_exactly(double value)
+    {
+        const Near result = {value, 0};
+        return result;
+    }
+};
+
 // A value of the model: hi + lo exactly, lo being a multiple of the last of its 64 bits and at most half a unit of hi.
 struct IVP_X87_Value
 {
@@ -858,6 +966,12 @@ struct IVP_X87_Wide<IVP_X87_Certified_As<Fused> >
     typedef IVP_X87_Pair type;
     static IVP_X87_FORCEINLINE type from(double value) { return IVP_X87_Certified_As<Fused>::pair(value); }
 };
+template <>
+struct IVP_X87_Wide<IVP_X87_Quick>
+{
+    typedef IVP_X87_Near type;
+    static IVP_X87_FORCEINLINE type from(const IVP_X87_Near &value) { return value; }
+};
 template <bool Fused>
 struct IVP_X87_Wide<IVP_X87_Careful_As<Fused> >
 {
@@ -1025,6 +1139,28 @@ IVP_X87_FORCEINLINE Result ivp_x87_evaluate(const char *place, const Sequence &s
     return ivp_x87_evaluate_model<Result>(sequence);
 }
 
+// ivp_x87_evaluate for a sequence that stores floats, or mostly ends at a comparison.
+#if IVP_X87_CERTIFICATES
+template <class Result, class Sequence>
+IVP_X87_NOINLINE Result ivp_x87_evaluate_after_quick(const char *place, const Sequence &sequence) { return ivp_x87_evaluate<Result>(place, sequence); }
+#endif
+template <class Result, class Sequence>
+IVP_X87_FORCEINLINE Result ivp_x87_evaluate_quick(const char *place, const Sequence &sequence)
+{
+#if IVP_X87_CERTIFICATES
+    if (IVP_X87_Control::is_extended_nearest())
+    {
+        Result result = Result();
+        IVP_X87_Quick fp;
+        sequence(fp, result);
+        if (!fp.decided()) return ivp_x87_evaluate_after_quick<Result>(place, sequence);
+        ivp_x87_certificate_seen<Result>(place, sequence, result, true);
+        return result;
+    }
+#endif
+    return ivp_x87_evaluate<Result>(place, sequence);
+}
+
 // to[i] = element(fp, common, i), stored as a double, for i = 0 ... size - 1 in this order; `common` is the extended value
 // that shared(fp) gives, the same for the whole row. Every element is decided, or left to the model, by itself.
 // element reads the row that it writes at most at i.
@@ -1066,6 +1202,16 @@ bool ivp_x87_inverse_position_lanes(const double *const rows[3], const double *o
 bool ivp_x87_position_lanes(const double *const rows[3], const double *origin, const double *point, bool first_sum, double *out);
 bool ivp_x87_cross_product_lanes(const double *a, const double *b, double *out);
 bool ivp_x87_quat_matrix_lanes(const double *quat, double out[3][3]);
+bool ivp_x87_quat_cosine_lanes(const double *from, const double *to, double limit, double *value, float *sign, int32_t *below);
+bool ivp_x87_quat_between_lanes(const double *from, const double *to, double time, float sign, double *out);
+bool ivp_x87_triangle_normal_lanes(const float *p0, const float *p1, const float *p2, double *out);
+bool ivp_x87_s_values_lanes(const float *p0, const float *p1, const double *point, float *out);
+bool ivp_x87_qr_values_lanes(const float *tp, const float *next, const float *prev, const double *point, float *out);
+bool ivp_x87_surface_speed_lanes(const double *const rows[3], const float *rotation, const float *point, const float *center, float *out);
+// by * (time - since) + start
+bool ivp_x87_multiple_lanes(const double *by, double time, double since, const double *start, double *out);
+bool ivp_x87_multiple_lanes(const float *by, double time, double since, const double *start, double *out);
+bool ivp_x87_multiple_lanes(const float *by, double time, double since, const float *start, float *out);
 // this one: a bit for every row
 unsigned ivp_x87_matrix_product_lanes(const double factors[3][3], const double *const rows[3], bool transposed, double out[3][3]);
 #endif

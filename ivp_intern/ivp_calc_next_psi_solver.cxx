@@ -225,7 +225,7 @@ void IVP_Calc_Next_PSI_Solver::calc_next_PSI_matrix(IVP_Event_Sim *event_sim, IV
 #if IVP_ENABLE_X87_EMULATION
     {
         // RVA 0x1E42A stores 0xE480's ST0 result straight as a float.
-        core->current_speed = ivp_x87_evaluate<float>("current speed", [&](auto &fp, float &out) {
+        core->current_speed = ivp_x87_evaluate_quick<float>("current speed", [&](auto &fp, float &out) {
             const auto x = fp.load(core->speed.k[0]), y = fp.load(core->speed.k[1]), z = fp.load(core->speed.k[2]);
             out = fp.store_float(fp.square_root(ivp_x87_dot3(fp, x, x, y, y, z, z)));
         });
@@ -244,7 +244,8 @@ void IVP_Calc_Next_PSI_Solver::calc_next_PSI_matrix(IVP_Event_Sim *event_sim, IV
 #if IVP_ENABLE_X87_EMULATION
         // RVA 0x1E5AE keeps d_last_time in ST; each coordinate is
         // fld float delta, fmul st(1), fadd double pos, fstp: rounded once.
-        const IVP_X87_Vector<double> position = ivp_x87_evaluate<IVP_X87_Vector<double> >("position step", [&](auto &fp, IVP_X87_Vector<double> &result) {
+        const IVP_X87_Vector<double> position = ivp_x87_evaluate_lanes<IVP_X87_Vector<double> >("position step",
+            IVP_X87_LANES_CALL(ivp_x87_multiple_lanes(core->delta_world_f_core_psis.k, core->environment->get_current_time().get_seconds(), core->time_of_last_psi.get_seconds(), core->pos_world_f_core_last_psi.k, out.k)), [&](auto &fp, IVP_X87_Vector<double> &result) {
             const auto d_last_time = fp.subtract(fp.load(core->environment->get_current_time().get_seconds()),
                                                  fp.load(core->time_of_last_psi.get_seconds()));
             for (int axis = 0; axis < 3; ++axis)

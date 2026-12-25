@@ -972,7 +972,7 @@ void IVP_Simulation_Unit::init_moving_core_for_psi(IVP_Core *core, const IVP_Tim
 // one fstp dword; only the sign bit of that float is used (fast-moving test).
 static float ivp_fast_moving_test(const IVP_U_Float_Point *speed)
 {
-    return ivp_x87_evaluate<float>("fast moving", [&](auto &fp, float &out) {
+    return ivp_x87_evaluate_quick<float>("fast moving", [&](auto &fp, float &out) {
         const auto x = fp.load(speed->k[0]), y = fp.load(speed->k[1]), z = fp.load(speed->k[2]);
         out = fp.store_float(fp.subtract(fp.load(IVP_DOUBLE(IVP_OBJECT_MOVING_FAST * IVP_OBJECT_MOVING_FAST)), ivp_x87_dot3(fp, x, x, y, y, z, z)));
     });

@@ -44,7 +44,7 @@ void IVP_Hull_Manager::increase_hull_by_x(IVP_Time t_now, IVP_FLOAT delta_time, 
     {
         float value, center, gradient, next;
     };
-    const Hull hull = ivp_x87_evaluate<Hull>("hull growth", [&](auto &fp, Hull &out) {
+    const Hull hull = ivp_x87_evaluate_quick<Hull>("hull growth", [&](auto &fp, Hull &out) {
         const auto dt = fp.subtract(fp.load(t_now.get_seconds()), fp.load(last_vpsi_time.get_seconds()));
         out.value = fp.store_float(fp.add(fp.multiply(dt, fp.load(gradient)), fp.load(hull_value_last_vpsi)));
         out.center = fp.store_float(fp.add(fp.multiply(dt, fp.load(center_gradient)), fp.load(hull_center_value_last_vpsi)));

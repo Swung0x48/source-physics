@@ -33,7 +33,8 @@ void IVP_Core::inline_calc_at_quaternion(IVP_Time current_time, IVP_U_Quat *quat
 void IVP_Core::inline_calc_at_position(IVP_Time current_time, IVP_U_Point *pos) const
 {
 #if IVP_ENABLE_X87_EMULATION
-    const IVP_X87_Vector<double> result = ivp_x87_evaluate<IVP_X87_Vector<double> >("position at a time", [&](auto &fp, IVP_X87_Vector<double> &out) {
+    const IVP_X87_Vector<double> result = ivp_x87_evaluate_lanes<IVP_X87_Vector<double> >("position at a time",
+        IVP_X87_LANES_CALL(ivp_x87_multiple_lanes(delta_world_f_core_psis.k, current_time.get_seconds(), time_of_last_psi.get_seconds(), pos_world_f_core_last_psi.k, out.k)), [&](auto &fp, IVP_X87_Vector<double> &out) {
         const auto d_time = fp.subtract(fp.load(current_time.get_seconds()), fp.load(time_of_last_psi.get_seconds()));
         for (int axis = 0; axis < 3; ++axis)
             out.k[axis] = fp.store_double(fp.add(ivp_x87_multiply_exactly(fp, fp.load(delta_world_f_core_psis.k[axis]), d_time),

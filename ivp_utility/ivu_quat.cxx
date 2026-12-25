@@ -469,7 +469,8 @@ void IVP_U_Quat::set_interpolate_smoothly(const IVP_U_Quat *from, const IVP_U_Qu
     int spherical=0;
 #if IVP_ENABLE_X87_EMULATION
     struct Cosine { IVP_DOUBLE value; IVP_FLOAT sign; int32_t spherical; };
-    const Cosine angle = ivp_x87_evaluate<Cosine>("interpolation cosine", [&](auto &fp, Cosine &result) {
+    const Cosine angle = ivp_x87_evaluate_lanes<Cosine>("interpolation cosine",
+        IVP_X87_LANES_CALL(ivp_x87_quat_cosine_lanes(&from->x, &to->x, 1.0 - 0.001f, &out.value, &out.sign, &out.spherical)), [&](auto &fp, Cosine &result) {
         auto cosine = fp.add(fp.add(fp.add(
             fp.multiply(fp.load(from->z), fp.load(to->z)),
             fp.multiply(fp.load(from->y), fp.load(to->y))),
@@ -530,7 +531,7 @@ void IVP_U_Quat::set_interpolate_smoothly(const IVP_U_Quat *from, const IVP_U_Qu
     else
     {
 #if IVP_ENABLE_X87_EMULATION
-        ivp_x87_evaluate<IVP_Quat_Scaled>("interpolation", [&](auto &fp, IVP_Quat_Scaled &result) {
+        ivp_x87_evaluate_lanes<IVP_Quat_Scaled>("interpolation", IVP_X87_LANES_CALL((out.done = 1, ivp_x87_quat_between_lanes(&from->x, &to->x, t, sign, &out.x))), [&](auto &fp, IVP_Quat_Scaled &result) {
             const auto time = fp.load(t);
             const auto direction = fp.load(sign);
             const auto between = [&](double start, double end) {

@@ -248,14 +248,18 @@ static IVP_X87_LANES_OP IVP_X87_Lanes lanes_zxy(IVP_X87_Lanes a) { return _mm256
 static IVP_X87_LANES_OP IVP_X87_Lane_Mask lanes_loaded_as(const double *, IVP_X87_Lanes a) { return lanes_loaded(a); }
 static IVP_X87_LANES_OP IVP_X87_Lane_Mask lanes_loaded_as(const float *, IVP_X87_Lanes) { return lanes_equal(lanes_all(0.0), lanes_all(0.0)); }
 
-static IVP_X87_LANES_OP void lanes_columns(const double *const rows[3], IVP_X87_Lanes column[3])
+static IVP_X87_LANES_OP void lanes_transpose(IVP_X87_Lanes row0, IVP_X87_Lanes row1, IVP_X87_Lanes row2, IVP_X87_Lanes column[3])
 {
-    const IVP_X87_Lanes row0 = lanes_three(rows[0]), row1 = lanes_three(rows[1]), row2 = lanes_three(rows[2]), none = lanes_all(0.0);
+    const IVP_X87_Lanes none = lanes_all(0.0);
     const IVP_X87_Lanes low01 = _mm256_unpacklo_pd(row0, row1), high01 = _mm256_unpackhi_pd(row0, row1),
         low2 = _mm256_unpacklo_pd(row2, none), high2 = _mm256_unpackhi_pd(row2, none);
     column[0] = _mm256_permute2f128_pd(low01, low2, 0x20);
     column[1] = _mm256_permute2f128_pd(high01, high2, 0x20);
     column[2] = _mm256_permute2f128_pd(low01, low2, 0x31);
+}
+static IVP_X87_LANES_OP void lanes_columns(const double *const rows[3], IVP_X87_Lanes column[3])
+{
+    lanes_transpose(lanes_three(rows[0]), lanes_three(rows[1]), lanes_three(rows[2]), column);
 }
 // A sum of three products, its low part and its bound, for whatever order the model adds them in: no partial sum is
 // larger than the products together.
@@ -273,8 +277,10 @@ static IVP_X87_LANES_OP IVP_X87_Lanes lanes_dot(const IVP_X87_Lanes a[3], const 
 // IVP_X87_Certified::store_float, with a store as a double before it covered too
 static IVP_X87_LANES_OP __m128 lanes_store_float(IVP_X87_Lanes hi, IVP_X87_Lanes lo, IVP_X87_Lanes error, IVP_X87_Lane_Mask *decided)
 {
-    const IVP_X87_Lanes size = lanes_abs(hi), slack = lanes_add(lanes_mul(lanes_add(lanes_abs(lo), error), lanes_all(1.0 + 1.0 / 1048576.0)),
-        lanes_mul(size, lanes_all(1.0 / 2251799813685248.0)));
+    // hi alone is the model's number, ties included, if there is nothing beside it
+    const IVP_X87_Lanes size = lanes_abs(hi), beside = lanes_add(lanes_abs(lo), error),
+        slack = _mm256_andnot_pd(lanes_equal(beside, lanes_all(0.0)),
+            lanes_add(lanes_mul(beside, lanes_all(1.0 + 1.0 / 1048576.0)), lanes_mul(size, lanes_all(1.0 / 2251799813685248.0))));
     const __m128 low = _mm256_cvtpd_ps(lanes_sub(hi, slack)), high = _mm256_cvtpd_ps(lanes_add(hi, slack));
     *decided = lanes_and(*decided, lanes_and(lanes_less_equal(slack, size),
         _mm256_castsi256_pd(_mm256_cvtepi32_epi64(_mm_castps_si128(_mm_cmpeq_ps(low, high))))));
@@ -434,17 +440,190 @@ IVP_X87_ROWS_TARGET bool ivp_x87_position_lanes(const double *const rows[3], con
     return lanes_finish(out, sum, lo, error, decided);
 }
 
-IVP_X87_ROWS_TARGET bool ivp_x87_cross_product_lanes(const double *a, const double *b, double *out)
+// a * b - c * d
+static IVP_X87_LANES_OP IVP_X87_Lanes lanes_products_difference(IVP_X87_Lanes a, IVP_X87_Lanes b, IVP_X87_Lanes c, IVP_X87_Lanes d, IVP_X87_Lanes *low, IVP_X87_Lanes *bound)
 {
-    const IVP_X87_Lanes first = lanes_three(a), second = lanes_three(b);
     IVP_X87_Lanes lo, error, minus_lo, minus_error, rest;
-    const IVP_X87_Lanes plus = lanes_multiply(lanes_yzx(first), lanes_zxy(second), &lo, &error),
-        minus = lanes_multiply(lanes_negate(lanes_zxy(first)), lanes_yzx(second), &minus_lo, &minus_error),
+    const IVP_X87_Lanes plus = lanes_multiply(a, b, &lo, &error), minus = lanes_multiply(lanes_negate(c), d, &minus_lo, &minus_error),
         difference = lanes_two_sum(plus, minus, &rest);
     lo = lanes_add(lo, minus_lo);
     error = lanes_add(error, minus_error);
     lanes_sum_rest(difference, rest, lo, error);
-    return lanes_finish(out, difference, lo, error, lanes_and(lanes_loaded(first), lanes_loaded(second)));
+    *low = lo;
+    *bound = error;
+    return difference;
+}
+static IVP_X87_LANES_OP IVP_X87_Lanes lanes_cross(IVP_X87_Lanes a, IVP_X87_Lanes b, IVP_X87_Lanes *low, IVP_X87_Lanes *bound)
+{
+    return lanes_products_difference(lanes_yzx(a), lanes_zxy(b), lanes_zxy(a), lanes_yzx(b), low, bound);
+}
+IVP_X87_ROWS_TARGET bool ivp_x87_cross_product_lanes(const double *a, const double *b, double *out)
+{
+    const IVP_X87_Lanes first = lanes_three(a), second = lanes_three(b);
+    IVP_X87_Lanes lo, error;
+    const IVP_X87_Lanes product = lanes_cross(first, second, &lo, &error);
+    return lanes_finish(out, product, lo, error, lanes_and(lanes_loaded(first), lanes_loaded(second)));
+}
+// a - b, if it is a double
+static IVP_X87_LANES_OP IVP_X87_Lanes lanes_exact_difference(IVP_X87_Lanes a, IVP_X87_Lanes b, IVP_X87_Lane_Mask *decided)
+{
+    IVP_X87_Lanes rest;
+    const IVP_X87_Lanes difference = lanes_two_sum(a, lanes_negate(b), &rest);
+    *decided = lanes_and(*decided, lanes_equal(rest, lanes_all(0.0)));
+    return difference;
+}
+// (p1 - p0) x (p2 - p0)
+IVP_X87_ROWS_TARGET bool ivp_x87_triangle_normal_lanes(const float *p0, const float *p1, const float *p2, double *out)
+{
+    const IVP_X87_Lanes from = lanes_three(p0);
+    IVP_X87_Lane_Mask decided = lanes_equal(from, from);
+    const IVP_X87_Lanes first = lanes_exact_difference(lanes_three(p1), from, &decided), second = lanes_exact_difference(lanes_three(p2), from, &decided);
+    IVP_X87_Lanes lo, error;
+    const IVP_X87_Lanes product = lanes_cross(first, second, &lo, &error);
+    return lanes_finish(out, product, lo, error, decided);
+}
+
+// by * (time - since) + start
+template <class By, class Start, class Out>
+static IVP_X87_LANES_OP bool lanes_multiple(const By *by, double time, double since, const Start *start, Out *out)
+{
+    const IVP_X87_Lanes from = lanes_three(by), to = lanes_three(start), now = lanes_all(time), then = lanes_all(since);
+    IVP_X87_Lane_Mask decided = lanes_and(lanes_and(lanes_loaded(now), lanes_loaded(then)), lanes_and(lanes_loaded_as(by, from), lanes_loaded_as(start, to)));
+    const IVP_X87_Lanes factor = lanes_exact_difference(now, then, &decided);
+    IVP_X87_Lanes lo, error, rest;
+    const IVP_X87_Lanes product = lanes_multiply(from, factor, &lo, &error), sum = lanes_two_sum(product, to, &rest);
+    lanes_sum_rest(sum, rest, lo, error);
+    return lanes_finish(out, sum, lo, error, decided);
+}
+IVP_X87_ROWS_TARGET bool ivp_x87_multiple_lanes(const double *by, double time, double since, const double *start, double *out)
+{
+    return lanes_multiple(by, time, since, start, out);
+}
+IVP_X87_ROWS_TARGET bool ivp_x87_multiple_lanes(const float *by, double time, double since, const double *start, double *out)
+{
+    return lanes_multiple(by, time, since, start, out);
+}
+IVP_X87_ROWS_TARGET bool ivp_x87_multiple_lanes(const float *by, double time, double since, const float *start, float *out)
+{
+    return lanes_multiple(by, time, since, start, out);
+}
+
+// IVP_Compact_Ledge_Solver::calc_unscaled_s_val_K_space: -(p1 - p0) * (p0 - point) and (p1 - p0) * (p1 - point), the
+// latter's offsets stored as doubles. The bound holds for every order of the sums, as in lanes_dot.
+IVP_X87_ROWS_TARGET bool ivp_x87_s_values_lanes(const float *p0, const float *p1, const double *point, float *out)
+{
+    const IVP_X87_Lanes start = lanes_three(p0), end = lanes_three(p1), at = lanes_three(point), minus = lanes_negate(at);
+    IVP_X87_Lane_Mask decided = lanes_loaded(at);
+    const IVP_X87_Lanes edge = lanes_exact_difference(end, start, &decided);
+    IVP_X87_Lanes start_lo, end_lo, rest0, rest1;
+    const IVP_X87_Lanes from_start = lanes_two_sum(start, minus, &start_lo), end_hi = lanes_two_sum(end, minus, &end_lo),
+        from_end = lanes_store(end_hi, end_lo, lanes_rounded(end_hi, end_lo, lanes_all(0.0)), &decided);
+    const IVP_X87_Lanes a = lanes_mul(edge, from_start), b = lanes_mul(edge, from_end),
+        a_lo = lanes_add(lanes_fms(edge, from_start, a), lanes_mul(edge, start_lo)), b_lo = lanes_fms(edge, from_end, b);
+    // the x, the y and the z of both in the lanes 0 and 1
+    const IVP_X87_Lanes x = _mm256_unpacklo_pd(a, b), y = _mm256_unpackhi_pd(a, b), z = _mm256_permute2f128_pd(x, x, 0x11),
+        x_lo = _mm256_unpacklo_pd(a_lo, b_lo), y_lo = _mm256_unpackhi_pd(a_lo, b_lo), z_lo = _mm256_permute2f128_pd(x_lo, x_lo, 0x11);
+    const IVP_X87_Lanes part = lanes_two_sum(z, y, &rest0), sum = lanes_two_sum(part, x, &rest1),
+        lo = lanes_add(lanes_add(lanes_add(x_lo, y_lo), z_lo), lanes_add(rest0, rest1)),
+        size = lanes_add(lanes_add(lanes_abs(x), lanes_abs(y)), lanes_abs(z)); // an offset, a product and two sums are rounded
+    IVP_X87_Lane_Mask stored = lanes_equal(at, at);
+    const __m128 values = _mm_xor_ps(lanes_store_float(sum, lo, lanes_mul(size, lanes_all(4.04 / 18446744073709551616.0)), &stored), _mm_set_ps(0.0f, 0.0f, 0.0f, -0.0f));
+    _mm_storel_pi(reinterpret_cast<__m64 *>(out), values);
+    return ((lanes_bits(decided) & (lanes_bits(stored) | 4)) & 7) == 7;
+}
+
+// A sum of three products for whatever order the model adds them in: exact if every product is a double and all of them
+// are multiples of one unit of which their sizes together are at most 2^63.
+static IVP_X87_LANES_OP IVP_X87_Lanes lanes_dot_exactly(const IVP_X87_Lanes a[3], const IVP_X87_Lanes b[3], IVP_X87_Lanes *low, IVP_X87_Lanes *error)
+{
+    const IVP_X87_Lanes none = lanes_all(0.0);
+    IVP_X87_Lanes product[3], rest[3], part_rest, sum_rest;
+    for (int i = 0; i < 3; ++i)
+    {
+        product[i] = lanes_mul(a[i], b[i]);
+        rest[i] = lanes_fms(a[i], b[i], product[i]);
+    }
+    const IVP_X87_Lanes part = lanes_two_sum(product[0], product[1], &part_rest), sum = lanes_two_sum(part, product[2], &sum_rest),
+        size = lanes_add(lanes_add(lanes_abs(product[0]), lanes_abs(product[1])), lanes_abs(product[2])), step = lanes_mul(size, lanes_all(1.0 / 512.0));
+    *low = lanes_add(lanes_add(lanes_add(rest[0], rest[1]), rest[2]), lanes_add(part_rest, sum_rest));
+    IVP_X87_Lane_Mask exact = lanes_equal(none, none);
+    for (int i = 0; i < 3; ++i)
+        exact = lanes_and(exact, lanes_and(lanes_equal(rest[i], none), lanes_equal(lanes_sub(lanes_add(product[i], step), step), product[i])));
+    *error = _mm256_andnot_pd(exact, lanes_mul(size, lanes_all(3.03 / 18446744073709551616.0)));
+    return sum;
+}
+// IVP_Compact_Ledge_Solver::calc_unscaled_qr_vals_F_space; out: scale, r, the rest, q
+IVP_X87_ROWS_TARGET bool ivp_x87_qr_values_lanes(const float *tp, const float *next, const float *prev, const double *point, float *out)
+{
+    const IVP_X87_Lanes from = lanes_three(next), at = lanes_three(point), none = lanes_all(0.0);
+    IVP_X87_Lane_Mask decided = lanes_loaded(at);
+    const IVP_X87_Lanes Q = lanes_exact_difference(lanes_three(tp), from, &decided), R = lanes_exact_difference(lanes_three(prev), from, &decided);
+    IVP_X87_Lanes rest, lo, error;
+    const IVP_X87_Lanes offset = lanes_two_sum(at, lanes_negate(from), &rest), P = lanes_store(offset, rest, lanes_rounded(offset, rest, none), &decided);
+    IVP_X87_Lanes axis[3], a[3], b[3], c[3], d[3];
+    lanes_transpose(Q, R, P, axis); // Q R P 0
+    for (int i = 0; i < 3; ++i)
+    {
+        a[i] = _mm256_permute4x64_pd(axis[i], 0x94); // Q R R P
+        b[i] = _mm256_permute4x64_pd(axis[i], 0x04); // Q R Q Q
+        c[i] = _mm256_permute4x64_pd(axis[i], 0xaa); // P
+        d[i] = _mm256_permute4x64_pd(axis[i], 0x55); // R
+    }
+    IVP_X87_Lanes hi = lanes_dot_exactly(a, b, &lo, &error);
+    const IVP_X87_Lanes dots = lanes_store(hi, lo, error, &decided); // QQ RR QR sq
+    hi = lanes_dot_exactly(c, d, &lo, &error);
+    const IVP_X87_Lanes sr = lanes_store(hi, lo, error, &decided);
+    // RR * QQ - QR * QR, sq * RR - sr * QR, sr * QQ - sq * QR
+    hi = lanes_products_difference(_mm256_blend_pd(_mm256_permute4x64_pd(dots, 0x0d), sr, 4), _mm256_permute4x64_pd(dots, 0x04),
+        _mm256_blend_pd(_mm256_permute4x64_pd(dots, 0x32), sr, 2), _mm256_permute4x64_pd(dots, 0xaa), &lo, &error);
+    lanes_spill(hi, lo, error, _mm256_castsi256_pd(_mm256_set_epi64x(0, 0, 0, -1)), &decided);
+    // (scale - q) - r
+    IVP_X87_Lanes left = lanes_two_sum(hi, lanes_negate(_mm256_permute4x64_pd(hi, 0x55)), &rest), left_lo = lanes_negate(_mm256_permute4x64_pd(lo, 0x55)),
+        left_error = _mm256_permute4x64_pd(error, 0x55);
+    lanes_sum_rest(left, rest, left_lo, left_error);
+    left = lanes_two_sum(left, lanes_negate(_mm256_permute4x64_pd(hi, 0xaa)), &rest);
+    left_lo = lanes_sub(left_lo, _mm256_permute4x64_pd(lo, 0xaa));
+    left_error = lanes_add(left_error, _mm256_permute4x64_pd(error, 0xaa));
+    lanes_sum_rest(left, rest, left_lo, left_error);
+    _mm_storeu_ps(out, lanes_store_float(_mm256_blend_pd(_mm256_permute4x64_pd(hi, 0x68), _mm256_permute4x64_pd(left, 0x00), 4),
+        _mm256_blend_pd(_mm256_permute4x64_pd(lo, 0x68), _mm256_permute4x64_pd(left_lo, 0x00), 4),
+        _mm256_blend_pd(_mm256_permute4x64_pd(error, 0x68), _mm256_permute4x64_pd(left_error, 0x00), 4), &decided));
+    return lanes_bits(decided) == 15;
+}
+
+// lanes_spill for a store as a float
+static IVP_X87_LANES_OP void lanes_spill_float(IVP_X87_Lanes &hi, IVP_X87_Lanes &lo, IVP_X87_Lanes &error, IVP_X87_Lane_Mask spill, IVP_X87_Lane_Mask *decided)
+{
+    IVP_X87_Lane_Mask stored = _mm256_castsi256_pd(_mm256_set1_epi64x(-1));
+    const IVP_X87_Lanes narrow = _mm256_cvtps_pd(lanes_store_float(hi, lo, error, &stored));
+    *decided = _mm256_andnot_pd(_mm256_andnot_pd(stored, spill), *decided);
+    hi = lanes_select(spill, narrow, hi);
+    lo = _mm256_andnot_pd(spill, lo);
+    error = _mm256_andnot_pd(spill, error);
+}
+// IVP_Core::get_surface_speed_on_test: rows * (rotation x point) + center, z of the cross product and x and y of the
+// product with the matrix stored as floats
+IVP_X87_ROWS_TARGET bool ivp_x87_surface_speed_lanes(const double *const rows[3], const float *rotation, const float *point, const float *center, float *out)
+{
+    const __m256i third = _mm256_set_epi64x(0, -1, 0, 0), first_two = _mm256_set_epi64x(0, 0, -1, -1);
+    IVP_X87_Lanes column[3], lo, error, rest0, rest1;
+    lanes_columns(rows, column);
+    IVP_X87_Lane_Mask decided = lanes_and(lanes_and(lanes_loaded(column[0]), lanes_loaded(column[1])), lanes_loaded(column[2]));
+    IVP_X87_Lanes speed = lanes_cross(lanes_three(rotation), lanes_three(point), &lo, &error);
+    lanes_spill_float(speed, lo, error, _mm256_castsi256_pd(third), &decided);
+    const IVP_X87_Lanes speed0 = _mm256_permute4x64_pd(speed, 0x00), speed1 = _mm256_permute4x64_pd(speed, 0x55), speed2 = _mm256_permute4x64_pd(speed, 0xaa),
+        product0 = lanes_mul(column[0], speed0), product1 = lanes_mul(column[1], speed1), product2 = lanes_mul(column[2], speed2);
+    const IVP_X87_Lanes part = lanes_two_sum(product2, product1, &rest1), size = lanes_add(lanes_add(lanes_abs(product0), lanes_abs(product1)), lanes_abs(product2));
+    IVP_X87_Lanes sum = lanes_two_sum(part, product0, &rest0),
+        low = lanes_add(lanes_add(lanes_add(lanes_fms(column[0], speed0, product0), lanes_mul(column[0], _mm256_permute4x64_pd(lo, 0x00))),
+                            lanes_add(lanes_fms(column[1], speed1, product1), lanes_mul(column[1], _mm256_permute4x64_pd(lo, 0x55)))),
+            lanes_add(lanes_fms(column[2], speed2, product2), lanes_add(rest0, rest1))),
+        bound = lanes_add(lanes_mul(size, lanes_all(3.03 / 18446744073709551616.0)),
+            lanes_mul(lanes_all(1.01), lanes_add(lanes_mul(lanes_abs(column[0]), _mm256_permute4x64_pd(error, 0x00)), lanes_mul(lanes_abs(column[1]), _mm256_permute4x64_pd(error, 0x55)))));
+    lanes_spill_float(sum, low, bound, _mm256_castsi256_pd(first_two), &decided);
+    sum = lanes_two_sum(sum, lanes_three(center), &rest0);
+    lanes_sum_rest(sum, rest0, low, bound);
+    return lanes_finish(out, sum, low, bound, decided);
 }
 
 // a product that is stored as a double at once: hi, unless it may be a tie
@@ -539,5 +718,79 @@ void ivp_x87_multiply_row_by_reciprocal(double *row, double divisor, int size)
     }
 #endif
     ivp_x87_multiply_row_by_reciprocal_scalar(row, divisor, size);
+}
+
+// x + y + z + w, as hi, lo and the sum of the sizes in every lane
+static IVP_X87_LANES_OP IVP_X87_Lanes lanes_total(IVP_X87_Lanes hi, IVP_X87_Lanes lo, IVP_X87_Lanes *low, IVP_X87_Lanes *size)
+{
+    IVP_X87_Lanes rest0, rest1;
+    const IVP_X87_Lanes half = lanes_two_sum(hi, _mm256_permute4x64_pd(hi, 0x4e), &rest0), total = lanes_two_sum(half, _mm256_permute4x64_pd(half, 0xb1), &rest1);
+    const IVP_X87_Lanes low_part = lanes_add(lanes_add(lo, _mm256_permute4x64_pd(lo, 0x4e)), rest0), size_part = lanes_add(lanes_abs(hi), _mm256_permute4x64_pd(lanes_abs(hi), 0x4e));
+    *low = lanes_add(lanes_add(low_part, _mm256_permute4x64_pd(low_part, 0xb1)), rest1);
+    *size = lanes_add(size_part, _mm256_permute4x64_pd(size_part, 0xb1));
+    return total;
+}
+// The first part of IVP_U_Quat::set_interpolate_smoothly: the size of the cosine, its sign and if it is below the limit.
+// The model's four products and three sums are rounded, in whatever order.
+IVP_X87_ROWS_TARGET bool ivp_x87_quat_cosine_lanes(const double *from, const double *to, double limit, double *value, float *sign, int32_t *below)
+{
+    const IVP_X87_Lanes a = lanes_load(from), b = lanes_load(to), product = lanes_mul(a, b);
+    IVP_X87_Lanes lo, size;
+    const IVP_X87_Lanes total = lanes_total(product, lanes_fms(a, b, product), &lo, &size), error = lanes_mul(size, lanes_all(4.04 / 18446744073709551616.0));
+    IVP_X87_Lane_Mask decided = lanes_and(lanes_loaded(a), lanes_loaded(b));
+    const double cosine = _mm256_cvtsd_f64(lanes_store(total, lo, error, &decided)), sum = _mm256_cvtsd_f64(size);
+    const double absolute = cosine < 0 ? -cosine : cosine, margin = absolute < limit ? limit - absolute : absolute - limit;
+    *value = absolute;
+    *sign = cosine > 0 ? 1.0f : -1.0f;
+    *below = absolute < limit;
+    return (static_cast<unsigned>(lanes_bits(decided) == 15) & static_cast<unsigned>(absolute > sum * 9.094947017729282e-13)
+        & static_cast<unsigned>(margin > sum * 9.094947017729282e-13)) != 0;
+}
+// The second part for close quaternions: linear = (sign * to - from) * time + from, stored but for the w of its square;
+// half = its square / 2, factor = 1.5 - half, twice factor += 0.5 - factor * factor * half, and linear * factor.
+//
+// The bound of the factor, u = 2^-64 and E that of the square: if the model's factor f and half h are within e and E / 2 of
+// the ones here, F and H, then its next one is within |f - F| * |1 - (f + F) * h| + F * F * E / 2 and its own roundings of
+// the next one here. The square is within 2^-10 of 1, so h is within 2^-11 of 0.5, every f within 2^-10 of 1, and
+// |1 - (f + F) * h| < 2^-8; the roundings are at most 1.002 u * h + 0.503 u + 2^-9 u + 1.002 u < 2.02 u.
+// e0 <= E / 2 + 1.001 u; e1 <= 0.503 E + 2.03 u; e2 <= 0.505 E + 2.04 u. The rest pays for the arithmetic here.
+IVP_X87_ROWS_TARGET bool ivp_x87_quat_between_lanes(const double *from, const double *to, double time, float sign, double *out)
+{
+    const IVP_X87_Lanes first = lanes_load(from), last = lanes_load(to), at = lanes_all(time), half = lanes_all(0.5);
+    IVP_X87_Lane_Mask decided = lanes_and(lanes_and(lanes_loaded(first), lanes_loaded(last)), lanes_loaded(at));
+    IVP_X87_Lanes rest, lo = lanes_all(0.0), error = lo;
+    const IVP_X87_Lanes change = lanes_two_sum(lanes_mul(lanes_all(sign), last), lanes_negate(first), &rest);
+    lanes_sum_rest(change, rest, lo, error);
+    const IVP_X87_Lanes step = lanes_mul(change, at);
+    lo = lanes_add(lanes_fms(change, at, step), lanes_mul(lo, at));
+    error = lanes_rounded(step, lo, lanes_mul(error, lanes_abs(at)));
+    const IVP_X87_Lanes wide = lanes_two_sum(step, first, &rest);
+    lanes_sum_rest(wide, rest, lo, error);
+    const IVP_X87_Lanes linear = lanes_store(wide, lo, error, &decided);
+    decided = lanes_and(decided, lanes_loaded(linear));
+
+    // x, y and z as stored, w as it was
+    const IVP_X87_Lanes part = _mm256_blend_pd(linear, wide, 8), part_lo = _mm256_blend_pd(lanes_all(0.0), lo, 8), product = lanes_mul(part, part);
+    IVP_X87_Lanes low, size;
+    const IVP_X87_Lanes square = lanes_total(product, lanes_add(lanes_fms(part, part, product), lanes_mul(lanes_add(part, part), part_lo)), &low, &size);
+    const IVP_X87_Lanes w_error = _mm256_permute4x64_pd(lanes_mul(lanes_abs(part), error), 0xff),
+        square_error = lanes_add(lanes_mul(size, lanes_all(4.04 / 18446744073709551616.0)), lanes_mul(w_error, lanes_all(2.02)));
+    decided = lanes_and(decided, lanes_less_equal(lanes_abs(lanes_sub(square, lanes_all(1.0))), lanes_all(1.0 / 1025.0)));
+
+    const IVP_X87_Lanes h = lanes_mul(square, half), h_lo = lanes_mul(low, half);
+    IVP_X87_Lanes f = lanes_two_sum(lanes_all(1.5), lanes_negate(h), &rest), f_lo = lanes_sub(rest, h_lo);
+    for (int i = 0; i < 2; ++i)
+    {
+        const IVP_X87_Lanes power = lanes_mul(f, f), power_lo = lanes_add(lanes_fms(f, f, power), lanes_mul(lanes_add(f, f), f_lo)), scaled = lanes_mul(power, h),
+            scaled_lo = lanes_add(lanes_fms(power, h, scaled), lanes_add(lanes_mul(power, h_lo), lanes_mul(power_lo, h)));
+        IVP_X87_Lanes left_rest, sum_rest;
+        const IVP_X87_Lanes left = lanes_two_sum(half, lanes_negate(scaled), &left_rest), next = lanes_two_sum(f, left, &sum_rest);
+        f_lo = lanes_add(lanes_add(sum_rest, f_lo), lanes_sub(left_rest, scaled_lo));
+        f = next;
+    }
+    const IVP_X87_Lanes f_error = lanes_add(lanes_mul(square_error, lanes_all(0.51)), lanes_all(2.1 / 18446744073709551616.0));
+    const IVP_X87_Lanes result = lanes_mul(f, linear), result_lo = lanes_add(lanes_fms(f, linear, result), lanes_mul(f_lo, linear));
+    lanes_save(out, lanes_store(result, result_lo, lanes_rounded(result, result_lo, lanes_mul(f_error, lanes_abs(linear))), &decided));
+    return lanes_bits(decided) == 15;
 }
 #endif

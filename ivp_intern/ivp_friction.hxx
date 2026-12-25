@@ -534,7 +534,7 @@ public:
 inline IVP_FLOAT ivp_contact_inverse_mass(const IVP_U_Float_Point *cross,
     const IVP_FLOAT *masses, IVP_FLOAT previous=0.0f) {
 #if IVP_ENABLE_X87_EMULATION
-    return ivp_x87_evaluate<float>("contact inverse mass", [&](auto &fp, float &out) {
+    return ivp_x87_evaluate_quick<float>("contact inverse mass", [&](auto &fp, float &out) {
         const auto product = [&](int axis) { return fp.multiply(fp.multiply(fp.load(masses[axis]), fp.load(cross->k[axis])), fp.load(cross->k[axis])); };
         out = fp.store_float(fp.add(fp.add(fp.add(fp.add(product(2), product(1)), product(0)), fp.load(masses[3])), fp.load(previous)));
     });

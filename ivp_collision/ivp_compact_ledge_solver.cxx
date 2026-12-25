@@ -364,7 +364,7 @@ void IVP_Compact_Ledge_Solver::calc_unscaled_s_val_K_space(const IVP_Compact_Led
         {
             float k[2];
         };
-        const Checks checks = ivp_x87_evaluate<Checks>("s values", [&](auto &fp, Checks &out) {
+        const Checks checks = ivp_x87_evaluate_lanes<Checks>("s values", IVP_X87_LANES_CALL(ivp_x87_s_values_lanes(p0->k, p1->k, p_object->k, out.k)), [&](auto &fp, Checks &out) {
             const auto edge_vector = [&](int i) { return fp.subtract(fp.load(p1->k[i]), fp.load(p0->k[i])); };
             const auto from_start = [&](int i) { return fp.subtract(fp.load(p0->k[i]), fp.load(p_object->k[i])); };
             const auto from_end = [&](int i) { return fp.round_double(fp.subtract(fp.load(p1->k[i]), fp.load(p_object->k[i]))); };
@@ -482,7 +482,7 @@ void IVP_Compact_Ledge_Solver::calc_unscaled_qr_vals_F_space(const IVP_Compact_L
         {
             float scale, r, rest, q;
         };
-        const Values values = ivp_x87_evaluate<Values>("qr values", [&](auto &fp, Values &out) {
+        const Values values = ivp_x87_evaluate_lanes<Values>("qr values", IVP_X87_LANES_CALL(ivp_x87_qr_values_lanes(tp->k, tp_next->k, tp_prev->k, p_object->k, &out.scale)), [&](auto &fp, Values &out) {
             const auto x = fp.load(tp_next->k[0]), y = fp.load(tp_next->k[1]), z = fp.load(tp_next->k[2]);
             const auto Qx = ivp_x87_exact_difference(fp, fp.load(tp->k[0]), x), Qy = ivp_x87_exact_difference(fp, fp.load(tp->k[1]), y),
                 Qz = ivp_x87_exact_difference(fp, fp.load(tp->k[2]), z);
@@ -782,7 +782,7 @@ void IVP_Compact_Ledge_Solver::calc_hesse_vec_object_not_normized(const IVP_Comp
     // Retail RVA 0x21280: the edge p2 - p0 is stored as doubles and reloaded, the edge p1 - p0 stays on the x87
     // stack (a float difference is not exact in a double when the exponents are far apart); each component's
     // difference of products is rounded in ST, then stored as a double.
-    const IVP_X87_Vector<double> result = ivp_x87_evaluate<IVP_X87_Vector<double> >("triangle normal", [&](auto &fp, IVP_X87_Vector<double> &out) {
+    const IVP_X87_Vector<double> result = ivp_x87_evaluate_lanes<IVP_X87_Vector<double> >("triangle normal", IVP_X87_LANES_CALL(ivp_x87_triangle_normal_lanes(p0->k, p1->k, p2->k, out.k)), [&](auto &fp, IVP_X87_Vector<double> &out) {
         const auto x = fp.load(p0->k[0]), y = fp.load(p0->k[1]), z = fp.load(p0->k[2]);
         const auto ax = fp.round_double(fp.subtract(fp.load(p2->k[0]), x)), ay = fp.round_double(fp.subtract(fp.load(p2->k[1]), y)),
             az = fp.round_double(fp.subtract(fp.load(p2->k[2]), z));

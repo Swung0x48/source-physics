@@ -95,7 +95,9 @@ void IVP_Core::get_surface_speed_on_test(const IVP_U_Float_Point *point_cs,
                                          IVP_U_Float_Point *speed_out_ws) const
 {
 #if IVP_ENABLE_X87_EMULATION
-    const IVP_X87_Vector<float> result = ivp_x87_evaluate<IVP_X87_Vector<float> >("surface speed", [&](auto &fp, IVP_X87_Vector<float> &out) {
+    const double *const rows[3] = {m_world_f_core_last_psi.get_row(0), m_world_f_core_last_psi.get_row(1), m_world_f_core_last_psi.get_row(2)};
+    (void)rows;
+    const IVP_X87_Vector<float> result = ivp_x87_evaluate_lanes<IVP_X87_Vector<float> >("surface speed", IVP_X87_LANES_CALL(ivp_x87_surface_speed_lanes(rows, rot_speed_cs->k, point_cs->k, center_speed_ws->k, out.k)), [&](auto &fp, IVP_X87_Vector<float> &out) {
         const auto rx = fp.load(rot_speed_cs->k[0]), ry = fp.load(rot_speed_cs->k[1]), rz = fp.load(rot_speed_cs->k[2]);
         const auto px = fp.load(point_cs->k[0]), py = fp.load(point_cs->k[1]), pz = fp.load(point_cs->k[2]);
         const auto x = fp.subtract(fp.multiply(ry, pz), fp.multiply(py, rz));
@@ -818,7 +820,7 @@ void IVP_Core::test_push_core(const IVP_U_Float_Point *point_cs,
 #if IVP_ENABLE_X87_EMULATION
     // the cross product's z is spilled as a float; of the products the rotation's z and the speed's y and z as doubles
     struct Speeds { IVP_FLOAT rotation[3], center[3]; };
-    const Speeds speeds = ivp_x87_evaluate<Speeds>("test push", [&](auto &fp, Speeds &result) {
+    const Speeds speeds = ivp_x87_evaluate_quick<Speeds>("test push", [&](auto &fp, Speeds &result) {
         const auto a0 = fp.load(point_cs->k[0]), a1 = fp.load(point_cs->k[1]), a2 = fp.load(point_cs->k[2]);
         const auto b0 = fp.load(impulse_in_core->k[0]), b1 = fp.load(impulse_in_core->k[1]), b2 = fp.load(impulse_in_core->k[2]);
         const IVP_U_Float_Point *inverse = get_inv_rot_inertia();

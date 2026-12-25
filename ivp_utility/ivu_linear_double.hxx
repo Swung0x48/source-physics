@@ -184,7 +184,7 @@ inline void IVP_U_Point::add_multiple(const IVP_U_Point *v1, const IVP_U_Float_P
     // vector addition
 #if IVP_ENABLE_X87_EMULATION
     // Retail RVA 0x12470 (VC6 identical): fld float, fmul double factor, fadd double, fstp: rounded once.
-    const IVP_X87_Vector<double> result = ivp_x87_evaluate<IVP_X87_Vector<double> >("point plus multiple", [&](auto &fp, IVP_X87_Vector<double> &out) {
+    const IVP_X87_Vector<double> result = ivp_x87_evaluate_lanes<IVP_X87_Vector<double> >("point plus multiple", IVP_X87_LANES_CALL(ivp_x87_multiple_lanes(v2->k, factor2, 0.0, v1->k, out.k)), [&](auto &fp, IVP_X87_Vector<double> &out) {
         for (int axis = 0; axis < 3; ++axis)
             out.k[axis] = fp.store_double(fp.add(ivp_x87_multiply_exactly(fp, fp.load(v2->k[axis]), fp.load(factor2)), fp.load(v1->k[axis])));
     });

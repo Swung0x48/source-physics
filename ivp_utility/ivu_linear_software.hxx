@@ -68,7 +68,7 @@ inline void IVP_U_Float_Point::add_multiple(const IVP_U_Float_Point *v1, const I
 #if IVP_ENABLE_X87_EMULATION
     // Retail keeps this out of line (RVA 0x10290): each v2*f + v1 in ST, x and
     // y stored straight as floats, z spilled as a double first.
-    const IVP_X87_Vector<float> result = ivp_x87_evaluate<IVP_X87_Vector<float> >("float point plus multiple", [&](auto &fp, IVP_X87_Vector<float> &out) {
+    const IVP_X87_Vector<float> result = ivp_x87_evaluate_lanes<IVP_X87_Vector<float> >("float point plus multiple", IVP_X87_LANES_CALL(ivp_x87_multiple_lanes(v2->k, factor2, 0.0, v1->k, out.k)), [&](auto &fp, IVP_X87_Vector<float> &out) {
         const auto f = fp.load(factor2);
         out.k[0] = fp.store_float(fp.add(fp.multiply(fp.load(v2->k[0]), f), fp.load(v1->k[0])));
         out.k[1] = fp.store_float(fp.add(fp.multiply(fp.load(v2->k[1]), f), fp.load(v1->k[1])));
@@ -233,7 +233,7 @@ void IVP_U_Float_Point::inline_calc_cross_product(const IVP_U_Float_Point *v1, c
 #if IVP_ENABLE_X87_EMULATION
     // On the x87 the float products are exact; each component is rounded
     // once, at its float store. An SSE2 build rounds each product to a float.
-    const IVP_X87_Vector<float> result = ivp_x87_evaluate<IVP_X87_Vector<float> >("float cross product", [&](auto &fp, IVP_X87_Vector<float> &out) {
+    const IVP_X87_Vector<float> result = ivp_x87_evaluate_quick<IVP_X87_Vector<float> >("float cross product", [&](auto &fp, IVP_X87_Vector<float> &out) {
         const auto a0 = fp.load(v1->k[0]), a1 = fp.load(v1->k[1]), a2 = fp.load(v1->k[2]);
         const auto b0 = fp.load(v2->k[0]), b1 = fp.load(v2->k[1]), b2 = fp.load(v2->k[2]);
         out.k[0] = fp.store_float(fp.subtract(fp.multiply(a1, b2), fp.multiply(b1, a2)));
