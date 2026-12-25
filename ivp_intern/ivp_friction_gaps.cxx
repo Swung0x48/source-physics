@@ -20,8 +20,6 @@
 #include <alloca.h>
 #endif
 
-#endif
-
 inline IVP_DOUBLE ivp_frs_min(IVP_DOUBLE a, IVP_DOUBLE b)
 {
     if (a < b)
@@ -152,7 +150,9 @@ void IVP_Friction_Solver::normize_constraint_equ()
     for (int i = dist_change_mat.columns - 1; i >= 0; --i)
     {
 #if IVP_ENABLE_X87_EMULATION
-        dist_change_mat.desired_vector[i] = fp.store_double(fp.multiply(fp.load(dist_change_mat.desired_vector[i]), fp.load(desired_scale)));
+        dist_change_mat.desired_vector[i] = ivp_x87_evaluate<double>("scaled desired value", [&](auto &fp, double &result) {
+            result = fp.store_double(fp.multiply(fp.load(dist_change_mat.desired_vector[i]), fp.load(desired_scale)));
+        });
 #else
         dist_change_mat.desired_vector[i] *= desired_scale;
 #endif

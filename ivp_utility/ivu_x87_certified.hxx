@@ -6,7 +6,8 @@
 // A sequence is written once, as a template over its arithmetic. With IVP_X87_Arithmetic it is the model. With
 // IVP_X87_Certified every intermediate is a pair of doubles and a bound on its distance from the value the model has at
 // that place; a store, a spill or a comparison is decided only when every number within the bound gives the same answer.
-// One undecided answer and the caller discards everything and runs the model, so the result is the model's in every case.
+// One undecided answer and the caller discards everything and asks IVP_X87_Careful, which follows the model's own values
+// at the price of two or three times the operations, and after that the model, so the result is the model's in every case.
 // ivp_docs/x87-arithmetic.md ("Certified double arithmetic") derives the bounds.
 //
 // Conditions, all checked here or by ivp_x87_evaluate:
@@ -76,8 +77,12 @@ struct IVP_X87_Sum
 #endif
 
 template <bool Fused>
+class IVP_X87_Careful_As;
+
+template <bool Fused>
 class IVP_X87_Certified_As
 {
+    friend class IVP_X87_Careful_As<Fused>;
     // not 0: a loaded value was out of range (2) or an answer undecided (1)
     unsigned undecided;
 
@@ -597,6 +602,147 @@ public:
         return IVP_X87_Arithmetic::EQUAL;
     }
 };
+
+// A value of the model: hi + lo exactly, lo being a multiple of the last of its 64 bits and at most half a unit of hi.
+struct IVP_X87_Value
+{
+    double hi, lo;
+};
+// An operation that only the model has, on such values; sets *undecided where the result is no such value.
+enum IVP_X87_Model_Operation { IVP_X87_SINE, IVP_X87_ARCTANGENT, IVP_X87_ARCSINE, IVP_X87_ARCCOSINE, IVP_X87_EXPONENTIAL };
+IVP_X87_Value ivp_x87_value_of_model(IVP_X87_Model_Operation operation, const IVP_X87_Value &a, const IVP_X87_Value &b, unsigned *undecided);
+
+// The second arithmetic, for a sequence that IVP_X87_Certified left undecided. It has no bounds to carry: every operation
+// finds the exact result as a sum of doubles, or that to 2^-100 of itself, and rounds it to 64 bits as the model does.
+// Only a result that is nearer to a tie than its own error stays undecided. So ties, cancellation and zeros, where the
+// bounds of the first are too wide, are answered here.
+template <bool Fused>
+class IVP_X87_Careful_As
+{
+    unsigned undecided; // not 0: a number out of range, or a rounding not certain
+
+    typedef IVP_X87_Certified_As<Fused> Steps;
+    typedef IVP_X87_Value Value;
+    static double magnitude(double x) { return fabs(x); }
+
+    // The model's rounding of a number within `error` of hi + lo, where hi is the double nearest to hi + lo (error 0: of
+    // hi + lo itself). A unit is the last of 64 bits; `step` is 1.5 * 2^52 units, so the sum with it ends at a unit, a tie
+    // at the even one, as the model's: hi is an even number of units. A power of two may stand for a number just below it,
+    // where the units are half as large; they are taken unless lo leads away from there.
+    // Every value is 0 or within 2^-900 ... 2^500: rests of products, 2^-106 of them, are then exact.
+    IVP_X87_FORCEINLINE Value rounded(double hi, double lo, double error)
+    {
+        uint64_t bits;
+        memcpy(&bits, &hi, sizeof(bits));
+        const bool below = (bits << 12) == 0 && (hi < 0 ? !(lo < 0) : !(lo > 0));
+        bits &= UINT64_C(0x7ff0000000000000);
+        double power;
+        memcpy(&power, &bits, sizeof(power));
+        const double step = power * (below ? 1.5 / 4096 : 1.5 / 2048),
+            half = power * (below ? 0.5 / 18446744073709551616.0 : 1.0 / 18446744073709551616.0);
+        const Value result = {hi, (lo + step) - step};
+        undecided |= (static_cast<unsigned>(error != 0) & static_cast<unsigned>(!(magnitude(lo - result.lo) + error < half)))
+            | static_cast<unsigned>(!(magnitude(hi) < 3.273390607896142e150))
+            | (static_cast<unsigned>(magnitude(hi) < 1.1830521861667747e-271) & static_cast<unsigned>(hi != 0));
+        return result;
+    }
+    // first + second, |second| far below |first|, to 2^-100 of it
+    IVP_X87_FORCEINLINE Value rounded_sum(double first, double second)
+    {
+        double rest;
+        const double sum = Steps::two_sum(first, second, &rest);
+        return rounded(second == 0 ? first : sum, rest, magnitude(sum) * (1.0 / 1267650600228229401496703205376.0));
+    }
+    static Value value(double x)
+    {
+        const Value result = {x, 0};
+        return result;
+    }
+
+public:
+    IVP_X87_Careful_As() : undecided(0) {}
+    bool decided() const { return undecided == 0; }
+
+    IVP_X87_FORCEINLINE Value load(float x)
+    {
+        undecided |= static_cast<unsigned>(!(magnitude(x) < 3.5e38)); // an infinity or a NaN
+        return value(x);
+    }
+    IVP_X87_FORCEINLINE Value load(int32_t x) { return value(x); }
+    IVP_X87_FORCEINLINE Value load(double x) { return rounded(x, 0, 0); }
+
+    IVP_X87_FORCEINLINE Value add(const Value &a, const Value &b)
+    {
+        double rest, lost, last, lo;
+        const double sum = Steps::two_sum(a.hi, b.hi, &rest), low = Steps::two_sum(a.lo, b.lo, &lost),
+            part = Steps::two_sum(rest, low, &last), hi = Steps::two_sum(sum, part, &lo);
+        return rounded(part == 0 ? sum : hi, lo, magnitude(lost) + magnitude(last)); // a zero keeps its sign
+    }
+    IVP_X87_FORCEINLINE Value negate(const Value &a)
+    {
+        const Value result = {-a.hi, -a.lo};
+        return result;
+    }
+    IVP_X87_FORCEINLINE Value subtract(const Value &a, const Value &b) { return add(a, negate(b)); }
+    IVP_X87_FORCEINLINE Value absolute(const Value &a)
+    {
+        const Value result = {magnitude(a.hi), a.hi < 0 ? -a.lo : a.lo};
+        return result;
+    }
+    // The products with a low part are at most 2^-53 of the whole, so what they lose is at most 10 * 2^-106 of it.
+    IVP_X87_FORCEINLINE Value multiply(const Value &a, const Value &b)
+    {
+        double rest;
+        const double product = Steps::two_product(a.hi, b.hi, &rest);
+        undecided |= static_cast<unsigned>(product == 0) & static_cast<unsigned>(a.hi != 0) & static_cast<unsigned>(b.hi != 0);
+        if (a.lo == 0 && b.lo == 0) return rounded(product, rest, 0);
+        return rounded_sum(product, (rest + (a.hi * b.lo + a.lo * b.hi)) + a.lo * b.lo);
+    }
+    // a.hi - product - rest is exact, and at most 2^-52 of a.hi, as the terms with a low part are. A quotient of numbers of
+    // 64 bits is no tie, nor is a root.
+    IVP_X87_FORCEINLINE Value divide(const Value &a, const Value &b)
+    {
+        undecided |= static_cast<unsigned>(b.hi == 0);
+        double rest;
+        const double quotient = a.hi / b.hi, product = Steps::two_product(quotient, b.hi, &rest);
+        return rounded_sum(quotient, ((((a.hi - product) - rest) + a.lo) - quotient * b.lo) / b.hi);
+    }
+    IVP_X87_FORCEINLINE Value square_root(const Value &a)
+    {
+        undecided |= static_cast<unsigned>(a.hi < 0);
+        if (!(a.hi > 0)) return a;
+        double rest;
+        const double root = sqrt(a.hi), square = Steps::two_product(root, root, &rest);
+        return rounded_sum(root, (((a.hi - square) - rest) + a.lo) * (0.5 / root));
+    }
+    IVP_X87_FORCEINLINE Value sine(const Value &a) { return ivp_x87_value_of_model(IVP_X87_SINE, a, a, &undecided); }
+    IVP_X87_FORCEINLINE Value arctangent(const Value &y, const Value &x) { return ivp_x87_value_of_model(IVP_X87_ARCTANGENT, y, x, &undecided); }
+    IVP_X87_FORCEINLINE Value arcsine(const Value &a) { return ivp_x87_value_of_model(IVP_X87_ARCSINE, a, a, &undecided); }
+    IVP_X87_FORCEINLINE Value arccosine(const Value &a) { return ivp_x87_value_of_model(IVP_X87_ARCCOSINE, a, a, &undecided); }
+    IVP_X87_FORCEINLINE Value exponential(const Value &a) { return ivp_x87_value_of_model(IVP_X87_EXPONENTIAL, a, a, &undecided); }
+
+    IVP_X87_FORCEINLINE double store_double(const Value &a) { return a.lo == 0 ? a.hi : a.hi + a.lo; }
+    // Through the odd one of the two doubles around the value, which is on the value's side of every tie between floats.
+    IVP_X87_FORCEINLINE float store_float(const Value &a)
+    {
+        uint64_t bits;
+        memcpy(&bits, &a.hi, sizeof(bits));
+        if (a.lo != 0 && (bits & 1) == 0) bits += (a.lo < 0) == (a.hi < 0) ? 1 : ~UINT64_C(0);
+        double odd;
+        memcpy(&odd, &bits, sizeof(odd));
+        return static_cast<float>(odd);
+    }
+    IVP_X87_FORCEINLINE Value round_double(const Value &a) { return value(store_double(a)); }
+    IVP_X87_FORCEINLINE Value round_float(const Value &a) { return load(store_float(a)); }
+
+    IVP_X87_FORCEINLINE IVP_X87_Arithmetic::Relation compare(const Value &a, const Value &b)
+    {
+        const double difference = subtract(a, b).hi;
+        return difference < 0 ? IVP_X87_Arithmetic::LESS : difference > 0 ? IVP_X87_Arithmetic::GREATER : IVP_X87_Arithmetic::EQUAL;
+    }
+};
+typedef IVP_X87_Careful_As<true> IVP_X87_Careful;
+
 typedef IVP_X87_Certified_As<IVP_X87_ALWAYS_FUSED> IVP_X87_Certified;
 typedef IVP_X87_Certified_As<true> IVP_X87_Certified_Fused;
 #if IVP_X87_FUSED_BY_PROCESSOR
@@ -608,7 +754,7 @@ extern const bool ivp_x87_processor_fuses;
 struct IVP_X87_Certificate_Count
 {
     const char *place;
-    unsigned long long calls, undecided;
+    unsigned long long calls, undecided, model; // undecided by the certificates; by IVP_X87_Careful too, so left to the model
 };
 extern IVP_X87_Certificate_Count ivp_x87_certificate_counts[256];
 IVP_X87_Certificate_Count *ivp_x87_certificate_count(const char *place); // the place's entry, made when first asked for
@@ -698,6 +844,12 @@ struct IVP_X87_Wide<IVP_X87_Certified_As<Fused> >
     typedef IVP_X87_Pair type;
     static IVP_X87_FORCEINLINE type from(double value) { return IVP_X87_Certified_As<Fused>::pair(value); }
 };
+template <bool Fused>
+struct IVP_X87_Wide<IVP_X87_Careful_As<Fused> >
+{
+    typedef IVP_X87_Value type;
+    static IVP_X87_FORCEINLINE type from(const IVP_X87_Value &value) { return value; }
+};
 #endif
 
 // (a0 * b0 + a1 * b1) + a2 * b2
@@ -770,8 +922,6 @@ IVP_X87_FORCEINLINE void ivp_x87_certificate_seen(const char *place, const Seque
 }
 #endif
 
-// Runs `sequence`, a function of (auto &fp, Result &result) that writes nothing but `result`, and returns the result the
-// model gives. Result is a plain struct without padding (the check compares bytes).
 #if IVP_X87_FUSED_BY_PROCESSOR && IVP_X87_CERTIFICATES
 // Functions of their own: their caller then holds a call and not the sequence twice, and with GCC and Clang every fused
 // operation is in a function of this name (or in ivu_x87_rows.cxx), which the server's build checks.
@@ -790,6 +940,47 @@ IVP_X87_NOINLINE bool ivp_x87_evaluate_split(const Sequence &sequence, Result &r
     return fp.decided();
 }
 #endif
+#if IVP_X87_CERTIFICATES
+#if IVP_X87_FUSED_BY_PROCESSOR
+#define IVP_X87_CAREFUL_TARGET IVP_X87_FUSED_TARGET
+#else
+#define IVP_X87_CAREFUL_TARGET
+#endif
+template <class Result, class Sequence>
+IVP_X87_NOINLINE IVP_X87_CAREFUL_TARGET bool ivp_x87_evaluate_fused_carefully(const Sequence &sequence, Result &result)
+{
+    IVP_X87_Careful fp;
+    sequence(fp, result);
+    return fp.decided();
+}
+#endif
+// What the certificates left undecided: IVP_X87_Careful, where the processor has the fused operation, then the model.
+template <class Result, class Sequence>
+IVP_X87_NOINLINE Result ivp_x87_evaluate_undecided(const char *place, const Sequence &sequence)
+{
+    (void)place;
+#if IVP_X87_CERTIFICATES
+#if IVP_X87_FUSED_BY_PROCESSOR
+    if (ivp_x87_processor_fuses)
+#endif
+    {
+        Result result = Result();
+        const bool decided = ivp_x87_evaluate_fused_carefully<Result>(sequence, result);
+#if IVP_X87_CERTIFICATES >= IVP_X87_CERTIFICATES_COUNT
+        ivp_x87_certificate_count(place)->model += !decided;
+#endif
+#if IVP_X87_CERTIFICATES == IVP_X87_CERTIFICATES_CHECK
+        const Result model = ivp_x87_evaluate_model<Result>(sequence);
+        if (decided && memcmp(&result, &model, sizeof(Result))) ivp_x87_certificate_differs(place);
+#endif
+        if (decided) return result;
+    }
+#endif
+    return ivp_x87_evaluate_model<Result>(sequence);
+}
+
+// Runs `sequence`, a function of (auto &fp, Result &result) that writes nothing but `result`, and returns the result the
+// model gives. Result is a plain struct without padding (the check compares bytes).
 template <class Result, class Sequence>
 IVP_X87_FORCEINLINE Result ivp_x87_evaluate(const char *place, const Sequence &sequence)
 {
@@ -807,7 +998,7 @@ IVP_X87_FORCEINLINE Result ivp_x87_evaluate(const char *place, const Sequence &s
         const bool decided = fp.decided();
 #endif
         ivp_x87_certificate_seen<Result>(place, sequence, result, decided);
-        if (decided) return result;
+        return decided ? result : ivp_x87_evaluate_undecided<Result>(place, sequence);
     }
 #endif
     return ivp_x87_evaluate_model<Result>(sequence);
@@ -831,7 +1022,7 @@ IVP_X87_FORCEINLINE void ivp_x87_evaluate_row(const char *place, double *to, int
             double value = fp.store_double(element(fp, certified_common, i));
             const auto alone = [&](auto &other, double &result) { result = other.store_double(element(other, shared(other), i)); };
             ivp_x87_certificate_seen<double>(place, alone, value, fp.decided());
-            if (!fp.decided()) value = ivp_x87_evaluate_model<double>(alone);
+            if (!fp.decided()) value = ivp_x87_evaluate_undecided<double>(place, alone);
             to[i] = value;
         }
         return;
@@ -864,7 +1055,7 @@ inline IVP_X87_Vector<double> ivp_x87_inverse_position(const char *place, const 
         IVP_X87_Vector<double> result;
         const bool decided = ivp_x87_inverse_position_lanes(row0, row1, row2, origin, point, result.k);
         ivp_x87_certificate_seen<IVP_X87_Vector<double> >("inverse position, lanes", sequence, result, decided);
-        if (decided) return result;
+        return decided ? result : ivp_x87_evaluate_undecided<IVP_X87_Vector<double> >("inverse position, lanes", sequence);
     }
 #endif
     return ivp_x87_evaluate<IVP_X87_Vector<double> >(place, sequence);

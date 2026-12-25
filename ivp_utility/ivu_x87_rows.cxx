@@ -170,7 +170,7 @@ static IVP_X87_NOINLINE void ivp_x87_finish_group(const char *place, double *to,
         const bool good = (decided >> k & 1) != 0;
         const auto sequence = element(old_from[k], old_to[k]);
         ivp_x87_certificate_seen<double>(place, sequence, value[k], good);
-        to[k] = good ? value[k] : ivp_x87_evaluate_model<double>(sequence);
+        to[k] = good ? value[k] : ivp_x87_evaluate_undecided<double>(place, sequence);
     }
 }
 // to[i] = operation(from[i], to[i])

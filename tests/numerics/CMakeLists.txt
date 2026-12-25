@@ -55,7 +55,9 @@ target_compile_definitions(ivp_certified_test PRIVATE
 if(NOT MSVC)
     target_compile_options(ivp_certified_test PRIVATE -ffp-contract=off)
 endif()
-add_test(NAME ivp_x87_certified COMMAND ivp_certified_test)
+foreach(part 1 2 3) # other numbers in every part
+    add_test(NAME ivp_x87_certified_${part} COMMAND ivp_certified_test 134000 ${part}1)
+endforeach()
 if(MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND CMAKE_SYSTEM_PROCESSOR MATCHES "AMD64|x86_64")
     # With /arch:AVX, MSVC lets "a == b ? a : b" give the zero of the wrong sign.
     add_executable(ivp_certified_avx_test x87_certified_test.cxx)
@@ -63,7 +65,9 @@ if(MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND CMAKE_SYSTEM_PROCESSOR MATCHES "AMD6
     target_compile_features(ivp_certified_avx_test PRIVATE cxx_std_14)
     target_compile_definitions(ivp_certified_avx_test PRIVATE WIN32)
     target_compile_options(ivp_certified_avx_test PRIVATE /arch:AVX)
-    add_test(NAME ivp_x87_certified_avx COMMAND ivp_certified_avx_test)
+    foreach(part 1 2 3)
+        add_test(NAME ivp_x87_certified_avx_${part} COMMAND ivp_certified_avx_test 134000 ${part}2)
+    endforeach()
 endif()
 
 add_executable(ivp_softfloat_benchmark softfloat_benchmark.cxx)

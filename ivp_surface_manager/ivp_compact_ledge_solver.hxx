@@ -55,7 +55,7 @@ class IVP_Unscaled_KK_Result
     IVP_FLOAT checks_K[2];  // >0 means L projected onto K, K->next is on K->next side of K
     IVP_FLOAT checks_L[2];
 
-    IVP_BOOL is_outside_K()
+    IVP_BOOL is_outside_K() const
     {
         unsigned int a = *((int *)&checks_K[0]);
         unsigned int b = *((int *)&checks_K[1]);
@@ -63,7 +63,7 @@ class IVP_Unscaled_KK_Result
         return IVP_BOOL(sign_bit >> 31);
     }
 
-    IVP_BOOL is_outside_L()
+    IVP_BOOL is_outside_L() const
     {
         unsigned int a = *((int *)&checks_L[0]);
         unsigned int b = *((int *)&checks_L[1]);

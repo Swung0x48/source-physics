@@ -70,6 +70,24 @@ bool IVP_X87_Control::is_extended_nearest()
     return control.precision == IVP_X87_Arithmetic::PRECISION_64 && control.rounding == IVP_X87_Arithmetic::ROUND_NEAREST;
 }
 
+#if IVP_X87_CERTIFICATES
+IVP_X87_Value ivp_x87_value_of_model(IVP_X87_Model_Operation operation, const IVP_X87_Value &a, const IVP_X87_Value &b, unsigned *undecided)
+{
+    // hi + lo is a number of 64 bits, and so is a result without its hi: these sums are exact
+    IVP_X87_Arithmetic fp;
+    const auto extended = [&](const IVP_X87_Value &value) { return value.lo == 0 ? fp.load(value.hi) : fp.add(fp.load(value.hi), fp.load(value.lo)); };
+    const IVP_U_Float80 first = extended(a), second = extended(b);
+    const IVP_U_Float80 value = operation == IVP_X87_SINE ? fp.sine(first) : operation == IVP_X87_ARCTANGENT ? fp.arctangent(first, second)
+        : operation == IVP_X87_ARCSINE ? fp.arcsine(first) : operation == IVP_X87_ARCCOSINE ? fp.arccosine(first) : fp.exponential(first);
+    IVP_X87_Value result;
+    result.hi = fp.store_double(value);
+    result.lo = fp.store_double(fp.subtract(value, fp.load(result.hi)));
+    const double size = fabs(result.hi);
+    if (!(size < 3.273390607896142e150) || (size < 1.1830521861667747e-271 && value.get_significand() != 0)) *undecided |= 1;
+    return result;
+}
+#endif
+
 #if IVP_X87_CERTIFICATES >= IVP_X87_CERTIFICATES_COUNT
 IVP_X87_Certificate_Count ivp_x87_certificate_counts[256];
 

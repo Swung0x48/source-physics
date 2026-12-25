@@ -465,7 +465,9 @@ void run(int cases, double least = 95)
     run_as<IVP_X87_Certified, Sequence>("", cases, least);
 #if IVP_X87_FUSED_BY_PROCESSOR
     if (ivp_x87_processor_fuses) run_as<IVP_X87_Certified_Fused, Sequence>(" fused", cases / 2, least);
+    if (ivp_x87_processor_fuses)
 #endif
+    run_as<IVP_X87_Careful, Sequence>(" careful", cases / 2, 99.99);
 }
 
 // How far the model is from hi + lo, against the bound: a wrong derivation shows here long before a store goes wrong.
