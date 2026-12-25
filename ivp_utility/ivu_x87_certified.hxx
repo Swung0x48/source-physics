@@ -670,12 +670,13 @@ public:
         undecided |= static_cast<unsigned>(!(a.hi > a.error * 1048576.0));
         return reached(root, a.error / root);
     }
-    // IVP_X87_Certified::inverse_root for a square that is a double: there the iteration ends within 2^-55 of the inverse root.
+    // IVP_X87_Certified::inverse_root for a square that is a double. The integer seed is off by at most 0.0887 (at 8/3 of a
+    // power of four) and each correction takes that to 1.5 times its square: two steps, four corrections, leave 2^-46.8.
     IVP_X87_FORCEINLINE Near inverse_root(double square, int resolution_steps)
     {
         undecided |= static_cast<unsigned>(!(square > 0 && square < 1e300)) | static_cast<unsigned>(resolution_steps < 2);
         const double inverse = 1.0 / sqrt(square);
-        const Near result = {inverse, inverse * (1.0 / 2251799813685248.0)}; // 2^-51: a root and a quotient, and the model's
+        const Near result = {inverse, inverse * (1.0 / 70368744177664.0)}; // 2^-46, with a root and a quotient, and the model's
         return result;
     }
 

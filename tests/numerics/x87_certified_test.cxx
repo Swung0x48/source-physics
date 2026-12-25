@@ -822,9 +822,16 @@ struct Distance
     }
 };
 
-void angle_errors(int cases)
+// a value of the quick arithmetic for Distance
+IVP_X87_Pair as_pair(const IVP_X87_Near &value)
 {
-    Distance sine = {0, -1}, tangent = {0, -1};
+    const IVP_X87_Pair pair = {value.hi, 0, value.error};
+    return pair;
+}
+
+void function_errors(int cases)
+{
+    Distance sine = {0, -1}, tangent = {0, -1}, power = {0, -1}, quick_power = {0, -1}, inverse = {0, -1}, quick_inverse = {0, -1};
     for (int i = 0; i < cases; ++i)
     {
         IVP_X87_Arithmetic model;
@@ -834,6 +841,22 @@ void angle_errors(int cases)
             IVP_X87_Certified fp;
             sine.look(fp, fp.sine(angle), model.sine(model.load(angle)));
         }
+        {
+            const double exponent = 127.9 * random_double(53, 0) / (i % 2 ? 2 : 128);
+            IVP_X87_Certified fp;
+            power.look(fp, ivp_x87_exponential(fp, fp.load(exponent)), model.exponential(model.load(exponent)));
+            IVP_X87_Quick quick;
+            quick_power.look(fp, as_pair(ivp_x87_exponential(quick, quick.load(exponent))), model.exponential(model.load(exponent)));
+        }
+        {
+            // the integer seed of the iteration is worst at 8/3 of a power of four, and leaves 2^-46.8 after two steps
+            const double square = ldexp(i % 4 ? fabs(random_double(53, 1)) : 8.0 / 3 * (1 + ldexp(random_double(53, 0), -8)), 2 * (static_cast<int>(next() % 41) - 20));
+            const int steps = 2 + static_cast<int>(next() % 2);
+            IVP_X87_Certified fp;
+            inverse.look(fp, IVP_Fast_Math::isqrt_extended(fp, fp.load(square), steps), IVP_Fast_Math::isqrt_extended(model, square, steps));
+            IVP_X87_Quick quick;
+            quick_inverse.look(fp, as_pair(IVP_Fast_Math::isqrt_extended(quick, square, steps)), IVP_Fast_Math::isqrt_extended(model, square, steps));
+        }
         const double x = random_double(53, 2);
         double ratio = ldexp(random_double(53, 0), static_cast<int>(next() % 8 ? next() % 9 : next() % 90) - 6);
         if (i % 4 == 0) ratio = (static_cast<double>(next() % 33) + 0.5 * (next() % 2)) / 32 * (1 + ldexp(1.0, -2 - static_cast<int>(next() % 51)));
@@ -842,9 +865,9 @@ void angle_errors(int cases)
         IVP_X87_Certified fp;
         tangent.look(fp, fp.arctangent(y, x), model.arctangent(model.load(y), model.load(x)));
     }
-    const Distance all[] = {sine, tangent};
-    static const char *const names[] = {"sine", "arctangent"};
-    for (int i = 0; i < 2; ++i)
+    const Distance all[] = {sine, tangent, power, quick_power, inverse, quick_inverse};
+    static const char *const names[] = {"sine", "arctangent", "exponential", "exponential, quick", "inverse root", "inverse root, quick"};
+    for (int i = 0; i < 6; ++i)
     {
         std::printf("%-24s largest distance %.3f of the bound, %.3f without the closing rounding\n", names[i], all[i].worst, all[i].inside);
         if (!(all[i].worst < 1) || !(all[i].worst > 0.1)) ++failures;
@@ -911,7 +934,7 @@ int main(int argc, char **argv)
     run<Rounded_Between>(cases);
     run<Angles>(cases);
     run<Arcs>(cases);
-    angle_errors(cases * 4);
+    function_errors(cases * 4);
 
     // Any other control goes to the model.
     const IVP_X87_Control narrow = {IVP_X87_Arithmetic::PRECISION_24, IVP_X87_Arithmetic::ROUND_NEAREST};
