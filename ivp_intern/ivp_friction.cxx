@@ -252,26 +252,29 @@ void IVP_Contact_Point::static_friction_single(const IVP_Event_Sim *es, IVP_FLOA
 		// apply_impulse inlined): closing speed, gap difference and the
 		// product with the virtual mass stay in ST; the impulse is stored as
 		// a double, the pressure straight as a float.
-		IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-		IVP_U_Float80 closing = fp.load(0.0);
-		IVP_Core *c0 = info->contact_core[0];
-		if (c0)
-			closing = fp.add(c0->rot_speed.dot_product_extended(fp, &info->contact_cross_nomal_cs[0]),
-			                 c0->speed.dot_product_extended(fp, &info->surf_normal));
-		IVP_Core *c1 = info->contact_core[1];
-		if (c1)
-			closing = fp.subtract(fp.round_double(closing),
-			                      fp.add(c1->rot_speed.dot_product_extended(fp, &info->contact_cross_nomal_cs[1]),
-			                             c1->speed.dot_product_extended(fp, &info->surf_normal)));
-		const IVP_U_Float80 gap_diff = fp.subtract(fp.load(desired_gap), fp.load(this->get_gap_length()));
-		IVP_U_Float80 delay = fp.load(speedup_factor);
-		const IVP_X87_Arithmetic::Relation negative = fp.compare(gap_diff, fp.load(0.0));
-		if (negative == IVP_X87_Arithmetic::LESS || negative == IVP_X87_Arithmetic::UNORDERED) // retail fcomp; test ah,1
-			delay = fp.multiply(delay, fp.load((double)IVP_DESCENDING_SPEEDUP));
-		const IVP_DOUBLE impulse = fp.store_double(fp.multiply(fp.add(fp.multiply(delay, gap_diff), closing), fp.load(info->virtual_mass)));
+		struct Push { double impulse; float pressure, unused; };
+		const IVP_Core *const c0 = info->contact_core[0], *const c1 = info->contact_core[1];
+		const Push push = ivp_x87_evaluate<Push>("static friction push", [&](auto &fp, Push &out) {
+			auto closing = ivp_x87_wide(fp, fp.load(0.0));
+			if (c0)
+				closing = ivp_x87_wide(fp, fp.add(ivp_x87_point_dot(fp, c0->rot_speed, info->contact_cross_nomal_cs[0]),
+				                                  ivp_x87_point_dot(fp, c0->speed, info->surf_normal)));
+			if (c1)
+				closing = ivp_x87_wide(fp, fp.subtract(fp.round_double(closing),
+				                                       fp.add(ivp_x87_point_dot(fp, c1->rot_speed, info->contact_cross_nomal_cs[1]),
+				                                              ivp_x87_point_dot(fp, c1->speed, info->surf_normal))));
+			const auto gap_diff = fp.subtract(fp.load(desired_gap), fp.load(this->get_gap_length()));
+			auto delay = ivp_x87_wide(fp, fp.load(speedup_factor));
+			if (ivp_x87_below(fp, gap_diff, fp.load(0.0))) // retail fcomp; test ah,1
+				delay = fp.multiply(delay, fp.load((double)IVP_DESCENDING_SPEEDUP));
+			out.impulse = fp.store_double(fp.multiply(fp.add(fp.multiply(delay, gap_diff), closing), fp.load(info->virtual_mass)));
+			if (out.impulse > 0.0)
+				out.pressure = fp.store_float(fp.multiply(fp.load(out.impulse), fp.load(es->i_delta_time)));
+		});
+		const IVP_DOUBLE impulse = push.impulse;
 		if (impulse > 0.0)
 		{
-			this->now_friction_pressure = fp.store_float(fp.multiply(fp.load(impulse), fp.load(es->i_delta_time)));
+			this->now_friction_pressure = push.pressure;
 			IVP_Friction_Solver::apply_impulse(info, impulse);
 		}
 		else
@@ -307,13 +310,15 @@ IVP_FLOAT IVP_Contact_Point::friction_force_local_constraint_2d(const IVP_Event_
 #if IVP_ENABLE_X87_EMULATION
 	// Retail RVA 0x1B080: the product stays in ST for the compare; fst keeps a
 	// double copy for the clip below.
-	IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-	const IVP_U_Float80 maximum = fp.multiply(fp.multiply(fp.load(this->now_friction_pressure), fp.load(this->real_friction_factor)),
-	                                          fp.load(es->delta_time));
-	const IVP_DOUBLE maximum_impulse_force = fp.store_double(maximum);
-	const IVP_X87_Arithmetic::Relation maximum_relation = fp.compare(maximum, fp.load(P_FLOAT_RES));
-	if (maximum_relation == IVP_X87_Arithmetic::LESS || maximum_relation == IVP_X87_Arithmetic::UNORDERED)
+	struct Maximum { double impulse; int64_t applies; };
+	const Maximum limit = ivp_x87_evaluate<Maximum>("friction maximum", [&](auto &fp, Maximum &out) {
+		const auto maximum = fp.multiply(fp.multiply(fp.load(this->now_friction_pressure), fp.load(this->real_friction_factor)), fp.load(es->delta_time));
+		out.impulse = fp.store_double(maximum);
+		out.applies = !ivp_x87_below(fp, maximum, fp.load(P_FLOAT_RES));
+	});
+	if (!limit.applies)
 		return 0.0f;
+	const IVP_DOUBLE maximum_impulse_force = limit.impulse;
 #else
 	// RVA 0x1B080 keeps this product in x87 until multiplying the double step.
 	IVP_DOUBLE maximum_impulse_force = IVP_DOUBLE(this->now_friction_pressure) * this->real_friction_factor * es->delta_time;
@@ -335,22 +340,26 @@ IVP_FLOAT IVP_Contact_Point::friction_force_local_constraint_2d(const IVP_Event_
 	tcb.init_reaction_solver_translation_ws(core_a, core_b, info->contact_point_ws, &info->span_friction_v[0], &info->span_friction_v[1], NULL);
 
 	IVP_U_Matrix3 &tpm = tcb.m_velocity_ds_f_impulse_ds;
-	IVP_DOUBLE inv_mat2x2[4];
 	IVP_U_Float_Point impulses;
 #if IVP_ENABLE_X87_EMULATION
-    const IVP_U_Float80 a = fp.subtract(fp.multiply(fp.load(span_friction_s[0]), fp.load(es->i_delta_time)), fp.load(tcb.delta_velocity_ds.k[0]));
-    const IVP_U_Float80 b = fp.subtract(fp.multiply(fp.load(span_friction_s[1]), fp.load(es->i_delta_time)), fp.load(tcb.delta_velocity_ds.k[1]));
-    const IVP_U_Float80 m00 = fp.load(tpm.get_elem(0, 0)), m01 = fp.load(tpm.get_elem(0, 1)), m11 = fp.load(tpm.get_elem(1, 1));
-    const IVP_U_Float80 determinant = fp.subtract(fp.multiply(m00, m11), fp.multiply(m01, m01));
-    const IVP_X87_Arithmetic::Relation relation = fp.compare(fp.multiply(determinant, determinant), fp.load(1e-38));
-    if (relation == IVP_X87_Arithmetic::LESS || relation == IVP_X87_Arithmetic::UNORDERED) return 0.0f;
-    const IVP_U_Float80 reciprocal = fp.divide(fp.load(1.0), determinant);
-    inv_mat2x2[0] = fp.store_double(fp.multiply(m11, reciprocal));
-    inv_mat2x2[1] = inv_mat2x2[2] = fp.store_double(fp.negate(fp.multiply(m01, reciprocal)));
-    const IVP_U_Float80 last_inverse = fp.multiply(reciprocal, m00);
-    impulses.k[0] = fp.store_float(fp.add(fp.multiply(fp.load(inv_mat2x2[1]), b), fp.multiply(fp.load(inv_mat2x2[0]), a)));
-    impulses.k[1] = fp.store_float(fp.add(fp.multiply(last_inverse, b), fp.multiply(fp.load(inv_mat2x2[2]), a)));
+	struct Impulses { float along[2]; int64_t solvable; };
+	const Impulses wanted = ivp_x87_evaluate<Impulses>("friction impulses", [&](auto &fp, Impulses &out) {
+		const auto m00 = fp.load(tpm.get_elem(0, 0)), m01 = fp.load(tpm.get_elem(0, 1)), m11 = fp.load(tpm.get_elem(1, 1));
+		const auto determinant = fp.subtract(fp.multiply(m00, m11), fp.multiply(m01, m01));
+		if (ivp_x87_below(fp, fp.multiply(determinant, determinant), fp.load(1e-38))) return;
+		out.solvable = 1;
+		const auto a = fp.subtract(fp.multiply(fp.load(span_friction_s[0]), fp.load(es->i_delta_time)), fp.load(tcb.delta_velocity_ds.k[0]));
+		const auto b = fp.subtract(fp.multiply(fp.load(span_friction_s[1]), fp.load(es->i_delta_time)), fp.load(tcb.delta_velocity_ds.k[1]));
+		const auto reciprocal = fp.divide(fp.load(1.0), determinant);
+		const auto first = fp.round_double(fp.multiply(m11, reciprocal)), mixed = fp.round_double(fp.negate(fp.multiply(m01, reciprocal)));
+		out.along[0] = fp.store_float(fp.add(fp.multiply(mixed, b), fp.multiply(first, a)));
+		out.along[1] = fp.store_float(fp.add(fp.multiply(fp.multiply(reciprocal, m00), b), fp.multiply(mixed, a)));
+	});
+	if (!wanted.solvable) return 0.0f;
+	impulses.k[0] = wanted.along[0];
+	impulses.k[1] = wanted.along[1];
 #else
+	IVP_DOUBLE inv_mat2x2[4];
 	IVP_DOUBLE a = span_friction_s[0] * es->i_delta_time - tcb.delta_velocity_ds.k[0];
 	IVP_DOUBLE b = span_friction_s[1] * es->i_delta_time - tcb.delta_velocity_ds.k[1];
 
@@ -564,16 +573,17 @@ IVP_FLOAT IVP_Friction_Core_Pair::get_sum_slide_way(const IVP_Event_Sim *es)
 	// double time factors are applied; a float result per contact rounds early.
 #if IVP_ENABLE_X87_EMULATION
 	// (factor * pressure) * inv_virt_mass, summed in ST; one float store.
-	IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-	IVP_U_Float80 slide = fp.load(0.0f);
-	for (int i = fr_dists.len() - 1; i >= 0; i--)
-	{
-		IVP_Contact_Point *my_fr = fr_dists.element_at(i);
-		slide = fp.add(slide, fp.multiply(fp.multiply(fp.load(my_fr->now_friction_pressure), fp.load(my_fr->real_friction_factor)),
-		                                  fp.load(my_fr->inv_virt_mass_mindist_no_dir)));
-	}
-	const IVP_U_Float80 dt = fp.load(es->delta_time);
-	return fp.store_float(fp.multiply(fp.multiply(slide, dt), dt));
+	return ivp_x87_evaluate<float>("slide way", [&](auto &fp, float &out) {
+		auto slide = ivp_x87_wide(fp, fp.load(0.0f));
+		for (int i = fr_dists.len() - 1; i >= 0; i--)
+		{
+			const IVP_Contact_Point *my_fr = fr_dists.element_at(i);
+			slide = fp.add(slide, fp.multiply(fp.multiply(fp.load(my_fr->now_friction_pressure), fp.load(my_fr->real_friction_factor)),
+			                                  fp.load(my_fr->inv_virt_mass_mindist_no_dir)));
+		}
+		const auto dt = fp.load(es->delta_time);
+		out = fp.store_float(fp.multiply(fp.multiply(slide, dt), dt));
+	});
 #else
 	IVP_DOUBLE sum = 0.0;
 	for (int i = fr_dists.len() - 1; i >= 0; i--)
@@ -722,10 +732,10 @@ void IVP_Contact_Point::ease_the_friction_force(IVP_U_Float_Point *ease_diff_vec
 	IVP_Impact_Solver_Long_Term *info = tmp_contact_info;
 #if IVP_ENABLE_X87_EMULATION
 	// Retail RVA 0x1BD90: s[i] + dot, the dot in ST ((z + y) + x), one float store.
-	IVP_X87_Arithmetic fp(IVP_X87_Control::current());
 	for (int i = 0; i < 2; i++)
-		this->span_friction_s[i] = fp.store_float(fp.add(info->span_friction_v[i].dot_product_extended(fp, ease_diff_vec),
-		                                                 fp.load(this->span_friction_s[i])));
+		this->span_friction_s[i] = ivp_x87_evaluate<float>("eased friction", [&](auto &fp, float &out) {
+			out = fp.store_float(fp.add(ivp_x87_point_dot(fp, info->span_friction_v[i], *ease_diff_vec), fp.load(this->span_friction_s[i])));
+		});
 #else
 	this->span_friction_s[0] += ease_diff_vec->dot_product(&info->span_friction_v[0]);
 	this->span_friction_s[1] += ease_diff_vec->dot_product(&info->span_friction_v[1]);
@@ -836,28 +846,30 @@ void IVP_Friction_Solver::ease_two_mindists(IVP_Contact_Point *dist0, IVP_Contac
 
 	IVP_U_Float_Point diff_vec0, diff_vec1;
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_U_Float80 projection0 = world_connection.dot_product_extended(fp, &world_vec0);
-    const IVP_U_Float80 projection1 = fp.multiply(world_connection.dot_product_extended(fp, &world_vec1), fp.load(reverse_factor));
-    IVP_U_Float80 part0[3], part1[3], average[3];
-    for (int axis = 0; axis < 3; ++axis)
-    {
-        part0[axis] = fp.multiply(fp.load(world_connection.k[axis]), projection0);
-        if (axis != 2) part0[axis] = fp.round_float(part0[axis]);
-        part1[axis] = fp.round_float(fp.multiply(fp.load(world_connection.k[axis]), projection1));
-        average[axis] = fp.add(part1[axis], part0[axis]);
-        if (axis != 1) average[axis] = fp.round_float(average[axis]);
-        average[axis] = fp.multiply(average[axis], fp.load(0.5));
-        if (axis == 2) average[axis] = fp.round_double(average[axis]);
-        average[axis] = fp.round_float(average[axis]);
-    }
-    const IVP_U_Float80 factor0 = fp.load(ease_factor);
-    const IVP_U_Float80 factor1 = fp.multiply(fp.load(reverse_factor), factor0);
-    for (int axis = 0; axis < 3; ++axis)
-    {
-        diff_vec0.k[axis] = fp.store_float(fp.multiply(fp.subtract(average[axis], part0[axis]), factor0));
-        diff_vec1.k[axis] = fp.store_float(fp.multiply(fp.subtract(average[axis], part1[axis]), factor1));
-    }
+	struct Eased { float diff0[3], diff1[3]; };
+	const Eased eased = ivp_x87_evaluate<Eased>("eased friction pair", [&](auto &fp, Eased &out) {
+		const auto projection0 = ivp_x87_point_dot(fp, world_connection, world_vec0);
+		const auto projection1 = fp.multiply(ivp_x87_point_dot(fp, world_connection, world_vec1), fp.load(reverse_factor));
+		const auto factor0 = fp.load(ease_factor);
+		const auto factor1 = fp.multiply(fp.load(reverse_factor), factor0);
+		for (int axis = 0; axis < 3; ++axis)
+		{
+			const auto along = fp.load(world_connection.k[axis]);
+			const auto wide0 = fp.multiply(along, projection0);
+			const auto part0 = axis != 2 ? ivp_x87_wide(fp, fp.round_float(wide0)) : ivp_x87_wide(fp, wide0);
+			const auto part1 = fp.round_float(fp.multiply(along, projection1));
+			const auto sum = fp.add(part1, part0);
+			const auto half = fp.multiply(axis != 1 ? ivp_x87_wide(fp, fp.round_float(sum)) : ivp_x87_wide(fp, sum), fp.load(0.5));
+			const auto average = axis == 2 ? fp.round_float(ivp_x87_within_double(fp, half)) : fp.round_float(half);
+			out.diff0[axis] = fp.store_float(fp.multiply(fp.subtract(average, part0), factor0));
+			out.diff1[axis] = fp.store_float(fp.multiply(fp.subtract(average, part1), factor1));
+		}
+	});
+	for (int axis = 0; axis < 3; ++axis)
+	{
+		diff_vec0.k[axis] = eased.diff0[axis];
+		diff_vec1.k[axis] = eased.diff1[axis];
+	}
 #else
 	IVP_U_Float_Point ease_part0, ease_part1;
 	IVP_DOUBLE part_val0 = world_connection.dot_product(&world_vec0);
@@ -960,11 +972,11 @@ void IVP_Friction_Solver::ease_friction_pair(IVP_Friction_Core_Pair *my_pair, IV
 				{
 #if IVP_ENABLE_X87_EMULATION
 					// Retail RVA 0x1C146: |(|dot| - 1)| in ST against the double 1e-3f; unordered counts as less.
-					IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-					const IVP_U_Float80 conform = fp.absolute(fp.subtract(fp.absolute(
-						fr_dist->get_lt()->surf_normal.dot_product_extended(fp, &fr_dist2->get_lt()->surf_normal)), fp.load(1.0)));
-					const IVP_X87_Arithmetic::Relation conform_relation = fp.compare(conform, fp.load(1E-3f));
-					if (conform_relation == IVP_X87_Arithmetic::LESS || conform_relation == IVP_X87_Arithmetic::UNORDERED)
+					if (ivp_x87_evaluate<int>("normals conform", [&](auto &fp, int &out) {
+						const auto conform = fp.absolute(fp.subtract(fp.absolute(
+							ivp_x87_point_dot(fp, fr_dist->get_lt()->surf_normal, fr_dist2->get_lt()->surf_normal)), fp.load(1.0)));
+						out = ivp_x87_below(fp, conform, fp.load(1E-3f));
+					}))
 #else
 					IVP_DOUBLE dir_conform = fr_dist->get_lt()->surf_normal.dot_product(&fr_dist2->get_lt()->surf_normal); // near -1.0f or near 1.0f
 
@@ -1800,11 +1812,16 @@ void IVP_Friction_Core_Pair::remove_energy_gained_by_real_friction()
 	IVP_DOUBLE energy_to_remove;
 	int positive=0;
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_U_Float80 energy = fp.multiply(fp.load(damp), fp.load(integrated_anti_energy));
-    positive = fp.compare(energy, fp.load(0.0)) == IVP_X87_Arithmetic::GREATER;
-    integrated_anti_energy = fp.store_float(energy);
-    energy_to_remove = fp.store_double(energy);
+	struct Energy { double remove; float left; int positive; };
+	const Energy damped = ivp_x87_evaluate<Energy>("friction energy", [&](auto &fp, Energy &out) {
+		const auto energy = fp.multiply(fp.load(damp), fp.load(integrated_anti_energy));
+		out.positive = fp.compare(energy, fp.load(0.0)) == IVP_X87_Arithmetic::GREATER;
+		out.left = fp.store_float(energy);
+		out.remove = fp.store_double(energy);
+	});
+	positive = damped.positive;
+	integrated_anti_energy = damped.left;
+	energy_to_remove = damped.remove;
 #else
 	energy_to_remove=IVP_DOUBLE(integrated_anti_energy)*damp;
 	integrated_anti_energy=energy_to_remove;
@@ -1820,8 +1837,13 @@ void IVP_Friction_Core_Pair::remove_energy_gained_by_real_friction()
 #if IVP_ENABLE_X87_EMULATION
 	// RVA 0x1CCFF: both the sum and the float subtraction are taken in ST.
 	IVP_DOUBLE &sum_destroyed = objs[0]->environment->get_statistic_manager()->sum_energy_destr;
-	sum_destroyed = fp.store_double(fp.add(fp.load(amount_energy_destr), fp.load(sum_destroyed)));
-	integrated_anti_energy = fp.store_float(fp.subtract(fp.load(integrated_anti_energy), fp.load(amount_energy_destr)));
+	struct Destroyed { double sum; float left, unused; };
+	const Destroyed destroyed = ivp_x87_evaluate<Destroyed>("destroyed energy", [&](auto &fp, Destroyed &out) {
+		out.sum = fp.store_double(fp.add(fp.load(amount_energy_destr), fp.load(sum_destroyed)));
+		out.left = fp.store_float(fp.subtract(fp.load(integrated_anti_energy), fp.load(amount_energy_destr)));
+	});
+	sum_destroyed = destroyed.sum;
+	integrated_anti_energy = destroyed.left;
 #else
 	//	IVP_IF(1) {
 	objs[0]->environment->get_statistic_manager()->sum_energy_destr += amount_energy_destr;
@@ -1833,37 +1855,38 @@ void IVP_Friction_Core_Pair::remove_energy_gained_by_real_friction()
 
 #if IVP_ENABLE_X87_EMULATION
 // RVA 0x1CD20, returned in ST0.
-static IVP_U_Float80 ivp_impulse_to_reduce_energy_level(IVP_X87_Arithmetic &fp, IVP_DOUBLE speed_pot,
-	IVP_DOUBLE inv_mass0, IVP_DOUBLE inv_mass1, IVP_DOUBLE delta_e)
+template <class Fp>
+static IVP_X87_FORCEINLINE auto ivp_impulse_to_reduce_energy_level(Fp &fp, IVP_DOUBLE speed_pot, IVP_DOUBLE inv_mass0, IVP_DOUBLE inv_mass1, IVP_DOUBLE delta_e)
 {
-    const IVP_U_Float80 mass_sum = fp.add(fp.load(inv_mass0), fp.load(inv_mass1));
-    const IVP_U_Float80 energy = fp.load(delta_e), speed = fp.load(speed_pot);
-    const IVP_U_Float80 root = fp.square_root(fp.absolute(fp.subtract(fp.multiply(speed, speed), fp.multiply(fp.add(energy, energy), mass_sum))));
+    const auto mass_sum = fp.add(fp.load(inv_mass0), fp.load(inv_mass1));
+    const auto energy = fp.load(delta_e), speed = fp.load(speed_pot);
+    const auto root = fp.square_root(fp.absolute(fp.subtract(fp.multiply(speed, speed), fp.multiply(fp.add(energy, energy), mass_sum))));
     return fp.multiply(fp.subtract(speed, root), fp.divide(fp.load(1.0), mass_sum));
 }
 
 // RVA 0x1CD60, returned in ST0.
-static IVP_U_Float80 ivp_energy_potential(IVP_X87_Arithmetic &fp, IVP_DOUBLE speed_pot, IVP_DOUBLE mass0,
-	IVP_DOUBLE mass1, IVP_DOUBLE inv_mass0, IVP_DOUBLE inv_mass1)
+template <class Fp>
+static IVP_X87_FORCEINLINE auto ivp_energy_potential(Fp &fp, IVP_DOUBLE speed_pot, IVP_DOUBLE mass0, IVP_DOUBLE mass1, IVP_DOUBLE inv_mass0, IVP_DOUBLE inv_mass1)
 {
-    const IVP_U_Float80 speed = fp.load(speed_pot);
-    const IVP_U_Float80 impulse = fp.divide(speed, fp.add(fp.load(inv_mass0), fp.load(inv_mass1)));
-    const IVP_U_Float80 speed1 = fp.subtract(speed, fp.multiply(impulse, fp.load(inv_mass1)));
-    const IVP_DOUBLE energy1 = fp.store_double(fp.multiply(fp.multiply(speed1, speed1), fp.load(mass1)));
-    const IVP_U_Float80 speed0 = fp.multiply(impulse, fp.load(inv_mass0));
-    const IVP_U_Float80 energy0 = fp.multiply(fp.multiply(speed0, speed0), fp.load(mass0));
-    return fp.multiply(fp.subtract(fp.subtract(fp.multiply(fp.multiply(speed, speed), fp.load(mass1)), energy0), fp.load(energy1)), fp.load(0.5));
+    const auto speed = fp.load(speed_pot);
+    const auto impulse = fp.divide(speed, fp.add(fp.load(inv_mass0), fp.load(inv_mass1)));
+    const auto speed1 = fp.subtract(speed, fp.multiply(impulse, fp.load(inv_mass1)));
+    const auto energy1 = fp.round_double(fp.multiply(fp.multiply(speed1, speed1), fp.load(mass1)));
+    const auto speed0 = fp.multiply(impulse, fp.load(inv_mass0));
+    const auto energy0 = fp.multiply(fp.multiply(speed0, speed0), fp.load(mass0));
+    return fp.multiply(fp.subtract(fp.subtract(fp.multiply(fp.multiply(speed, speed), fp.load(mass1)), energy0), energy1), fp.load(0.5));
 }
 
-// target += v * f as inlined in RVA 0x1D0E0: x stored straight as a float,
+// target + v * f as inlined in RVA 0x1D0E0: x stored straight as a float,
 // y and z spilled as doubles first.
-static void ivp_energizer_add_multiple(IVP_X87_Arithmetic &fp, IVP_U_Float_Point *target,
-	const IVP_U_Float_Point *v, const IVP_U_Float80 &f)
+template <class Fp, class V>
+static IVP_X87_FORCEINLINE void ivp_energizer_add_multiple(Fp &fp, float *out, const IVP_U_Float_Point *target,
+	const IVP_U_Float_Point *v, const V &f)
 {
     for (int i = 0; i < 3; ++i)
     {
-        const IVP_U_Float80 sum = fp.add(fp.multiply(fp.load(v->k[i]), f), fp.load(target->k[i]));
-        target->k[i] = i == 0 ? fp.store_float(sum) : fp.store_float(fp.round_double(sum));
+        const auto sum = fp.add(fp.multiply(fp.load(v->k[i]), f), fp.load(target->k[i]));
+        out[i] = i == 0 ? fp.store_float(sum) : fp.store_float(ivp_x87_within_double(fp, sum));
     }
 }
 #endif
@@ -1871,8 +1894,9 @@ static void ivp_energizer_add_multiple(IVP_X87_Arithmetic &fp, IVP_U_Float_Point
 IVP_DOUBLE IVP_Mutual_Energizer::calc_impulse_to_reduce_energy_level(IVP_DOUBLE speed_pot, IVP_DOUBLE inv_mass0, IVP_DOUBLE inv_mass1, IVP_DOUBLE delta_e)
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    return fp.return_double(ivp_impulse_to_reduce_energy_level(fp, speed_pot, inv_mass0, inv_mass1, delta_e));
+    return ivp_x87_evaluate_returned("impulse to reduce energy", [&](auto &fp) {
+        return ivp_impulse_to_reduce_energy_level(fp, speed_pot, inv_mass0, inv_mass1, delta_e);
+    });
 #else
     IVP_DOUBLE inv_mass_sum=inv_mass0+inv_mass1;
     IVP_DOUBLE root=IVP_Inline_Math::sqrtd(IVP_Inline_Math::fabsd(speed_pot*speed_pot-(delta_e+delta_e)*inv_mass_sum));
@@ -1883,8 +1907,9 @@ IVP_DOUBLE IVP_Mutual_Energizer::calc_impulse_to_reduce_energy_level(IVP_DOUBLE 
 IVP_DOUBLE IVP_Mutual_Energizer::calc_energy_potential(IVP_DOUBLE speed_pot, IVP_DOUBLE mass0, IVP_DOUBLE mass1, IVP_DOUBLE inv_mass0, IVP_DOUBLE inv_mass1)
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    return fp.return_double(ivp_energy_potential(fp, speed_pot, mass0, mass1, inv_mass0, inv_mass1));
+    return ivp_x87_evaluate_returned("energy potential", [&](auto &fp) {
+        return ivp_energy_potential(fp, speed_pot, mass0, mass1, inv_mass0, inv_mass1);
+    });
 #else
     IVP_DOUBLE x=speed_pot/(inv_mass0+inv_mass1);
     IVP_DOUBLE speed1=speed_pot-x*inv_mass1;
@@ -1902,14 +1927,19 @@ void IVP_Mutual_Energizer::get_rot_inertia(IVP_Core *core, IVP_U_Float_Point *ro
 	IVP_U_Float_Point rot_vec_abs;
 	rot_vec_abs.set_pairwise_mult(rot_vec_obj, core->get_rot_inertia());
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_U_Float80 length = rot_vec_abs.real_length_extended(fp);
-    *rot_inertia = fp.store_double(length);
-    const IVP_X87_Arithmetic::Relation relation = fp.compare(length, fp.load(P_DOUBLE_EPS));
-    if (relation == IVP_X87_Arithmetic::LESS || relation == IVP_X87_Arithmetic::UNORDERED)
-        *rot_inertia = *inv_rot_inertia = 1.0;
-    else
-        *inv_rot_inertia = fp.store_double(fp.divide(fp.load(1.0), length));
+	struct Inertia { double value, inverse; };
+	const Inertia inertia = ivp_x87_evaluate<Inertia>("inertia in a direction", [&](auto &fp, Inertia &out) {
+		const auto length = fp.square_root(ivp_x87_point_square(fp, rot_vec_abs));
+		if (ivp_x87_below(fp, length, fp.load(P_DOUBLE_EPS)))
+		{
+			out.value = out.inverse = 1.0;
+			return;
+		}
+		out.value = fp.store_double(length);
+		out.inverse = fp.store_double(fp.divide(fp.load(1.0), length));
+	});
+	*rot_inertia = inertia.value;
+	*inv_rot_inertia = inertia.inverse;
 #else
 	*rot_inertia = rot_vec_abs.real_length();
 	if (*rot_inertia < P_DOUBLE_EPS)
@@ -1981,11 +2011,16 @@ void IVP_Mutual_Energizer::calc_energy_potential()
 #if IVP_ENABLE_X87_EMULATION
 	// RVA 0x1D060: the rotation energy is stored first; the translation energy
 	// stays in ST0 for the sum.
-	IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-	rot_energy_potential = fp.store_double(ivp_energy_potential(fp, rot_speed_potential, rot_inertia[0], rot_inertia[1], inv_rot_inertia[0], inv_rot_inertia[1]));
-	const IVP_U_Float80 trans = ivp_energy_potential(fp, trans_speed_potential, trans_inertia[0], trans_inertia[1], inv_trans_inertia[0], inv_trans_inertia[1]);
-	trans_energy_potential = fp.store_double(trans);
-	whole_mutual_energy = fp.store_double(fp.add(trans, fp.load(rot_energy_potential)));
+	struct Energies { double rot, trans, whole; };
+	const Energies energies = ivp_x87_evaluate<Energies>("mutual energy", [&](auto &fp, Energies &out) {
+		out.rot = fp.store_double(ivp_energy_potential(fp, rot_speed_potential, rot_inertia[0], rot_inertia[1], inv_rot_inertia[0], inv_rot_inertia[1]));
+		const auto trans = ivp_energy_potential(fp, trans_speed_potential, trans_inertia[0], trans_inertia[1], inv_trans_inertia[0], inv_trans_inertia[1]);
+		out.trans = fp.store_double(trans);
+		out.whole = fp.store_double(fp.add(trans, fp.load(out.rot)));
+	});
+	rot_energy_potential = energies.rot;
+	trans_energy_potential = energies.trans;
+	whole_mutual_energy = energies.whole;
 #else
 	rot_energy_potential = calc_energy_potential(rot_speed_potential, rot_inertia[0], rot_inertia[1], inv_rot_inertia[0], inv_rot_inertia[1]);
 	trans_energy_potential = calc_energy_potential(trans_speed_potential, trans_inertia[0], trans_inertia[1], inv_trans_inertia[0], inv_trans_inertia[1]);
@@ -1999,20 +2034,30 @@ void IVP_Mutual_Energizer::destroy_percent_energy(IVP_DOUBLE percent_energy_to_d
 	// RVA 0x1D0E0: the energies to destroy are stored as doubles; the
 	// rotation impulse is stored, the translation impulse stays in ST; each
 	// push factor (impulse * inverse inertia) stays in ST.
-	IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-	const IVP_U_Float80 percent = fp.load(percent_energy_to_destroy);
-	const IVP_DOUBLE rot_impulse = fp.store_double(ivp_impulse_to_reduce_energy_level(fp, rot_speed_potential, inv_rot_inertia[0], inv_rot_inertia[1],
-		fp.store_double(fp.multiply(percent, fp.load(rot_energy_potential)))));
-	const IVP_U_Float80 trans_impulse = ivp_impulse_to_reduce_energy_level(fp, trans_speed_potential, inv_trans_inertia[0], inv_trans_inertia[1],
-		fp.store_double(fp.multiply(percent, fp.load(trans_energy_potential))));
-	if (!core[0]->physical_unmoveable) // retail 0x1D152 tests only physical_unmoveable, not pinned
-	{
-		ivp_energizer_add_multiple(fp, &core[0]->speed_change, &trans_vec_world, fp.multiply(trans_impulse, fp.load(inv_trans_inertia[0])));
-		ivp_energizer_add_multiple(fp, &core[0]->rot_speed_change, &rot_vec_obj[0], fp.multiply(fp.load(rot_impulse), fp.load(inv_rot_inertia[0])));
-	}
-	trans_vec_world.mult(-1.0f);
-	ivp_energizer_add_multiple(fp, &core[1]->speed_change, &trans_vec_world, fp.multiply(trans_impulse, fp.load(inv_trans_inertia[1])));
-	ivp_energizer_add_multiple(fp, &core[1]->rot_speed_change, &rot_vec_obj[1], fp.multiply(fp.load(rot_impulse), fp.load(inv_rot_inertia[1])));
+	struct Changed { float speed[2][3], rot[2][3]; };
+	const bool moves0 = !core[0]->physical_unmoveable; // retail 0x1D152 tests only physical_unmoveable, not pinned
+	IVP_U_Float_Point against;
+	against.set_multiple(&trans_vec_world, -1.0f);
+	const Changed changed = ivp_x87_evaluate<Changed>("reduced energy", [&](auto &fp, Changed &out) {
+		const auto percent = fp.load(percent_energy_to_destroy);
+		const auto rot_impulse = fp.round_double(ivp_impulse_to_reduce_energy_level(fp, rot_speed_potential, inv_rot_inertia[0], inv_rot_inertia[1],
+			fp.store_double(fp.multiply(percent, fp.load(rot_energy_potential)))));
+		const auto trans_impulse = ivp_impulse_to_reduce_energy_level(fp, trans_speed_potential, inv_trans_inertia[0], inv_trans_inertia[1],
+			fp.store_double(fp.multiply(percent, fp.load(trans_energy_potential))));
+		for (int i = moves0 ? 0 : 1; i < 2; ++i)
+		{
+			ivp_energizer_add_multiple(fp, out.speed[i], &core[i]->speed_change, i ? &against : &trans_vec_world,
+				fp.multiply(trans_impulse, fp.load(inv_trans_inertia[i])));
+			ivp_energizer_add_multiple(fp, out.rot[i], &core[i]->rot_speed_change, &rot_vec_obj[i], fp.multiply(rot_impulse, fp.load(inv_rot_inertia[i])));
+		}
+	});
+	trans_vec_world = against;
+	for (int i = moves0 ? 0 : 1; i < 2; ++i)
+		for (int axis = 0; axis < 3; ++axis)
+		{
+			core[i]->speed_change.k[axis] = changed.speed[i][axis];
+			core[i]->rot_speed_change.k[axis] = changed.rot[i][axis];
+		}
 #else
 	IVP_DOUBLE rot_impulse = calc_impulse_to_reduce_energy_level(rot_speed_potential, inv_rot_inertia[0], inv_rot_inertia[1], percent_energy_to_destroy * rot_energy_potential);
 	IVP_DOUBLE trans_impulse = calc_impulse_to_reduce_energy_level(trans_speed_potential, inv_trans_inertia[0], inv_trans_inertia[1], percent_energy_to_destroy * trans_energy_potential);
@@ -2037,15 +2082,20 @@ IVP_DOUBLE IVP_Friction_Core_Pair::destroy_mutual_energy(IVP_DOUBLE d_e)
 #if IVP_ENABLE_X87_EMULATION
 	// RVA 0x1D2A0: the limit stays in ST for the comparison (stored only when
 	// it replaces d_e); an unordered energy returns 0 like a small one.
-	IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-	const IVP_U_Float80 whole = fp.load(mutual_energizer_stack.whole_mutual_energy);
-	const IVP_U_Float80 maximum = fp.multiply(whole, fp.load((IVP_DOUBLE)MAX_ENERGY_DESTROY));
-	if (fp.compare(fp.load(d_e), maximum) == IVP_X87_Arithmetic::GREATER)
-		d_e = fp.store_double(maximum);
-	const IVP_X87_Arithmetic::Relation relation = fp.compare(whole, fp.load(P_DOUBLE_EPS));
-	if (relation == IVP_X87_Arithmetic::LESS || relation == IVP_X87_Arithmetic::UNORDERED)
+	struct Destroy { double energy, percent; int64_t any; };
+	const Destroy destroy = ivp_x87_evaluate<Destroy>("energy to destroy", [&](auto &fp, Destroy &out) {
+		const auto whole = fp.load(mutual_energizer_stack.whole_mutual_energy);
+		const auto maximum = fp.multiply(whole, fp.load((IVP_DOUBLE)MAX_ENERGY_DESTROY));
+		out.energy = fp.compare(fp.load(d_e), maximum) == IVP_X87_Arithmetic::GREATER ? fp.store_double(maximum) : d_e;
+		if (ivp_x87_below(fp, whole, fp.load(P_DOUBLE_EPS)))
+			return;
+		out.any = 1;
+		out.percent = fp.store_double(fp.divide(fp.load(out.energy), whole));
+	});
+	if (!destroy.any)
 		return 0.0f;
-	mutual_energizer_stack.destroy_percent_energy(fp.store_double(fp.divide(fp.load(d_e), whole)));
+	d_e = destroy.energy;
+	mutual_energizer_stack.destroy_percent_energy(destroy.percent);
 	return d_e;
 #else
 	IVP_DOUBLE max_energy_to_destroy = MAX_ENERGY_DESTROY * mutual_energizer_stack.whole_mutual_energy;
@@ -2272,27 +2322,18 @@ void IVP_Contact_Point::calc_virtual_mass_of_mindist()
 	// RVA 0x1D3D0: one moving core keeps 0xC200's ST result; two cores store
 	// both as doubles, then (m1*m0)/(m1+m0) and 1/m stay in ST until the float
 	// store. Retail has no P_DOUBLE_EPS guards here.
-	IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-	IVP_U_Float80 virt_mass;
-	if (core[0]->physical_unmoveable)
-	{
-		virt_mass = core[1]->calc_virt_mass_worst_case_extended(fp, &tmp_contact_info->contact_point_cs[1]);
-	}
-	else if (core[1]->physical_unmoveable)
-	{
-		virt_mass = core[0]->calc_virt_mass_worst_case_extended(fp, &tmp_contact_info->contact_point_cs[0]);
-	}
-	else
-	{
-		IVP_DOUBLE vmass_no_dir[2];
-		for (int j = 0; j < 2; j++)
+	this->inv_virt_mass_mindist_no_dir = ivp_x87_evaluate<float>("inverse virtual mass", [&](auto &fp, float &out) {
+		const auto mass = [&](int j) { return core[j]->calc_virt_mass_worst_case_extended(fp, &tmp_contact_info->contact_point_cs[j]); };
+		if (core[0]->physical_unmoveable)
+			out = fp.store_float(fp.divide(fp.load(1.0), mass(1)));
+		else if (core[1]->physical_unmoveable)
+			out = fp.store_float(fp.divide(fp.load(1.0), mass(0)));
+		else
 		{
-			vmass_no_dir[j] = fp.store_double(core[j]->calc_virt_mass_worst_case_extended(fp, &tmp_contact_info->contact_point_cs[j]));
+			const auto mass0 = fp.round_double(mass(0)), mass1 = fp.round_double(mass(1));
+			out = fp.store_float(fp.divide(fp.load(1.0), fp.divide(fp.multiply(mass1, mass0), fp.add(mass1, mass0))));
 		}
-		virt_mass = fp.divide(fp.multiply(fp.load(vmass_no_dir[1]), fp.load(vmass_no_dir[0])),
-			fp.add(fp.load(vmass_no_dir[1]), fp.load(vmass_no_dir[0])));
-	}
-	this->inv_virt_mass_mindist_no_dir = fp.store_float(fp.divide(fp.load(1.0), virt_mass));
+	});
 #else
 	IVP_DOUBLE virt_mass_mindist_no_dir;
 	if (core[0]->physical_unmoveable)
@@ -2529,10 +2570,11 @@ void IVP_Friction_System::do_simulation_controller(IVP_Event_Sim *es, IVP_U_Vect
 
 #if IVP_ENABLE_X87_EMULATION
 		// Retail RVA 0x1D750: ((inv * pressure) * factor) * dt * dt in ST, one float store.
-		IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-		const IVP_U_Float80 dt = fp.load(es->delta_time);
-		const IVP_FLOAT max_local_spring_len = fp.store_float(fp.multiply(fp.multiply(fp.multiply(fp.multiply(
-			fp.load(cp->inv_virt_mass_mindist_no_dir), fp.load(cp->now_friction_pressure)), fp.load(cp->real_friction_factor)), dt), dt));
+		const IVP_FLOAT max_local_spring_len = ivp_x87_evaluate<float>("spring length", [&](auto &fp, float &out) {
+			const auto dt = fp.load(es->delta_time);
+			out = fp.store_float(fp.multiply(fp.multiply(fp.multiply(fp.multiply(
+				fp.load(cp->inv_virt_mass_mindist_no_dir), fp.load(cp->now_friction_pressure)), fp.load(cp->real_friction_factor)), dt), dt));
+		});
 
 		cp->calc_pretension(max_local_spring_len, IVP_FALSE);
 #else

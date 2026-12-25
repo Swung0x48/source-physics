@@ -93,14 +93,15 @@ void IVP_Friction_Solver::apply_impulse(const IVP_Impact_Solver_Long_Term *info,
     // core's speed go through add_multiple (0x10290), the first core's factor
     // -(inv_mass*impulse) passed as a double; the second core's speed is
     // inlined with its factor extended, x stored straight, y and z spilled.
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
     IVP_Core *c0;
     if ((c0 = info->contact_core[0]))
     {
         IVP_U_Float_Point hp;
         hp.set_pairwise_mult(&info->contact_cross_nomal_cs[0], c0->get_inv_rot_inertia());
         c0->rot_speed.add_multiple(&hp, -impulse);
-        c0->speed.add_multiple(&info->surf_normal, fp.store_double(fp.negate(fp.multiply(fp.load(c0->get_inv_mass()), fp.load(impulse)))));
+        c0->speed.add_multiple(&info->surf_normal, ivp_x87_evaluate<double>("negative push", [&](auto &fp, double &out) {
+            out = fp.store_double(fp.negate(fp.multiply(fp.load(c0->get_inv_mass()), fp.load(impulse))));
+        }));
     }
     IVP_Core *c1;
     if ((c1 = info->contact_core[1]))
@@ -108,12 +109,16 @@ void IVP_Friction_Solver::apply_impulse(const IVP_Impact_Solver_Long_Term *info,
         IVP_U_Float_Point hp;
         hp.set_pairwise_mult(&info->contact_cross_nomal_cs[1], c1->get_inv_rot_inertia());
         c1->rot_speed.add_multiple(&hp, impulse);
-        const IVP_U_Float80 f = fp.multiply(fp.load(c1->get_inv_mass()), fp.load(impulse));
+        const IVP_X87_Vector<float> speed = ivp_x87_evaluate<IVP_X87_Vector<float> >("pushed speed", [&](auto &fp, IVP_X87_Vector<float> &out) {
+            const auto f = fp.multiply(fp.load(c1->get_inv_mass()), fp.load(impulse));
+            for (int i = 0; i < 3; ++i)
+            {
+                const auto sum = fp.add(fp.multiply(fp.load(info->surf_normal.k[i]), f), fp.load(c1->speed.k[i]));
+                out.k[i] = i == 0 ? fp.store_float(sum) : fp.store_float(ivp_x87_within_double(fp, sum));
+            }
+        });
         for (int i = 0; i < 3; ++i)
-        {
-            const IVP_U_Float80 sum = fp.add(fp.multiply(fp.load(info->surf_normal.k[i]), f), fp.load(c1->speed.k[i]));
-            c1->speed.k[i] = i == 0 ? fp.store_float(sum) : fp.store_float(fp.round_double(sum));
-        }
+            c1->speed.k[i] = speed.k[i];
     }
 #else
     IVP_Core *c0;
@@ -151,9 +156,9 @@ void IVP_Friction_Solver::async_apply_impulse(const IVP_Impact_Solver_Long_Term 
 #if IVP_ENABLE_X87_EMULATION
         // RVA 0x3659B (inline in do_resulting_pushes): fld inv_mass; fmul
         // impulse; fchs; fstp qword - the product rounds in ST, then to double.
-        IVP_X87_Arithmetic fp0(IVP_X87_Control::current());
-        c0->speed_change.add_multiple(&info->surf_normal,
-            fp0.store_double(fp0.negate(fp0.multiply(fp0.load(c0->get_inv_mass()), fp0.load(impulse)))));
+        c0->speed_change.add_multiple(&info->surf_normal, ivp_x87_evaluate<double>("negative push, later", [&](auto &fp, double &out) {
+            out = fp.store_double(fp.negate(fp.multiply(fp.load(c0->get_inv_mass()), fp.load(impulse))));
+        }));
 #else
         c0->speed_change.add_multiple(&info->surf_normal, -impulse * c0->get_inv_mass());
 #endif
@@ -165,21 +170,26 @@ void IVP_Friction_Solver::async_apply_impulse(const IVP_Impact_Solver_Long_Term 
         IVP_U_Float_Point hp;
         hp.set_pairwise_mult(&info->contact_cross_nomal_cs[1], c1->get_inv_rot_inertia());
 #if IVP_ENABLE_X87_EMULATION
-        IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-        for (int axis = 0; axis < 3; ++axis)
-        {
-            IVP_U_Float80 inertia = axis == 0 ? fp.multiply(fp.load(info->contact_cross_nomal_cs[1].k[0]),
-                fp.load(c1->get_inv_rot_inertia()->k[0])) : fp.load(hp.k[axis]);
-            c1->rot_speed_change.k[axis] = fp.store_float(fp.add(fp.load(c1->rot_speed_change.k[axis]), fp.multiply(inertia, fp.load(impulse))));
-        }
         // RVA 0x3660F: inv_mass*impulse stays in ST; y and z are spilled as
         // doubles before the float stores, x goes straight to float.
-        const IVP_U_Float80 mass_impulse = fp.multiply(fp.load(c1->get_inv_mass()), fp.load(impulse));
-        const IVP_DOUBLE speed_y = fp.store_double(fp.add(fp.multiply(fp.load(info->surf_normal.k[1]), mass_impulse), fp.load(c1->speed_change.k[1])));
-        const IVP_DOUBLE speed_z = fp.store_double(fp.add(fp.multiply(fp.load(info->surf_normal.k[2]), mass_impulse), fp.load(c1->speed_change.k[2])));
-        c1->speed_change.k[0] = fp.store_float(fp.add(fp.multiply(fp.load(info->surf_normal.k[0]), mass_impulse), fp.load(c1->speed_change.k[0])));
-        c1->speed_change.k[1] = fp.store_float(fp.load(speed_y));
-        c1->speed_change.k[2] = fp.store_float(fp.load(speed_z));
+        struct Changed { float rot[3], speed[3]; };
+        const Changed changed = ivp_x87_evaluate<Changed>("pushed speed, later", [&](auto &fp, Changed &out) {
+            const auto push = fp.load(impulse);
+            const auto mass_impulse = fp.multiply(fp.load(c1->get_inv_mass()), push);
+            for (int axis = 0; axis < 3; ++axis)
+            {
+                const auto before = fp.load(c1->rot_speed_change.k[axis]);
+                out.rot[axis] = axis == 0 ? fp.store_float(fp.add(before, fp.multiply(fp.multiply(fp.load(info->contact_cross_nomal_cs[1].k[0]),
+                    fp.load(c1->get_inv_rot_inertia()->k[0])), push))) : fp.store_float(fp.add(before, fp.multiply(fp.load(hp.k[axis]), push)));
+                const auto speed = fp.add(fp.multiply(fp.load(info->surf_normal.k[axis]), mass_impulse), fp.load(c1->speed_change.k[axis]));
+                out.speed[axis] = axis == 0 ? fp.store_float(speed) : fp.store_float(ivp_x87_within_double(fp, speed));
+            }
+        });
+        for (int axis = 0; axis < 3; ++axis)
+        {
+            c1->rot_speed_change.k[axis] = changed.rot[axis];
+            c1->speed_change.k[axis] = changed.speed[axis];
+        }
 #else
         // RVA 0x364C0 retains the second core's X inertia product in x87;
         // only Y/Z pass through the float hp spills before the impulse.

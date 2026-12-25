@@ -178,32 +178,10 @@ void IVP_Core::get_diff_surface_speed_of_two_cores_on_test(const IVP_Core *this_
     diff_speed_this_minus_other_out->subtract(&world_this, &world_other);
 }
 
-#if IVP_ENABLE_X87_EMULATION
-IVP_U_Float80 IVP_Core::calc_virt_mass_worst_case_extended(IVP_X87_Arithmetic &fp,
-    const IVP_U_Float_Point *core_point) const
-{
-    const IVP_U_Float_Point *inverse = get_inv_rot_inertia();
-    const IVP_U_Float80 square_x = fp.round_float(fp.multiply(fp.load(core_point->k[0]), fp.load(core_point->k[0])));
-    const IVP_U_Float80 square_y = fp.round_float(fp.multiply(fp.load(core_point->k[1]), fp.load(core_point->k[1])));
-    const IVP_U_Float80 square_z = fp.multiply(fp.load(core_point->k[2]), fp.load(core_point->k[2]));
-    IVP_U_Float80 sums[3] = {
-        fp.round_float(fp.add(square_y, square_z)),
-        fp.round_float(fp.add(square_x, square_z)), fp.add(square_x, square_y) };
-    for (int axis = 0; axis < 3; ++axis)
-        sums[axis] = fp.round_float(fp.multiply(sums[axis], fp.load(inverse->k[axis])));
-    IVP_U_Float80 maximum = sums[0];
-    if (fp.compare(sums[1], maximum) == IVP_X87_Arithmetic::GREATER) maximum = sums[1];
-    if (fp.compare(sums[2], maximum) == IVP_X87_Arithmetic::GREATER) maximum = sums[2];
-    // retail 0xC28C adds inv_mass unconditionally (the pinned case, @@CBPIN, came with the Source port)
-    return fp.divide(fp.load(1.0), fp.add(maximum, fp.load(get_inv_mass())));
-}
-#endif
-
 IVP_DOUBLE IVP_Core::calc_virt_mass_worst_case(const IVP_U_Float_Point *core_point) const
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    return fp.return_double(calc_virt_mass_worst_case_extended(fp, core_point));
+    return ivp_x87_evaluate_returned("virtual mass, worst case", [&](auto &fp) { return calc_virt_mass_worst_case_extended(fp, core_point); });
 #else
     IVP_U_Float_Point worst_direction;
     worst_direction.k[0] = core_point->k[1] * core_point->k[1] + core_point->k[2] * core_point->k[2];
@@ -773,27 +751,29 @@ void IVP_Core::async_push_core_ws(const IVP_U_Point *world_point,
                                   const IVP_U_Float_Point *impulse_in_world)
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
     const IVP_U_Matrix *matrix = get_m_world_f_core_PSI();
     IVP_U_Float_Point offset, cross;
     offset.subtract(world_point, matrix->get_position());
     cross.calc_cross_product(&offset, impulse_in_world);
     const IVP_U_Float_Point *inverse = get_inv_rot_inertia();
-    IVP_U_Float80 projected[3];
+    struct Changed { float rot[3], speed[3]; };
+    const Changed changed = ivp_x87_evaluate<Changed>("push of a core", [&](auto &fp, Changed &out) {
+        for (int axis = 0; axis < 3; ++axis)
+        {
+            const auto projected = ivp_x87_dot3(fp, fp.load(matrix->get_elem(2, axis)), fp.load(cross.k[2]),
+                fp.load(matrix->get_elem(1, axis)), fp.load(cross.k[1]), fp.load(matrix->get_elem(0, axis)), fp.load(cross.k[0]));
+            const auto before = fp.load(rot_speed_change.k[axis]), inertia = fp.load(inverse->k[axis]);
+            out.rot[axis] = axis == 2 ? fp.store_float(fp.add(fp.multiply(fp.round_double(projected), inertia), before)) :
+                fp.store_float(fp.add(fp.round_float(fp.multiply(fp.round_float(projected), inertia)), before));
+            const auto speed = fp.add(fp.multiply(fp.load(impulse_in_world->k[axis]), fp.load(get_inv_mass())), fp.load(speed_change.k[axis]));
+            out.speed[axis] = axis != 0 ? fp.store_float(ivp_x87_within_double(fp, speed)) : fp.store_float(speed);
+        }
+    });
     for (int axis = 0; axis < 3; ++axis)
     {
-        projected[axis] = fp.add(fp.add(
-            fp.multiply(fp.load(matrix->get_elem(2, axis)), fp.load(cross.k[2])),
-            fp.multiply(fp.load(matrix->get_elem(1, axis)), fp.load(cross.k[1]))),
-            fp.multiply(fp.load(matrix->get_elem(0, axis)), fp.load(cross.k[0])));
-        projected[axis] = axis == 2 ? fp.round_double(projected[axis]) : fp.round_float(projected[axis]);
-        projected[axis] = fp.multiply(projected[axis], fp.load(inverse->k[axis]));
-        if (axis != 2) projected[axis] = fp.round_float(projected[axis]);
-        projected[axis] = fp.add(projected[axis], fp.load(rot_speed_change.k[axis]));
+        rot_speed_change.k[axis] = changed.rot[axis];
+        speed_change.k[axis] = changed.speed[axis];
     }
-    for (int axis = 0; axis < 3; ++axis)
-        rot_speed_change.k[axis] = fp.store_float(projected[axis]);
-    ivp_core_linear_impulse(fp, impulse_in_world, get_inv_mass(), &speed_change, &speed_change);
 #else
 
     const IVP_U_Matrix *m_world_f_core = get_m_world_f_core_PSI();

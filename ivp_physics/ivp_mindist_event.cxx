@@ -519,17 +519,16 @@ IVP_DOUBLE IVP_3D_Solver_KK_COLL::get_value(IVP_U_Matrix *K_w_f_c, IVP_U_Matrix 
     // ST, res stored as a double; the square length (y, z, x) is stored as the
     // float argument of isqrt_float (0xDAE0), whose extended result scales
     // res and side in ST.
-    // No certificate: for edges that nearly touch the difference is so small that the model's roundings of the dot
+    // The difference on the model alone: for edges that nearly touch it is so small that the model's roundings of the dot
     // products reach its last bits.
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const auto h0 = fp.load(H.k[0]), h1 = fp.load(H.k[1]), h2 = fp.load(H.k[2]);
-    const auto k_dot = fp.add(fp.add(fp.multiply(h2, fp.load(k_point_world.k[2])),
-        fp.multiply(h1, fp.load(k_point_world.k[1]))), fp.multiply(fp.load(k_point_world.k[0]), h0));
-    const auto l_dot = fp.add(fp.add(fp.multiply(h2, fp.load(l_point_world.k[2])),
-        fp.multiply(h1, fp.load(l_point_world.k[1]))), fp.multiply(fp.load(l_point_world.k[0]), h0));
-    const IVP_DOUBLE res = fp.store_double(fp.subtract(k_dot, l_dot));
-    const IVP_FLOAT square = fp.store_float(fp.add(fp.add(fp.multiply(h1, h1), fp.multiply(h2, h2)), fp.multiply(h0, h0)));
-    return fp.return_double(fp.multiply(fp.multiply(IVP_Fast_Math::isqrt_extended(fp, double(square), 2), fp.load(res)), fp.load(side)));
+    const IVP_DOUBLE res = ivp_x87_evaluate_model<double>([&](auto &fp, double &out) {
+        out = fp.store_double(fp.subtract(ivp_x87_point_dot(fp, H, k_point_world), ivp_x87_point_dot(fp, H, l_point_world)));
+    });
+    return ivp_x87_evaluate_returned("edge to edge", [&](auto &fp) {
+        const auto h0 = fp.load(H.k[0]), h1 = fp.load(H.k[1]), h2 = fp.load(H.k[2]);
+        const auto square = fp.store_float(ivp_x87_dot3(fp, h1, h1, h2, h2, h0, h0));
+        return fp.multiply(fp.multiply(IVP_Fast_Math::isqrt_extended(fp, double(square), 2), fp.load(res)), fp.load(side));
+    });
 #else
     IVP_DOUBLE res = H.dot_product(&k_point_world) - H.dot_product(&l_point_world);
     IVP_DOUBLE iH_len = IVP_Inline_Math::isqrt_float(H.quad_length()); // bad, but allows good estimate for first deviation
@@ -733,9 +732,10 @@ void IVP_Mindist_Event_Solver::calc_next_event_KK(const IVP_Compact_Edge *K,
 #if IVP_ENABLE_X87_EMULATION
         // Retail RVA 0x2BC7B: the float product in ST (fld, fmul, fchs), stored
         // once as a double; C++ would round it to float first.
-        IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-        const IVP_DOUBLE sec_dist = fp.store_double(fp.negate(fp.multiply(fp.load(ivp_mindist_settings.mindist_change_force_dist),
-            fp.load(cache_e->core->inv_object_diameter))));
+        const IVP_DOUBLE sec_dist = ivp_x87_evaluate<double>("sector distance, edges", [&](auto &fp, double &out) {
+            out = fp.store_double(fp.negate(fp.multiply(fp.load(ivp_mindist_settings.mindist_change_force_dist),
+                fp.load(cache_e->core->inv_object_diameter))));
+        });
 #else
         IVP_DOUBLE sec_dist = -ivp_mindist_settings.mindist_change_force_dist * cache_e->core->inv_object_diameter;
 #endif

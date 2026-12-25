@@ -702,9 +702,10 @@ void IVP_Friction_System::fs_recalc_all_contact_points()
 			fr_mindist->recalc_friction_s_vals();
 #if IVP_ENABLE_X87_EMULATION
 			// Retail 0xB190: (old - new) * pressure + sum in ST, one float store per contact.
-			IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-			energy_diff_sum = fp.store_float(fp.add(fp.multiply(fp.subtract(fp.load(old_gap_len), fp.load(fr_mindist->get_gap_length())),
-				fp.load(fr_mindist->now_friction_pressure)), fp.load(energy_diff_sum)));
+			energy_diff_sum = ivp_x87_evaluate<float>("energy of a gap", [&](auto &fp, float &out) {
+				out = fp.store_float(fp.add(fp.multiply(fp.subtract(fp.load(old_gap_len), fp.load(fr_mindist->get_gap_length())),
+					fp.load(fr_mindist->now_friction_pressure)), fp.load(energy_diff_sum)));
+			});
 #else
 			// energy considerations
 			// when gap is gettinger bigger, potential energy is gained

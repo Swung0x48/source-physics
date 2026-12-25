@@ -271,14 +271,15 @@ void IVP_Impact_Solver::do_rescue_push(IVP_U_Float_Point *push_dir_norm, IVP_BOO
 	core[1]->get_surface_speed_on_test(obj_point[1], &translation, &rotation, &world_speed1);
 
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    IVP_U_Float80 projected[3];
-    for (int axis = 0; axis < 3; ++axis)
-        projected[axis] = fp.multiply(fp.subtract(fp.load(world_speed1.k[axis]), fp.load(world_speed0.k[axis])), fp.load(diff_vec_world.k[axis]));
-    IVP_U_Float80 velocity = fp.add(fp.add(projected[2], projected[1]), projected[0]);
-    if (panic_mode == IVP_TRUE && fp.compare(velocity, fp.load(0.0)) == IVP_X87_Arithmetic::GREATER)
-        velocity = fp.load(0.0);
-    IVP_DOUBLE desired_velo_change = fp.store_double(fp.subtract(fp.load(rescue_speed_impact_solver), velocity));
+    IVP_DOUBLE desired_velo_change = ivp_x87_evaluate<double>("rescue push", [&](auto &fp, double &out) {
+        const auto projected = [&](int axis) {
+            return fp.multiply(fp.subtract(fp.load(world_speed1.k[axis]), fp.load(world_speed0.k[axis])), fp.load(diff_vec_world.k[axis]));
+        };
+        auto velocity = ivp_x87_wide(fp, fp.add(fp.add(projected(2), projected(1)), projected(0)));
+        if (panic_mode == IVP_TRUE && fp.compare(velocity, fp.load(0.0)) == IVP_X87_Arithmetic::GREATER)
+            velocity = ivp_x87_wide(fp, fp.load(0.0));
+        out = fp.store_double(fp.subtract(fp.load(rescue_speed_impact_solver), velocity));
+    });
 #else
     IVP_DOUBLE dist_velocity=
         (IVP_DOUBLE(world_speed1.k[2])-world_speed0.k[2])*diff_vec_world.k[2]
@@ -441,10 +442,11 @@ void IVP_Impact_Solver::do_impact(IVP_Core *pushed_cores[2], IVP_BOOL allow_dela
 #if IVP_ENABLE_X87_EMULATION
 	{
 		// Retail RVA 0x22ED9: the whole expression in ST, rounded at the double store.
-		IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-		const IVP_U_Float80 one = fp.load(1.0f);
-		const IVP_U_Float80 scaled = fp.divide(one, fp.add(fp.multiply(fp.load((int32_t)pushes_while_system), fp.load(IVP_INV_HALF_CONSERVATION_STEPS)), one));
-		used_conservation = fp.store_double(fp.subtract(one, fp.multiply(scaled, fp.subtract(one, fp.load(percent_energy_conservation)))));
+		used_conservation = ivp_x87_evaluate<double>("energy conservation", [&](auto &fp, double &out) {
+			const auto one = fp.load(1.0f);
+			const auto scaled = fp.divide(one, fp.add(fp.multiply(fp.load((int32_t)pushes_while_system), fp.load(IVP_INV_HALF_CONSERVATION_STEPS)), one));
+			out = fp.store_double(fp.subtract(one, fp.multiply(scaled, fp.subtract(one, fp.load(percent_energy_conservation)))));
+		});
 	}
 #else
 	used_conservation = 1.0f - (1.0f / (pushes_while_system * IVP_INV_HALF_CONSERVATION_STEPS + 1.0f)) * (1.0f - percent_energy_conservation);
@@ -519,18 +521,12 @@ void IVP_Impact_Solver::do_impact(IVP_Core *pushed_cores[2], IVP_BOOL allow_dela
 	// multiplies by 0.1f and stores the double.
 	calc_virt_masses_impact_solver(surf_normal);
 	IVP_DOUBLE impulse;
-	{
-		IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-		IVP_U_Float80 push_v1 = fp.negate(fp.add(fp.add(
-			fp.multiply(fp.load(surf_normal->k[2]), fp.load(relative_world_speed.k[2])),
-			fp.multiply(fp.load(surf_normal->k[1]), fp.load(relative_world_speed.k[1]))),
-			fp.multiply(fp.load(surf_normal->k[0]), fp.load(relative_world_speed.k[0]))));
-		IVP_U_Float80 u0 = fp.multiply(push_v1, fp.load(virt_mass[1]));
-		u0 = fp.add(u0, u0);
-		const IVP_U_Float80 div_masses = fp.divide(fp.load(1.0), fp.add(fp.load(virt_mass[0]), fp.load(virt_mass[1])));
-		const IVP_U_Float80 estimate = fp.multiply(fp.multiply(u0, div_masses), fp.load(virt_mass[0]));
-		impulse = fp.store_double(fp.multiply(estimate, fp.load((double)0.1f)));
-	}
+	impulse = ivp_x87_evaluate<double>("impulse of an impact", [&](auto &fp, double &out) {
+		const auto u0 = fp.multiply(fp.negate(ivp_x87_point_dot(fp, *surf_normal, relative_world_speed)), fp.load(virt_mass[1]));
+		const auto div_masses = fp.divide(fp.load(1.0), fp.add(fp.load(virt_mass[0]), fp.load(virt_mass[1])));
+		const auto estimate = fp.multiply(fp.multiply(fp.add(u0, u0), div_masses), fp.load(virt_mass[0]));
+		out = fp.store_double(fp.multiply(estimate, fp.load((double)0.1f)));
+	});
 #else
 	IVP_DOUBLE impulse = this->estimate_push_impulse() * 0.1f; // do only 10 percent pushes
 #endif
@@ -575,31 +571,43 @@ void IVP_Impact_Solver::do_impact(IVP_Core *pushed_cores[2], IVP_BOOL allow_dela
 	// give_back_speed are stored as doubles (give_back_speed is compared before
 	// its store rounds it); speed_diff stays extended into the division.
 	{
-		IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+		const auto approach = [&] {
+			return ivp_x87_evaluate<double>("approach of an impact", [&](auto &fp, double &out) {
+				out = fp.store_double(fp.negate(ivp_x87_point_dot(fp, relative_world_speed, *surf_normal)));
+			});
+		};
 		integral_pushes_world.set_to_zero();
-		virtual_speed = fp.store_double(fp.negate(relative_world_speed.dot_product_extended(fp, surf_normal)));
+		virtual_speed = approach();
 		speed_before = virtual_speed;
-		give_back_speed = fp.store_double(fp.add(fp.multiply(fp.square_root(fp.load(used_conservation)), fp.load(virtual_speed)),
-			fp.multiply(fp.square_root(fp.load((int32_t)pushes_while_system)), fp.load((double)IVP_SPEED_ADDON_SYSTEM_IMPACT))));
+		give_back_speed = ivp_x87_evaluate<double>("speed given back", [&](auto &fp, double &out) {
+			out = fp.store_double(fp.add(fp.multiply(fp.square_root(fp.load(used_conservation)), fp.load(virtual_speed)),
+				fp.multiply(fp.square_root(fp.load((int32_t)pushes_while_system)), fp.load((double)IVP_SPEED_ADDON_SYSTEM_IMPACT))));
+		});
 		while ((virtual_speed > 0.0) && (push_counter < 100))
 		{
 			push_counter++;
 			do_push(impulse);
 			get_relative_speed_vector();
-			virtual_speed = fp.store_double(fp.negate(relative_world_speed.dot_product_extended(fp, surf_normal)));
+			virtual_speed = approach();
 			get_world_push_direction();
 		}
-		const IVP_U_Float80 give_back = fp.add(fp.load(virtual_speed), fp.load(give_back_speed));
-		give_back_speed = fp.store_double(give_back);
+		struct Given { double speed; int64_t positive; };
+		const Given given = ivp_x87_evaluate<Given>("speed left to give", [&](auto &fp, Given &out) {
+			const auto give_back = fp.add(fp.load(virtual_speed), fp.load(give_back_speed));
+			out.speed = fp.store_double(give_back);
+			out.positive = fp.compare(give_back, fp.load(0.0)) == IVP_X87_Arithmetic::GREATER;
+		});
+		give_back_speed = given.speed;
 		world_push_direction.set_multiple(surf_normal, -1.0f);
-		if ((fp.compare(give_back, fp.load(0.0)) == IVP_X87_Arithmetic::GREATER) && (push_counter != 100))
+		if (given.positive && (push_counter != 100))
 		{
 			do_push(1); // test push @@CB
 			get_relative_speed_vector();
-			const IVP_U_Float80 speed_diff = fp.add(relative_world_speed.dot_product_extended(fp, surf_normal), fp.load(virtual_speed));
-			IVP_DOUBLE target_push = 0.0;
-			if (fp.compare(fp.absolute(speed_diff), fp.load((double)IMPACT_EPS)) == IVP_X87_Arithmetic::GREATER)
-				target_push = fp.store_double(fp.divide(fp.load(give_back_speed), speed_diff));
+			const IVP_DOUBLE target_push = ivp_x87_evaluate<double>("last push", [&](auto &fp, double &out) {
+				const auto speed_diff = fp.add(ivp_x87_point_dot(fp, relative_world_speed, *surf_normal), fp.load(virtual_speed));
+				if (fp.compare(fp.absolute(speed_diff), fp.load((double)IMPACT_EPS)) == IVP_X87_Arithmetic::GREATER)
+					out = fp.store_double(fp.divide(fp.load(give_back_speed), speed_diff));
+			});
 			undo_push();
 			do_push(target_push);
 		}

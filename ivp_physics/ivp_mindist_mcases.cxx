@@ -115,20 +115,21 @@ IVP_MRC_TYPE IVP_Mindist_Minimize_Solver::p_minimize_BF(IVP_Cache_Ball *m_cache_
 #if IVP_ENABLE_X87_EMULATION
         // Retail RVA 0x30E23: both projections and their difference stay in
         // ST; only the distance minus the radius is stored, as a float.
-        IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-        const IVP_U_Float80 h0 = fp.load(wHesse_vecF_os.k[0]), h1 = fp.load(wHesse_vecF_os.k[1]), h2 = fp.load(wHesse_vecF_os.k[2]);
-        const IVP_U_Float80 dist_plus_radius = fp.subtract(
-            fp.add(fp.add(fp.multiply(fp.load(p_Fos.k[2]), h2), fp.multiply(fp.load(p_Fos.k[1]), h1)), fp.multiply(fp.load(p_Fos.k[0]), h0)),
-            fp.add(fp.add(fp.multiply(fp.load(F_O_os->k[2]), h2), fp.multiply(fp.load(F_O_os->k[1]), h1)), fp.multiply(fp.load(F_O_os->k[0]), h0)));
+        struct Distance { float len; int behind; };
+        const Distance distance = ivp_x87_evaluate<Distance>("ball to face", [&](auto &fp, Distance &out) {
+            const auto dist_plus_radius = fp.subtract(ivp_x87_point_dot(fp, p_Fos, wHesse_vecF_os), ivp_x87_point_dot(fp, *F_O_os, wHesse_vecF_os));
+            out.behind = ivp_x87_below(fp, dist_plus_radius, fp.load(0.0)); // retail fcom; test ah,1
+            if (!out.behind)
+                out.len = fp.store_float(fp.subtract(dist_plus_radius, fp.load(mindist->sum_extra_radius)));
+        });
         m_cache_F->tmp.synapse->update_synapse(F, IVP_ST_TRIANGLE);
-        const IVP_X87_Arithmetic::Relation side = fp.compare(dist_plus_radius, fp.load(0.0));
-        if (side == IVP_X87_Arithmetic::LESS || side == IVP_X87_Arithmetic::UNORDERED) // retail fcom; test ah,1
+        if (distance.behind)
         { // check for backside
             m_cache_F->tmp.synapse->update_synapse(F, IVP_ST_BACKSIDE);
             this->pos_opposite_BacksideOs.set(&p_Fos);
             return IVP_MRC_BACKSIDE;
         }
-        mindist->len_numerator = fp.store_float(fp.subtract(dist_plus_radius, fp.load(mindist->sum_extra_radius)));
+        mindist->len_numerator = distance.len;
 #else
         IVP_DOUBLE dist_plus_radius = p_Fos.dot_product(&wHesse_vecF_os) - wHesse_vecF_os.dot_product(F_O_os);
         m_cache_F->tmp.synapse->update_synapse(F, IVP_ST_TRIANGLE);
@@ -174,16 +175,12 @@ static IVP_FLOAT ivp_pf_signed_distance(const IVP_U_Point *normal,
                                         const IVP_U_Float_Point *face_point)
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_U_Float80 projection = fp.add(fp.add(
-        fp.multiply(fp.load(normal->k[2]), fp.load(point->k[2])),
-        fp.multiply(fp.load(normal->k[0]), fp.load(point->k[0]))),
-        fp.multiply(fp.load(normal->k[1]), fp.load(point->k[1])));
-    const IVP_U_Float80 face = fp.add(fp.add(
-        fp.multiply(fp.load(face_point->k[1]), fp.load(normal->k[1])),
-        fp.multiply(fp.load(face_point->k[2]), fp.load(normal->k[2]))),
-        fp.multiply(fp.load(face_point->k[0]), fp.load(normal->k[0])));
-    return fp.store_float(fp.subtract(projection, face));
+    return ivp_x87_evaluate<float>("signed distance", [&](auto &fp, float &out) {
+        const auto x = fp.load(normal->k[0]), y = fp.load(normal->k[1]), z = fp.load(normal->k[2]);
+        out = fp.store_float(fp.subtract(
+            ivp_x87_dot3(fp, z, fp.load(point->k[2]), x, fp.load(point->k[0]), y, fp.load(point->k[1])),
+            ivp_x87_dot3(fp, y, fp.load(face_point->k[1]), z, fp.load(face_point->k[2]), x, fp.load(face_point->k[0]))));
+    });
 #else
     return normal->dot_product(point)-normal->dot_product(face_point);
 #endif
@@ -338,12 +335,10 @@ IVP_MRC_TYPE IVP_Mindist_Minimize_Solver::p_minimize_Leave_PF(const IVP_Compact_
                 continue; // on correct side of triangle, no check needed
 #if IVP_ENABLE_X87_EMULATION
             // Retail RVA 0x313BE: calc_qlen_KK's ST0 is compared with best_len (fcom, C0) and only then stored.
-            IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-            const IVP_U_Float80 len = IVP_CLS.calc_qlen_KK_extended(fp, min_edge, e, m_cache_P, m_cache_F);
-            const IVP_X87_Arithmetic::Relation relation = fp.compare(len, fp.load(best_len));
-            if (relation == IVP_X87_Arithmetic::LESS || relation == IVP_X87_Arithmetic::UNORDERED)
+            IVP_DOUBLE len;
+            if (IVP_CLS.calc_qlen_KK_below(min_edge, e, m_cache_P, m_cache_F, best_len, &len))
             {
-                best_len = fp.store_double(len);
+                best_len = len;
                 best_edge = e;
             }
 #else
@@ -727,11 +722,9 @@ IVP_MRC_TYPE IVP_Mindist_Minimize_Solver::p_minimize_Leave_KK(const IVP_Compact_
     {
         // Retail RVA 0x31FC2-0x32011: dist_next is stored as a double (0x31FE1); dist_prev stays in ST as
         // calc_qlen_KK returns it and is compared with that double (fcomp, C0 = less or unordered -> prev).
-        IVP_X87_Arithmetic fp(IVP_X87_Control::current());
         const IVP_DOUBLE dist_next = IVP_CLS.calc_qlen_KK(min_edge, min_plane->get_next(), min_edge_m_cache, min_plane_m_cache);
-        const IVP_U_Float80 dist_prev = IVP_CLS.calc_qlen_KK_extended(fp, min_edge, min_plane->get_prev()->get_opposite(), min_edge_m_cache, min_plane_m_cache);
-        const IVP_X87_Arithmetic::Relation relation = fp.compare(dist_prev, fp.load(dist_next));
-        if (relation == IVP_X87_Arithmetic::LESS || relation == IVP_X87_Arithmetic::UNORDERED)
+        IVP_DOUBLE dist_prev;
+        if (IVP_CLS.calc_qlen_KK_below(min_edge, min_plane->get_prev()->get_opposite(), min_edge_m_cache, min_plane_m_cache, dist_next, &dist_prev))
         {
             return p_minimize_KK(min_edge, min_plane->get_prev(), min_edge_m_cache, min_plane_m_cache);
         }

@@ -659,6 +659,18 @@ IVP_X87_FORCEINLINE V ivp_x87_wide(Fp &, const V &value) { return value; }
 template <bool Fused, class V>
 IVP_X87_FORCEINLINE IVP_X87_Pair ivp_x87_wide(IVP_X87_Certified_As<Fused> &, const V &value) { return IVP_X87_Certified_As<Fused>::pair(value); }
 #endif
+// The original's dot product of two points, (z z + y y) + x x, and square length, (x x + y y) + z z.
+template <class Fp, class A, class B>
+IVP_X87_FORCEINLINE auto ivp_x87_point_dot(Fp &fp, const A &a, const B &b)
+{
+    return ivp_x87_dot3(fp, fp.load(a.k[2]), fp.load(b.k[2]), fp.load(a.k[1]), fp.load(b.k[1]), fp.load(a.k[0]), fp.load(b.k[0]));
+}
+template <class Fp, class A>
+IVP_X87_FORCEINLINE auto ivp_x87_point_square(Fp &fp, const A &a)
+{
+    const auto x = fp.load(a.k[0]), y = fp.load(a.k[1]), z = fp.load(a.k[2]);
+    return ivp_x87_dot3(fp, x, x, y, y, z, z);
+}
 // The original's compare and test of C0: a < b, or unordered.
 template <class Fp, class A, class B>
 IVP_X87_FORCEINLINE bool ivp_x87_below(Fp &fp, const A &a, const B &b)

@@ -329,14 +329,11 @@ void IVP_Contact_Point::p_calc_friction_s_PK(const IVP_U_Point *pp, const IVP_Co
         {
             this->cp_status = IVP_CPBS_NORMAL;
             // RVA 0x1F347: (z, y, x), times i_len squared, all in ST.
-            IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-            const IVP_U_Float80 s = fp.multiply(fp.add(fp.add(fp.multiply(fp.load(vec1.k[2]), fp.load(vec2.k[2])),
-                fp.multiply(fp.load(vec2.k[1]), fp.load(vec1.k[1]))), fp.multiply(fp.load(vec2.k[0]), fp.load(vec1.k[0]))),
-                fp.multiply(fp.load(i_len), fp.load(i_len)));
             // retail fcom 0.0; test ah,1: an unordered compare breaks the friction too
-            const IVP_X87_Arithmetic::Relation before = fp.compare(s, fp.load(0.0));
-            if (before == IVP_X87_Arithmetic::LESS || before == IVP_X87_Arithmetic::UNORDERED
-                || fp.compare(s, fp.load(1.0)) == IVP_X87_Arithmetic::GREATER)
+            if (ivp_x87_evaluate<int>("beyond an edge", [&](auto &fp, int &out) {
+                const auto s = fp.multiply(ivp_x87_point_dot(fp, vec1, vec2), fp.multiply(fp.load(i_len), fp.load(i_len)));
+                out = ivp_x87_below(fp, s, fp.load(0.0)) || fp.compare(s, fp.load(1.0)) == IVP_X87_Arithmetic::GREATER;
+            }))
             {
                 info->friction_is_broken = IVP_TRUE;
             }
@@ -400,12 +397,11 @@ static IVP_DOUBLE ivp_kk_contact_fraction(const IVP_U_Point *area, const IVP_U_P
     const IVP_U_Point *last, const IVP_U_Point *point)
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_U_Float80 a = area->dot_product_extended(fp, first);
-    const IVP_U_Float80 b = area->dot_product_extended(fp, last);
-    const IVP_U_Float80 reciprocal = fp.divide(fp.load(1.0), fp.subtract(a, b));
-    const IVP_U_Float80 x = area->dot_product_extended(fp, point);
-    return fp.store_double(fp.multiply(fp.subtract(a, x), reciprocal));
+    return ivp_x87_evaluate<double>("contact fraction", [&](auto &fp, double &out) {
+        const auto a = ivp_x87_point_dot(fp, *area, *first);
+        const auto reciprocal = fp.divide(fp.load(1.0), fp.subtract(a, ivp_x87_point_dot(fp, *area, *last)));
+        out = fp.store_double(fp.multiply(fp.subtract(a, ivp_x87_point_dot(fp, *area, *point)), reciprocal));
+    });
 #else
     const IVP_DOUBLE a = area->dot_product(first);
     const IVP_DOUBLE b = area->dot_product(last);

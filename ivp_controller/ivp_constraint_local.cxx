@@ -47,23 +47,27 @@
 static void constraint_rotation_error(const IVP_U_Quat *q, IVP_U_Point *error)
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_U_Float80 cubic = fp.load(0.24f), quintic = fp.load(0.58f);
-    const IVP_U_Float80 x = fp.round_float(fp.load(q->x));
-    const IVP_U_Float80 square = fp.multiply(fp.load(q->x), x);
-    const IVP_U_Float80 cube = fp.multiply(square, x);
-    const IVP_U_Float80 fifth = fp.multiply(fp.multiply(cube, fp.round_float(square)), quintic);
-    error->k[0] = fp.store_double(fp.add(fp.add(fifth,
-        fp.multiply(fp.round_float(cube), cubic)), fp.add(x, x)));
-    const IVP_DOUBLE components[2] = { q->y, q->z };
-    for (int i = 0; i < 2; ++i)
-    {
-        const IVP_U_Float80 value = fp.load(components[i]);
-        const IVP_U_Float80 square = fp.multiply(value, value);
-        const IVP_U_Float80 cube = fp.multiply(square, value);
-        error->k[i + 1] = fp.store_double(fp.add(fp.add(value, value),
-            fp.add(fp.multiply(fp.multiply(cube, square), quintic), fp.multiply(cube, cubic))));
-    }
+    const IVP_X87_Vector<double> result = ivp_x87_evaluate<IVP_X87_Vector<double> >("rotation error", [&](auto &fp, IVP_X87_Vector<double> &out) {
+        const auto cubic = fp.load(0.24f), quintic = fp.load(0.58f);
+        {
+            const auto x = fp.round_float(fp.load(q->x));
+            const auto square = fp.multiply(fp.load(q->x), x);
+            const auto cube = fp.multiply(square, x);
+            const auto fifth = fp.multiply(fp.multiply(cube, fp.round_float(square)), quintic);
+            out.k[0] = fp.store_double(fp.add(fp.add(fifth, fp.multiply(fp.round_float(cube), cubic)), fp.add(x, x)));
+        }
+        const IVP_DOUBLE components[2] = { q->y, q->z };
+        for (int i = 0; i < 2; ++i)
+        {
+            const auto value = fp.load(components[i]);
+            const auto square = fp.multiply(value, value);
+            const auto cube = fp.multiply(square, value);
+            out.k[i + 1] = fp.store_double(fp.add(fp.add(value, value),
+                fp.add(fp.multiply(fp.multiply(cube, square), quintic), fp.multiply(cube, cubic))));
+        }
+    });
+    for (int i = 0; i < 3; ++i)
+        error->k[i] = result.k[i];
 #else
     error->set(2.0f*IVP_Inline_Math::fast_asin(q->x),
                2.0f*IVP_Inline_Math::fast_asin(q->y),
@@ -553,6 +557,46 @@ void IVP_Constraint_Local::do_simulation_controller(IVP_Event_Sim *es, IVP_U_Vec
 		// den neuen Punkt bestimmt
 		// Statt echter Kurvenberechnung mache ich nur eine lineare Annaherung.
 
+#if IVP_ENABLE_X87_EMULATION
+		// Three axes, `first` = 0 (translation) or 3 (rotation): the speed that the distance `now` asks for. A limited axis is
+		// fixed while it is beyond a border, and free between them.
+		const auto wanted_velocity = [&](const auto &speedA, const auto &speedR, const auto &now, int first, IVP_U_Point *to) {
+			struct Wanted { double velocity[3]; int fixed[3], unused; };
+			const Wanted wanted = ivp_x87_evaluate<Wanted>("constraint velocity", [&](auto &fp, Wanted &out) {
+				const auto damp = fp.multiply(fp.load(d_time), fp.load(damp_factor_div_force));
+				const auto force = fp.multiply(fp.negate(fp.load(force_factor)), fp.load(inv_dtime));
+				for (int i = 0; i < 3; i++)
+				{
+					const auto speed = fp.round_double(fp.subtract(fp.load(speedA.k[i]), fp.load(speedR.k[i])));
+					double distance = fp.store_double(fp.add(fp.multiply(speed, damp), fp.load(now.k[i])));
+					out.fixed[i] = (int)fixed[first + i];
+					if (out.fixed[i] & IVP_CONSTRAINT_AXIS_LIMITED)
+					{
+						const IVP_FLOAT *border = NULL;
+						if (distance < borderleft_Rfs[first + i])
+							border = &borderleft_Rfs[first + i];
+						else if (!(distance <= borderright_Rfs[first + i])) // retail fcomp; test ah,1: unordered takes the right border
+							border = &borderright_Rfs[first + i];
+						if (border)
+						{
+							distance = fp.store_double(fp.add(fp.multiply(fp.subtract(fp.load(now.k[i]), fp.load(*border)),
+								fp.load(limited_axis_stiffness)), fp.multiply(fp.load(d_time), speed)));
+							out.fixed[i] |= IVP_CONSTRAINT_AXIS_FIXED;
+						}
+						else
+							out.fixed[i] &= ~IVP_CONSTRAINT_AXIS_FIXED;
+					}
+					out.velocity[i] = fp.store_double(fp.multiply(fp.load(distance), force));
+				}
+			});
+			for (int i = 0; i < 3; i++)
+			{
+				to->k[i] = wanted.velocity[i];
+				(int &)fixed[first + i] = wanted.fixed[i];
+			}
+		};
+#endif
+
 		// Position:
 		IVP_U_Float_Point v_pointR_ws, v_pointA_ws;
 
@@ -587,42 +631,13 @@ void IVP_Constraint_Local::do_simulation_controller(IVP_Event_Sim *es, IVP_U_Vec
 			dvRA_ws.subtract(&pointA_ws, &pointR_ws);
 			m_fs_f_ws.vmult3(&dvRA_ws, &dRA_now_fs);
 
-			IVP_U_Point dv_fs;
 #if IVP_ENABLE_X87_EMULATION
 			// RVA 0x290C3-0x2922B: float differences stored as double; d_time * damp_factor_div_force
 			// and -force_factor * inv_dtime stay in ST, each component is computed in 80 bits and
 			// stored once (also in the limited-axis branch)
-			IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-			for (int i = 0; i < 3; i++)
-				dv_fs.k[i] = fp.store_double(fp.subtract(fp.load(v_pointA_fs.k[i]), fp.load(v_pointR_fs.k[i])));
-			const IVP_U_Float80 damp = fp.multiply(fp.load(d_time), fp.load(damp_factor_div_force));
-			for (int i = 0; i < 3; i++)
-				dvRA_fs.k[i] = fp.store_double(fp.add(fp.multiply(fp.load(dv_fs.k[i]), damp), fp.load(dRA_now_fs.k[i])));
-
-			for (int i = 0; i < 3; i++)
-				if (fixed[i] & IVP_CONSTRAINT_AXIS_LIMITED)
-				{
-					const IVP_FLOAT *border = NULL;
-					if (dvRA_fs.k[i] < borderleft_Rfs[i])
-						border = &borderleft_Rfs[i];
-					else if (!(dvRA_fs.k[i] <= borderright_Rfs[i])) // retail fcomp; test ah,1: unordered takes the right border
-						border = &borderright_Rfs[i];
-					if (border)
-					{
-						dvRA_fs.k[i] = fp.store_double(fp.add(
-							fp.multiply(fp.subtract(fp.load(dRA_now_fs.k[i]), fp.load(*border)), fp.load(limited_axis_stiffness)),
-							fp.multiply(fp.load(d_time), fp.load(dv_fs.k[i]))));
-						(int &)fixed[i] |= IVP_CONSTRAINT_AXIS_FIXED;
-					}
-					else
-					{
-						(int &)fixed[i] &= ~IVP_CONSTRAINT_AXIS_FIXED;
-					}
-				}
-			const IVP_U_Float80 force = fp.multiply(fp.negate(fp.load(force_factor)), fp.load(inv_dtime));
-			for (int i = 0; i < 3; i++)
-				dvRA_fs.k[i] = fp.store_double(fp.multiply(fp.load(dvRA_fs.k[i]), force));
+			wanted_velocity(v_pointA_fs, v_pointR_fs, dRA_now_fs, 0, &dvRA_fs);
 #else
+			IVP_U_Point dv_fs;
 			dv_fs.subtract(&v_pointA_fs, &v_pointR_fs);
 			dvRA_fs.set(&dRA_now_fs);
 			dvRA_fs.add_multiple(&dv_fs, d_time * damp_factor_div_force);
@@ -665,42 +680,11 @@ void IVP_Constraint_Local::do_simulation_controller(IVP_Event_Sim *es, IVP_U_Vec
 
 		// drRA_fs still contains the value for rRA_rs.
 		{
-			IVP_U_Point drs_rs;
 #if IVP_ENABLE_X87_EMULATION
 			// RVA 0x29276-0x293F9: the same pattern as the translation block
-			IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-			for (int i = 0; i < 3; i++)
-				drs_rs.k[i] = fp.store_double(fp.subtract(fp.load(rA_rs.k[i]), fp.load(rR_rs.k[i])));
-			const IVP_U_Float80 damp = fp.multiply(fp.load(d_time), fp.load(damp_factor_div_force));
-			for (int i = 0; i < 3; i++)
-				drRA_rs.k[i] = fp.store_double(fp.add(fp.multiply(fp.load(drs_rs.k[i]), damp), fp.load(drRA_now_rs.k[i])));
-
-			for (int i = 0; i < 3; i++)
-			{
-				if (fixed[i + 3] & IVP_CONSTRAINT_AXIS_LIMITED)
-				{
-					const IVP_FLOAT *border = NULL;
-					if (drRA_rs.k[i] < borderleft_Rfs[i + 3])
-						border = &borderleft_Rfs[i + 3];
-					else if (!(drRA_rs.k[i] <= borderright_Rfs[i + 3])) // as above
-						border = &borderright_Rfs[i + 3];
-					if (border)
-					{
-						drRA_rs.k[i] = fp.store_double(fp.add(
-							fp.multiply(fp.subtract(fp.load(drRA_now_rs.k[i]), fp.load(*border)), fp.load(limited_axis_stiffness)),
-							fp.multiply(fp.load(d_time), fp.load(drs_rs.k[i]))));
-						(int &)fixed[i + 3] |= IVP_CONSTRAINT_AXIS_FIXED;
-					}
-					else
-					{
-						(int &)fixed[i + 3] &= ~IVP_CONSTRAINT_AXIS_FIXED;
-					}
-				}
-			}
-			const IVP_U_Float80 force = fp.multiply(fp.negate(fp.load(force_factor)), fp.load(inv_dtime));
-			for (int i = 0; i < 3; i++)
-				drRA_rs.k[i] = fp.store_double(fp.multiply(fp.load(drRA_rs.k[i]), force));
+			wanted_velocity(rA_rs, rR_rs, drRA_now_rs, 3, &drRA_rs);
 #else
+			IVP_U_Point drs_rs;
 			drs_rs.subtract(&rA_rs, &rR_rs);
 			drRA_rs.set(&drRA_now_rs);
 			drRA_rs.add_multiple(&drs_rs, d_time * damp_factor_div_force);

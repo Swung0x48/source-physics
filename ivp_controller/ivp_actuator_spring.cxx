@@ -212,26 +212,21 @@ static void spring_force_vector(const IVP_U_Float_Point *direction,
     IVP_DOUBLE time_step, IVP_U_Float_Point *output)
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_DOUBLE force = fp.store_double(fp.multiply(
-        fp.subtract(fp.load(spring_length), fp.load(rest_length)), fp.load(constant)));
-    const IVP_U_Float80 axial_speed = fp.add(fp.add(
-        fp.multiply(fp.load(direction->k[2]), fp.load(relative->k[2])),
-        fp.multiply(fp.load(direction->k[1]), fp.load(relative->k[1]))),
-        fp.multiply(fp.load(direction->k[0]), fp.load(relative->k[0])));
-    const IVP_U_Float80 axial = fp.multiply(fp.subtract(fp.load(force),
-        fp.multiply(axial_speed, fp.load(damping))), fp.load(time_step));
-    const IVP_U_Float80 lateral = fp.negate(fp.multiply(fp.load(lateral_damping), fp.load(time_step)));
-    IVP_U_Float80 components[3];
+    const IVP_X87_Vector<float> result = ivp_x87_evaluate<IVP_X87_Vector<float> >("spring force", [&](auto &fp, IVP_X87_Vector<float> &out) {
+        const auto force = fp.round_double(fp.multiply(fp.subtract(fp.load(spring_length), fp.load(rest_length)), fp.load(constant)));
+        const auto axial_speed = ivp_x87_point_dot(fp, *direction, *relative);
+        const auto axial = fp.multiply(fp.subtract(force, fp.multiply(axial_speed, fp.load(damping))), fp.load(time_step));
+        const auto lateral = fp.negate(fp.multiply(fp.load(lateral_damping), fp.load(time_step)));
+        for (int i = 0; i < 3; ++i)
+        {
+            const auto along = fp.multiply(fp.load(direction->k[i]), axial);
+            const auto sum = fp.add(fp.multiply(fp.load(relative->k[i]), lateral),
+                i != 2 ? ivp_x87_wide(fp, fp.round_float(along)) : ivp_x87_wide(fp, along));
+            out.k[i] = i == 0 ? fp.store_float(sum) : fp.store_float(ivp_x87_within_double(fp, sum));
+        }
+    });
     for (int i = 0; i < 3; ++i)
-    {
-        components[i] = fp.multiply(fp.load(direction->k[i]), axial);
-        if (i != 2) components[i] = fp.round_float(components[i]);
-        components[i] = fp.add(fp.multiply(fp.load(relative->k[i]), lateral), components[i]);
-        if (i != 0) components[i] = fp.round_double(components[i]);
-    }
-    for (int i = 0; i < 3; ++i)
-        output->k[i] = fp.store_float(components[i]);
+        output->k[i] = result.k[i];
 #else
     IVP_DOUBLE force=(spring_length-rest_length)*constant;
     force-=damping*direction->dot_product(relative);

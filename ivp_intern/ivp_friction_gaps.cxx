@@ -20,13 +20,6 @@
 #include <alloca.h>
 #endif
 
-#if IVP_ENABLE_X87_EMULATION
-// retail's inlined dot_product: (z * z + y * y) + x * x
-template <class Fp>
-static IVP_X87_FORCEINLINE auto ivp_x87_float_dot(Fp &fp, const IVP_U_Float_Point &a, const IVP_U_Float_Point &b)
-{
-    return ivp_x87_dot3(fp, fp.load(a.k[2]), fp.load(b.k[2]), fp.load(a.k[1]), fp.load(b.k[1]), fp.load(a.k[0]), fp.load(b.k[0]));
-}
 #endif
 
 inline IVP_DOUBLE ivp_frs_min(IVP_DOUBLE a, IVP_DOUBLE b)
@@ -54,11 +47,10 @@ IVP_RETURN_TYPE IVP_Friction_Solver::test_gauss_solution_suggestion(IVP_DOUBLE *
 #if IVP_ENABLE_X87_EMULATION
             // retail 0x360E4: both sides of the compare stay in ST
             const IVP_DOUBLE allowed_negative = IVP_MAX_ADHESION_GAUSS * l_environment->gravity_scalar; // debug output only
-            IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-            const IVP_X87_Arithmetic::Relation relation = fp.compare(
-                fp.multiply(fp.multiply(fp.load(info->inv_virtual_mass), fp.load(correct_x_factor)), fp.load(push_val)),
-                fp.multiply(fp.load(l_environment->gravity_scalar), fp.load(IVP_MAX_ADHESION_GAUSS)));
-            if (relation == IVP_X87_Arithmetic::LESS || relation == IVP_X87_Arithmetic::UNORDERED)
+            if (ivp_x87_evaluate<int>("adhesion", [&](auto &fp, int &out) {
+                out = ivp_x87_below(fp, fp.multiply(fp.multiply(fp.load(info->inv_virtual_mass), fp.load(correct_x_factor)), fp.load(push_val)),
+                    fp.multiply(fp.load(l_environment->gravity_scalar), fp.load(IVP_MAX_ADHESION_GAUSS)));
+            }))
 #else
             IVP_DOUBLE allowed_negative = IVP_MAX_ADHESION_GAUSS * l_environment->gravity_scalar;
 
@@ -100,16 +92,12 @@ IVP_RETURN_TYPE IVP_Friction_Solver::test_gauss_solution_suggestion(IVP_DOUBLE *
 
 void IVP_Friction_Solver::factor_result_vec()
 {
-    int i;
 #if IVP_ENABLE_X87_EMULATION
     // retail 0x36170: the product is rounded once by the store (64-bit precision first)
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    for (i = dist_change_mat.columns - 1; i >= 0; i--)
-    {
-        dist_change_mat.result_vector[i] = fp.store_double(fp.multiply(fp.load(correct_x_factor), fp.load(dist_change_mat.result_vector[i])));
-    }
+    ivp_x87_evaluate_row("scaled result", dist_change_mat.result_vector, dist_change_mat.columns, [&](auto &fp) { return fp.load(correct_x_factor); },
+        [&](auto &fp, const auto &factor, int at) { return fp.multiply(factor, fp.load(dist_change_mat.result_vector[at])); });
 #else
-    for (i = dist_change_mat.columns - 1; i >= 0; i--)
+    for (int i = dist_change_mat.columns - 1; i >= 0; i--)
     {
         dist_change_mat.result_vector[i] *= correct_x_factor;
     }
@@ -128,8 +116,6 @@ void IVP_Friction_Solver::normize_constraint_equ()
 #if IVP_ENABLE_X87_EMULATION
     // the scale of the matrix, 1.0 / max_diagonal or 1.0, stays extended
     const IVP_BOOL scaled = max_diagonal > P_DOUBLE_EPS ? IVP_TRUE : IVP_FALSE;
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_U_Float80 matrix_scale = max_diagonal > P_DOUBLE_EPS ? fp.divide(fp.load(1.0), fp.load(max_diagonal)) : fp.load(1.0);
 #else
     const IVP_DOUBLE matrix_scale = max_diagonal > P_DOUBLE_EPS ? 1.0 / max_diagonal : 1.0;
 #endif
@@ -141,8 +127,14 @@ void IVP_Friction_Solver::normize_constraint_equ()
     }
     if (max_desired <= P_DOUBLE_EPS) max_desired = 1.0;
 #if IVP_ENABLE_X87_EMULATION
-    const IVP_DOUBLE desired_scale = fp.store_double(fp.divide(fp.load(1.0), fp.load(max_desired)));
-    correct_x_factor = fp.store_double(fp.multiply(matrix_scale, fp.load(max_desired)));
+    struct Scales { double desired, result; };
+    const Scales scales = ivp_x87_evaluate<Scales>("scales of an equation", [&](auto &fp, Scales &out) {
+        const auto one = fp.load(1.0), desired = fp.load(max_desired);
+        out.desired = fp.store_double(fp.divide(one, desired));
+        out.result = scaled ? fp.store_double(fp.multiply(fp.divide(one, fp.load(max_diagonal)), desired)) : fp.store_double(fp.multiply(one, desired));
+    });
+    const IVP_DOUBLE desired_scale = scales.desired;
+    correct_x_factor = scales.result;
 #else
     const IVP_DOUBLE desired_scale = 1.0 / max_desired;
     correct_x_factor = matrix_scale * max_desired;
@@ -611,8 +603,9 @@ int IVP_Friction_Solver::do_resulting_pushes(IVP_Friction_System *fs)
 #if IVP_ENABLE_X87_EMULATION
         {
             // RVA 0x36679: impulse * i_delta_time in ST, fstp dword.
-            IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-            my_dist->now_friction_pressure = fp.store_float(fp.multiply(fp.load(impulse_now), fp.load(this->es->i_delta_time)));
+            my_dist->now_friction_pressure = ivp_x87_evaluate<float>("pressure", [&](auto &fp, float &out) {
+                out = fp.store_float(fp.multiply(fp.load(impulse_now), fp.load(this->es->i_delta_time)));
+            });
         }
 #else
         my_dist->now_friction_pressure = impulse_now * this->es->i_delta_time;
@@ -1024,8 +1017,8 @@ void IVP_Friction_Solver::calc_distance_matrix_column(int current_contact_point_
 #if IVP_ENABLE_X87_EMULATION
             IVP_DOUBLE &element = dist_change_mat.matrix_values[line_num * dist_change_mat.aligned_row_len + current_contact_point_index];
             element = ivp_x87_evaluate<double>("distance matrix", [&](auto &fp, double &result) {
-                const auto rotation = ivp_x87_float_dot(fp, *rotation_vec, info->contact_cross_nomal_cs[which_obj]);
-                const auto translation = ivp_x87_float_dot(fp, *translation_vec, info->surf_normal);
+                const auto rotation = ivp_x87_point_dot(fp, *rotation_vec, info->contact_cross_nomal_cs[which_obj]);
+                const auto translation = ivp_x87_point_dot(fp, *translation_vec, info->surf_normal);
                 const auto add_change = [&](const auto &speed) {
                     result = fp.store_double(fp.add(fp.load(element), fp.multiply(fp.load(factor), speed)));
                 };
@@ -1077,8 +1070,8 @@ int IVP_Friction_Solver::calc_solver_PSI(IVP_Friction_System *fs, int *active_is
             const IVP_Core *core = info->contact_core[body];
             if (!core) continue;
             dist_velocity = ivp_x87_evaluate<double>("closing speed", [&](auto &fp, double &result) {
-                const auto rotation = fp.round_double(ivp_x87_float_dot(fp, core->rot_speed, info->contact_cross_nomal_cs[body]));
-                const auto closing = fp.add(ivp_x87_float_dot(fp, core->speed, info->surf_normal), rotation);
+                const auto rotation = fp.round_double(ivp_x87_point_dot(fp, core->rot_speed, info->contact_cross_nomal_cs[body]));
+                const auto closing = fp.add(ivp_x87_point_dot(fp, core->speed, info->surf_normal), rotation);
                 result = body == 0 ? fp.store_double(closing) : fp.store_double(fp.subtract(fp.load(dist_velocity), closing));
             });
         }

@@ -511,8 +511,23 @@ public:
      ********************************************************************************/
     IVP_DOUBLE calc_virt_mass_worst_case(const IVP_U_Float_Point *core_point) const;
 #if IVP_ENABLE_X87_EMULATION
-    IVP_U_Float80 calc_virt_mass_worst_case_extended(IVP_X87_Arithmetic &fp,
-        const IVP_U_Float_Point *core_point) const;
+    template <class Fp>
+    auto calc_virt_mass_worst_case_extended(Fp &fp, const IVP_U_Float_Point *core_point) const
+    {
+        const IVP_U_Float_Point *inverse = get_inv_rot_inertia();
+        const auto x = fp.load(core_point->k[0]), y = fp.load(core_point->k[1]), z = fp.load(core_point->k[2]);
+        const auto square_x = fp.round_float(fp.multiply(x, x)), square_y = fp.round_float(fp.multiply(y, y));
+        const auto square_z = fp.multiply(z, z);
+        const auto scaled = [&](int axis, const auto &sum) { return fp.round_float(fp.multiply(sum, fp.load(inverse->k[axis]))); };
+        const auto about_x = scaled(0, fp.round_float(fp.add(square_y, square_z)));
+        const auto about_y = scaled(1, fp.round_float(fp.add(square_x, square_z)));
+        const auto about_z = scaled(2, fp.add(square_x, square_y));
+        auto maximum = about_x;
+        if (fp.compare(about_y, maximum) == IVP_X87_Arithmetic::GREATER) maximum = about_y;
+        if (fp.compare(about_z, maximum) == IVP_X87_Arithmetic::GREATER) maximum = about_z;
+        // retail 0xC28C adds inv_mass unconditionally (the pinned case, @@CBPIN, came with the Source port)
+        return fp.divide(fp.load(1.0), fp.add(maximum, fp.load(get_inv_mass())));
+    }
 #endif
 
     /*******************************************************************************************

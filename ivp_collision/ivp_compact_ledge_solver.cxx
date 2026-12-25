@@ -915,66 +915,67 @@ void IVP_Compact_Ledge_Solver::give_world_coords_AT(const IVP_Compact_Edge *edge
 // Retail RVA 0x21800: the distance of the case is returned in ST as its callee leaves it; the checks are compared
 // with fcomp 0.0f / test ah,0x41 (PK unless > 0); outside both edges the minimum is kept as a double (fcom C0,
 // fstp qword) and reloaded.
-IVP_U_Float80 IVP_Compact_Ledge_Solver::calc_qlen_KK_extended(IVP_X87_Arithmetic &fp, const IVP_Compact_Edge *K, const IVP_Compact_Edge *L,
-                                                              IVP_Cache_Ledge_Point *m_cache_K, IVP_Cache_Ledge_Point *m_cache_L)
+template <class Fp>
+static typename IVP_X87_Wide<Fp>::type ivp_qlen_KK_extended(Fp &fp, const IVP_KK_Input &kkin, const IVP_Unscaled_KK_Result &kkr)
 {
-    IVP_KK_Input kkin(K, L, m_cache_K, m_cache_L);
-    IVP_Unscaled_KK_Result kkr;
-    IVP_CLS.calc_unscaled_KK_vals(kkin, &kkr);
-
+    const IVP_Compact_Edge *const K = kkin.K, *const L = kkin.L;
+    IVP_Cache_Ledge_Point *const cache_K = kkin.cache_K, *const cache_L = kkin.cache_L;
+    const auto from_K = [&](int i) { return ivp_qlen_PK_extended(fp, &kkin.K_Los[i], cache_L->get_compact_ledge(), L); };
+    const auto from_L = [&](int i) {
+        IVP_U_Point L_Kos;
+        IVP_CLS.calc_pos_other_space(i ? L->get_next() : L, cache_L, cache_K, &L_Kos);
+        return ivp_qlen_PK_extended(fp, &L_Kos, cache_K->get_compact_ledge(), K);
+    };
     if (!kkr.is_outside_L())
     {
-        if (!(kkr.checks_K[0] > 0.0f))
-            return ivp_qlen_PK_extended(fp, &kkin.K_Los[0], m_cache_L->get_compact_ledge(), L);
-        if (!(kkr.checks_K[1] > 0.0f))
-            return ivp_qlen_PK_extended(fp, &kkin.K_Los[1], m_cache_L->get_compact_ledge(), L);
+        for (int i = 0; i <= 1; i++)
+            if (!(kkr.checks_K[i] > 0.0f)) return from_K(i);
         return ivp_kk_quad_distance_extended(fp, kkin);
     }
     if (!kkr.is_outside_K())
     {
         for (int i = 0; i <= 1; i++)
-        {
-            if (!(kkr.checks_L[i] > 0.0f))
-            {
-                IVP_U_Point L_Kos;
-                IVP_CLS.calc_pos_other_space(i ? L->get_next() : L, m_cache_L, m_cache_K, &L_Kos);
-                return ivp_qlen_PK_extended(fp, &L_Kos, m_cache_K->get_compact_ledge(), K);
-            }
-        }
+            if (!(kkr.checks_L[i] > 0.0f)) return from_L(i);
         CORE;
     }
-
-    const IVP_Compact_Edge *pL[2] = {L, L->get_next()};
     IVP_DOUBLE min_len = P_DOUBLE_MAX;
+    const auto nearer = [&](const auto &len) {
+        if (ivp_x87_below(fp, len, fp.load(min_len))) min_len = fp.store_double(len);
+    };
     for (int i = 0; i <= 1; i++)
     {
-        IVP_U_Point L_Kos;
-        IVP_CLS.calc_pos_other_space(pL[i], m_cache_L, m_cache_K, &L_Kos);
-        const IVP_U_Float80 h_len[2] = {ivp_qlen_PK_extended(fp, &L_Kos, m_cache_K->get_compact_ledge(), K),
-                                        ivp_qlen_PK_extended(fp, &kkin.K_Los[i], m_cache_L->get_compact_ledge(), L)};
-        for (int j = 0; j <= 1; j++)
-        {
-            const IVP_X87_Arithmetic::Relation r = fp.compare(h_len[j], fp.load(min_len));
-            if (r == IVP_X87_Arithmetic::LESS || r == IVP_X87_Arithmetic::UNORDERED)
-                min_len = fp.store_double(h_len[j]);
-        }
+        nearer(from_L(i));
+        nearer(from_K(i));
     }
-    return fp.load(min_len);
+    return ivp_x87_wide(fp, fp.load(min_len));
+}
+
+IVP_BOOL IVP_Compact_Ledge_Solver::calc_qlen_KK_below(const IVP_Compact_Edge *K, const IVP_Compact_Edge *L, IVP_Cache_Ledge_Point *m_cache_K,
+                                                      IVP_Cache_Ledge_Point *m_cache_L, IVP_DOUBLE limit, IVP_DOUBLE *qlen)
+{
+    IVP_KK_Input kkin(K, L, m_cache_K, m_cache_L);
+    IVP_Unscaled_KK_Result kkr;
+    IVP_CLS.calc_unscaled_KK_vals(kkin, &kkr);
+    struct Compared { double qlen; int64_t below; };
+    const Compared compared = ivp_x87_evaluate<Compared>("edge-edge cases, compared", [&](auto &fp, Compared &out) {
+        const auto len = ivp_qlen_KK_extended(fp, kkin, kkr);
+        out.qlen = fp.store_double(len);
+        out.below = ivp_x87_below(fp, len, fp.load(limit));
+    });
+    *qlen = compared.qlen;
+    return compared.below ? IVP_TRUE : IVP_FALSE;
 }
 #endif
 
 IVP_DOUBLE IVP_Compact_Ledge_Solver::calc_qlen_KK(const IVP_Compact_Edge *K, const IVP_Compact_Edge *L, IVP_Cache_Ledge_Point *m_cache_K, IVP_Cache_Ledge_Point *m_cache_L)
 {
-#if IVP_ENABLE_X87_EMULATION
-    {
-        IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-        return fp.return_double(calc_qlen_KK_extended(fp, K, L, m_cache_K, m_cache_L));
-    }
-#endif
     IVP_KK_Input kkin(K, L, m_cache_K, m_cache_L);
     IVP_Unscaled_KK_Result kkr;
     IVP_CLS.calc_unscaled_KK_vals(kkin, &kkr);
 
+#if IVP_ENABLE_X87_EMULATION
+    return ivp_x87_evaluate_returned("edge-edge cases", [&](auto &fp) { return ivp_qlen_KK_extended(fp, kkin, kkr); });
+#endif
     if (!kkr.is_outside_L())
     {
         if (kkr.checks_K[0] <= 0.0f)

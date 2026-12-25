@@ -897,34 +897,28 @@ static void ivp_store_coordinate(IVP_X87_Arithmetic &fp, IVP_DOUBLE *out, const 
     *out = fp.store_double(value);
 }
 
-static void ivp_store_coordinate(IVP_X87_Arithmetic &fp, IVP_FLOAT *out, const IVP_U_Float80 &value)
-{
-    *out = fp.store_float(value);
-}
-
 // The 2002 DLL's calc_hesse (0x0E5C0, 0x0E680, 0x0E7F0): the edge tp1 - tp0 stays on the x87 stack, the edge
 // tp2 - tp0 is stored as doubles; the normal's components are stored in the plane's own type, and the plane
 // distance -((c2 * p2 + k1 * p1) + k0 * p0) takes the last component from the register, not from k[2].
 template <class Hesse, class Point>
 static void ivp_calc_hesse(Hesse *hesse, const Point *tp0, const Point *tp1, const Point *tp2)
 {
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    IVP_U_Float80 origin[3], a[3], b[3];
+    typedef typename std::decay<decltype(hesse->hesse_val)>::type T;
+    struct Plane { T k[3], distance; };
+    const Plane plane = ivp_x87_evaluate<Plane>("plane of three points", [&](auto &fp, Plane &out) {
+        const auto x = fp.load(tp0->k[0]), y = fp.load(tp0->k[1]), z = fp.load(tp0->k[2]);
+        const auto ax = fp.subtract(fp.load(tp1->k[0]), x), ay = fp.subtract(fp.load(tp1->k[1]), y), az = fp.subtract(fp.load(tp1->k[2]), z);
+        const auto bx = fp.round_double(fp.subtract(fp.load(tp2->k[0]), x)), by = fp.round_double(fp.subtract(fp.load(tp2->k[1]), y)),
+            bz = fp.round_double(fp.subtract(fp.load(tp2->k[2]), z));
+        const auto c2 = fp.subtract(fp.multiply(bx, ay), fp.multiply(by, ax));
+        ivp_x87_store(fp, fp.subtract(fp.multiply(by, az), fp.multiply(bz, ay)), &out.k[0]);
+        ivp_x87_store(fp, fp.subtract(fp.multiply(bz, ax), fp.multiply(bx, az)), &out.k[1]);
+        ivp_x87_store(fp, c2, &out.k[2]);
+        ivp_x87_store(fp, fp.negate(fp.add(fp.add(fp.multiply(c2, z), fp.multiply(fp.load(out.k[1]), y)), fp.multiply(fp.load(out.k[0]), x))), &out.distance);
+    });
     for (int axis = 0; axis < 3; ++axis)
-        origin[axis] = fp.load(tp0->k[axis]);
-    for (int axis = 0; axis < 3; ++axis)
-        a[axis] = fp.subtract(fp.load(tp1->k[axis]), origin[axis]);
-    for (int axis = 0; axis < 3; ++axis)
-        b[axis] = fp.round_double(fp.subtract(fp.load(tp2->k[axis]), origin[axis]));
-    const IVP_U_Float80 c0 = fp.subtract(fp.multiply(b[1], a[2]), fp.multiply(b[2], a[1]));
-    const IVP_U_Float80 c1 = fp.subtract(fp.multiply(b[2], a[0]), fp.multiply(b[0], a[2]));
-    const IVP_U_Float80 c2 = fp.subtract(fp.multiply(b[0], a[1]), fp.multiply(b[1], a[0]));
-    ivp_store_coordinate(fp, &hesse->k[0], c0);
-    ivp_store_coordinate(fp, &hesse->k[1], c1);
-    ivp_store_coordinate(fp, &hesse->k[2], c2);
-    const IVP_U_Float80 distance = fp.add(fp.add(fp.multiply(c2, origin[2]),
-        fp.multiply(fp.load(hesse->k[1]), origin[1])), fp.multiply(fp.load(hesse->k[0]), origin[0]));
-    ivp_store_coordinate(fp, &hesse->hesse_val, fp.negate(distance));
+        hesse->k[axis] = plane.k[axis];
+    hesse->hesse_val = plane.distance;
 }
 #endif
 
@@ -993,11 +987,16 @@ void IVP_U_Hesse::calc_hesse(const IVP_U_Float_Point *tp0,
 void IVP_U_Hesse::normize()
 {
 #if IVP_ENABLE_X87_EMULATION && !defined(IVP_NO_DOUBLE)
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_U_Float80 inverse_length = fp.divide(fp.load(1.0), real_length_extended(fp));
+    struct Plane { double k[3], distance; };
+    const Plane plane = ivp_x87_evaluate<Plane>("normized plane", [&](auto &fp, Plane &out) {
+        const auto inverse_length = fp.divide(fp.load(1.0), fp.square_root(ivp_x87_point_square(fp, *this)));
+        for (int i = 0; i < 3; ++i)
+            out.k[i] = fp.store_double(fp.multiply(inverse_length, fp.load(k[i])));
+        out.distance = fp.store_double(fp.multiply(inverse_length, fp.load(hesse_val)));
+    });
     for (int i = 0; i < 3; ++i)
-        k[i] = fp.store_double(fp.multiply(inverse_length, fp.load(k[i])));
-    hesse_val = fp.store_double(fp.multiply(inverse_length, fp.load(hesse_val)));
+        k[i] = plane.k[i];
+    hesse_val = plane.distance;
 #else
     IVP_DOUBLE l = 1.0 / this->real_length();
     this->mult(l);
