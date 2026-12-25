@@ -94,13 +94,34 @@ double arithmetic first, together with a bound on the distance from the value
 the model would have, and each store, spill or comparison is taken only when
 every number within the bound gives the same answer. Otherwise the whole
 sequence (in a row operation, the one element) is discarded and evaluated by
-`IVP_X87_Arithmetic`. The results are the model's in every case. The CMake
+the next, slower form, at last by `IVP_X87_Arithmetic`. The results are the
+model's in every case. The CMake
 setting `IVP_X87_CERTIFICATES` selects `OFF`, `ON` (the default), `COUNT` (calls
 and fallbacks per place) or `CHECK` (both ways for every call, abort on the
 first difference); `COUNT` and `CHECK` are for single-threaded tests.
 
 `ivu_x87_certified.hxx` holds the arithmetic. A sequence is written once, as a
 generic function of its arithmetic, and `ivp_x87_evaluate` runs it.
+
+### The forms
+
+1. `IVP_X87_Quick` (`ivp_x87_evaluate_quick`), for sequences that only store
+   floats or compare: plain doubles, each with one bound of about 2^-53 of its
+   size. A store as a double is decided only for an exact value.
+2. `IVP_X87_Certified`: the bounds below, near 2^-64. Points, matrices,
+   quaternions and some whole functions of the engine have a form with one lane
+   an axis in its place (`ivp_x87_evaluate_lanes`, `ivu_x87_rows.cxx`).
+3. `IVP_X87_Careful`, for what is left undecided, mostly ties and cancellation: no
+   bounds, every operation makes the model's own 64-bit value as `hi + lo`.
+4. The model.
+
+One library serves every x64 processor. Where AVX2 and FMA are found at run time
+(`ivp_x87_processor_fuses`, asked once for a sequence), the lane forms and the
+second and third form with fused products run; otherwise the portable ones. All
+fused instructions are in functions named `ivp_x87_evaluate_fused...` or
+`..._lanes`. On ARM64 the fused product is always there; its lanes serve the rows
+of the solver only. A fused operation gives the rest of a product and never
+replaces two roundings of the model by one. A 32-bit build has the model alone.
 
 ### Bounds
 
@@ -135,6 +156,12 @@ value lies within `error * (1 + 2^-20)` of `hi + lo`.
   An error of the square enters with half its relative size (0.51 is used). A
   square whose error could change that word, or fewer than two steps, is left
   to the model.
+  The quick form uses the inverse root itself: the seed is off by at most 0.0887,
+  at 8/3 of a power of four, and four corrections (two steps) leave 2^-46.8 of
+  that. Its bound is 2^-46.
+- **Exponential.** `2^n e^r` with a polynomial of degree 14 is within 2^-51; the
+  model's own way through `log2(e)` and `f2xm1` is within 2^-50 of that for
+  arguments below 128. Good enough for floats only.
 - **Sine** below 1/4, where the model uses one polynomial, `a + a F(a^2)`, without
   its table and without reducing the angle. The certified value is the same
   polynomial with the model's coefficients, so only roundings separate the two:
@@ -194,6 +221,10 @@ model rounds the product, the sum and the store.) The elimination of the dense
 solver is the same operation with the products rounded exactly, because its pivot
 column cancels to the rounding of the product.
 
+A kernel ends with one test over all its lanes. With MSVC a second branch between
+two lane tests kept values in ymm registers behind `vzeroupper`: the upper halves
+stayed dirty and all SSE code after the call slowed down.
+
 ### Positions
 
 `ivp_x87_inverse_position`, the inverse of a placement times a point, computes its
@@ -221,7 +252,9 @@ value and requires it to stay inside the bound. Their bounds are computed by
 `tools/x87_trig_bounds.py` in exact rational arithmetic from the constants in
 `third_party`; the script fails when a bound or a constant in the header is not
 what it derives. The other derivations above were made by hand and are not
-machine-checked. The factors 8 and 16 of
+machine-checked. Random chains of operations are therefore followed step by step,
+the model beside them, and every value has to keep its bound: in the quick form a
+wrong bound is far too small to show in stored floats. The factors 8 and 16 of
 the rests are one part the test cannot falsify: a sum with rests that small is
 decided the same way with a smaller factor.
 
