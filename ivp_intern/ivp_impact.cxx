@@ -36,6 +36,9 @@
 #define MINIMAL_IMPACT_VELOCITY_FIXPOINT -11.552f
 #define IMPACT_EPS 10E-5f
 
+extern IVP_Mindist *g_pCurrentMindist; // ivp_mindist.cxx
+extern bool g_fDeferDeleteMindist;
+
 // #define EASEONIMPACT //doesnt work with balls // #+# kill and remove dependent functions
 #define SYSTEM_IMPACT_ENABLED
 
@@ -966,7 +969,7 @@ void IVP_Impact_Solver_Long_Term::do_impact_of_two_objects(IVP_Mindist *mindist,
 	//	if((having_new_dist==IVP_FALSE)||1)
 	{
 		IVP_Impact_System imp_sys;
-		imp_sys.init_and_solve_impact_system(affected_friction_system, pair, my_fr_dist);
+		imp_sys.init_and_solve_impact_system(mindist, affected_friction_system, pair, my_fr_dist);
 	}
 
 	// copy changed values
@@ -1260,7 +1263,7 @@ void IVP_Impact_System::impact_system_check_start_pair(IVP_Friction_Core_Pair *s
 
 // #+# these things with start_pair and except_pair are weird and not necessary any longer:
 // remove
-void IVP_Impact_System::init_and_solve_impact_system(IVP_Friction_System *fs_system, IVP_Friction_Core_Pair *start_pair, IVP_Contact_Point *start_fr_dist)
+void IVP_Impact_System::init_and_solve_impact_system(IVP_Mindist *start_mindist, IVP_Friction_System *fs_system, IVP_Friction_Core_Pair *start_pair, IVP_Contact_Point *start_fr_dist)
 {
 	if (!fs_system || !start_pair || !start_fr_dist || !start_pair->objs[0] || !start_pair->objs[1])
 	{
@@ -1323,13 +1326,21 @@ void IVP_Impact_System::init_and_solve_impact_system(IVP_Friction_System *fs_sys
 	{
 		impact_sys_counter++;
 		sum_of_pushes++;
-		if (sum_of_pushes >= MAXIMUM_SYSTEM_PUSH_NUMBER)
+		// As the 2002 physics_RT.dll (RVA 0x243FD-0x2442B): the system stops after push 5001 and deletes the mindist whose
+		// impact started it. The last push decides which way a ball wedged between two rails leaves them.
+		if (sum_of_pushes > MAXIMUM_SYSTEM_PUSH_NUMBER)
 		{
 			IVP_IF(1)
 			{
 				printf("system_push_number exceeded\n");
 			}
-			// Abort this impact-system pass; caller retains ownership of the mindist.
+			if (start_mindist == g_pCurrentMindist)
+			{
+				// IVP_Mindist::do_impact restores its caller's values and must not delete the mindist again.
+				g_pCurrentMindist = NULL;
+				g_fDeferDeleteMindist = false;
+			}
+			P_DELETE(start_mindist);
 			break;
 			// put some mindists into hull!
 		}

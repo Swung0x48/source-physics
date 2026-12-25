@@ -1049,6 +1049,71 @@ static int test_client_data_order()
     return 0;
 }
 
+// Counts the pushes of the first impact system that runs into its limit.
+class Push_Limit : public IVP_Listener_Collision
+{
+public:
+    int pushes, deleted;
+    Push_Limit() : IVP_Listener_Collision(IVP_LISTENER_COLLISION_CALLBACK_PRE_COLLISION |
+        IVP_LISTENER_COLLISION_CALLBACK_POST_COLLISION), pushes(0), deleted(0) {}
+    void event_pre_collision(IVP_Event_Collision *event) override
+    {
+        sum_before = event->environment->get_statistic_manager()->impact_sum_sys;
+        deleted_before = event->environment->get_statistic_manager()->mindists_deleted;
+    }
+    void event_post_collision(IVP_Event_Collision *event) override
+    {
+        // The statistics count one for the system itself.
+        const int count = event->environment->get_statistic_manager()->impact_sum_sys - sum_before - 1;
+        if (pushes || count < 1000) return;
+        pushes = count;
+        deleted = event->environment->get_statistic_manager()->mindists_deleted - deleted_before;
+    }
+private:
+    int sum_before, deleted_before;
+};
+
+// A ball that bounces without loss between two fixed ones is pushed to and fro inside one impact system. The 2002
+// physics_RT.dll stops that after push 5001 and deletes the mindist that started the system.
+static int test_impact_push_limit()
+{
+    IVP_Environment *environment = make_environment("legacy-impact-push-limit-test");
+    IVP_U_Point gravity(0.0, 0.0, 0.0);
+    environment->set_gravity(&gravity);
+    IVP_Material_Simple material(0.0, 1.0);
+    Push_Limit listener;
+    environment->add_listener_collision_global(&listener);
+
+    IVP_Template_Ball ball_template;
+    ball_template.radius = 0.5f;
+    IVP_Template_Real_Object object_template;
+    object_template.material = &material;
+    object_template.mass = 1.0;
+    object_template.rot_inertia_is_factor = IVP_FALSE;
+    object_template.rot_inertia.set(0.1f, 0.1f, 0.1f);
+    IVP_U_Quat rotation;
+    rotation.init();
+    IVP_Ball *ball = NULL;
+    const double x[3] = {-1.01, 1.01, 0.0};
+    for (int i = 0; i < 3; ++i)
+    {
+        object_template.physical_unmoveable = i < 2 ? IVP_TRUE : IVP_FALSE;
+        IVP_U_Point position(x[i], 0.0, 0.0);
+        ball = environment->create_ball(&ball_template, &object_template, &rotation, &position);
+        ball->enable_collision_detection();
+    }
+    ball->ensure_in_simulation_now();
+    ball->get_core()->speed_damp_factor = 0.0f;
+    ball->get_core()->speed.set(0.1f, 0.0f, 0.0f);
+    environment->simulate_dtime(1.0 / 66.0);
+
+    CHECK(listener.pushes == 5001);
+    CHECK(listener.deleted == 1);
+    environment->remove_listener_collision_global(&listener);
+    delete environment;
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2)
@@ -1077,6 +1142,7 @@ int main(int argc, char **argv)
     if (std::strcmp(argv[1], "constraint_rows") == 0) return test_constraint_rows();
     if (std::strcmp(argv[1], "contact_reaction") == 0) return test_contact_reaction();
     if (std::strcmp(argv[1], "zero_inertia") == 0) return test_zero_inertia();
+    if (std::strcmp(argv[1], "impact_push_limit") == 0) return test_impact_push_limit();
     if (std::strcmp(argv[1], "client_data_order") == 0) return test_client_data_order();
     std::fprintf(stderr, "unknown defect: %s\n", argv[1]);
     return 2;
