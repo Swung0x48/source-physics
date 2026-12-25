@@ -822,11 +822,73 @@ struct Distance
     }
 };
 
+const IVP_X87_Pair &as_pair(const IVP_X87_Pair &value) { return value; }
 // a value of the quick arithmetic for Distance
 IVP_X87_Pair as_pair(const IVP_X87_Near &value)
 {
     const IVP_X87_Pair pair = {value.hi, 0, value.error};
     return pair;
+}
+
+// Random chains of operations, the model beside them: every value on the way has to keep its bound. A bound of the quick
+// arithmetic is far below a float's unit, so a wrong one would hardly ever show in what is stored.
+template <class Fast, class AsPair>
+void chain_errors(const char *name, int cases, const AsPair &to_pair)
+{
+    static const char *const operations[] = {"sum", "difference", "product", "quotient", "root", "inverse root", "exponential", "double"};
+    Distance distances[8];
+    int counts[8] = {0};
+    for (int i = 0; i < 8; ++i) distances[i].worst = 0, distances[i].inside = -1;
+    for (int i = 0; i < cases; ++i)
+    {
+        const Input in = input(static_cast<Kind>(i % KINDS));
+        IVP_X87_Certified look;
+        IVP_X87_Arithmetic model;
+        Fast fp;
+        auto a = to_pair(fp, fp.load(in.d[0]));
+        IVP_U_Float80 value = model.load(in.d[0]);
+        for (int step = 1; step < 7; ++step)
+        {
+            const int operation = next() % 8;
+            const double by = next() % 2 ? in.d[step] : static_cast<double>(in.f[step]);
+            const auto b = fp.load(by);
+            const IVP_U_Float80 beside = model.load(by);
+            if (operation == 0) a = to_pair(fp, fp.add(a, b)), value = model.add(value, beside);
+            else if (operation == 1) a = to_pair(fp, fp.subtract(b, a)), value = model.subtract(beside, value);
+            else if (operation == 2) a = to_pair(fp, fp.multiply(a, b)), value = model.multiply(value, beside);
+            else if (operation == 3) a = to_pair(fp, fp.divide(b, a)), value = model.divide(beside, value);
+            else if (operation == 4) a = to_pair(fp, fp.square_root(fp.multiply(a, a))), value = model.square_root(model.multiply(value, value));
+            else if (operation == 5)
+            {
+                const double square = fabs(by);
+                a = to_pair(fp, fp.multiply(a, IVP_Fast_Math::isqrt_extended(fp, square, 2)));
+                value = model.multiply(value, IVP_Fast_Math::isqrt_extended(model, square, 2));
+            }
+            else if (operation == 6)
+            {
+                const IVP_X87_Pair small = as_pair(a);
+                if (!(fabs(small.hi) < 100)) continue;
+                a = to_pair(fp, ivp_x87_exponential(fp, a)), value = model.exponential(value);
+            }
+            else a = to_pair(fp, fp.round_double(a)), value = model.round_double(value);
+            IVP_X87_Pair now = as_pair(a);
+            if (!fp.decided()) break;
+            if (now.error == 0) now.error = 1e-300; // the model's number itself
+            const double before = distances[operation].worst;
+            distances[operation].worst = 0;
+            distances[operation].look(look, now, value);
+            // the last sums and stores allow for a 2^-20 of the bounds
+            distances[operation].worst = fmax(before, distances[operation].worst / (1 + 1.0 / 1048576));
+            ++counts[operation];
+        }
+    }
+    std::printf("%-24s", name);
+    for (int i = 0; i < 8; ++i)
+    {
+        std::printf(" %s %.3f", operations[i], distances[i].worst);
+        if (!(distances[i].worst <= 1) || counts[i] < cases / 100) ++failures, std::printf(" (FAILED, %d)", counts[i]);
+    }
+    std::printf("\n");
 }
 
 void function_errors(int cases)
@@ -935,6 +997,8 @@ int main(int argc, char **argv)
     run<Angles>(cases);
     run<Arcs>(cases);
     function_errors(cases * 4);
+    chain_errors<IVP_X87_Certified>("chains", cases * 4, [](IVP_X87_Certified &, const auto &value) { return IVP_X87_Certified::pair(value); });
+    chain_errors<IVP_X87_Quick>("chains, quick", cases * 4, [](IVP_X87_Quick &, const IVP_X87_Near &value) { return value; });
 
     // Any other control goes to the model.
     const IVP_X87_Control narrow = {IVP_X87_Arithmetic::PRECISION_24, IVP_X87_Arithmetic::ROUND_NEAREST};
