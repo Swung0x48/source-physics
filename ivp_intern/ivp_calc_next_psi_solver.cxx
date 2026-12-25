@@ -57,23 +57,27 @@ inline void IVP_Calc_Next_PSI_Solver::calc_rotation_matrix(IVP_DOUBLE delta_sim_
     IVP_DOUBLE dt = delta_sim_time;
 #if IVP_ENABLE_X87_EMULATION
     // RVA 0x1E46B: 0x1E7A0 returns the 80-bit square in ST0; qangle, the compare and the sqrt stay in ST
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    int steps = 1;
-    {
-        const IVP_U_Float80 qangle = fp.multiply(fp.multiply(pc->rot_speed.quad_length_extended(fp), fp.load(dt)), fp.load(dt));
+    struct Steps { double dt; int64_t count; };
+    const Steps stepping = ivp_x87_evaluate<Steps>("rotation steps", [&](auto &fp, Steps &out) {
+        out.dt = dt;
+        out.count = 1;
+        const auto x = fp.load(pc->rot_speed.k[0]), y = fp.load(pc->rot_speed.k[1]), z = fp.load(pc->rot_speed.k[2]);
+        const auto qangle = fp.multiply(fp.multiply(ivp_x87_dot3(fp, x, x, y, y, z, z), fp.load(dt)), fp.load(dt));
         // retail's constant (0x10063860) is 1/36 correctly rounded, 0x3F9C71C71C71C71C; the reconstruction's
         // literal 0.02777777777777778 is one ulp higher
         if (fp.compare(qangle, fp.load(1.0 / 36.0)) == IVP_X87_Arithmetic::GREATER)
         {
             // _ftol truncates the 80-bit root (the double store may round it up to the next integer)
-            const IVP_U_Float80 root = fp.square_root(fp.multiply(qangle, fp.load(144.0)));
+            const auto root = fp.square_root(fp.multiply(qangle, fp.load(144.0)));
             int whole = (int)fp.store_double(root);
             if (fp.compare(fp.load((int32_t)whole), root) == IVP_X87_Arithmetic::GREATER)
                 whole--;
-            steps = 1 + whole;
-            dt = fp.store_double(fp.divide(fp.load(dt), fp.load((int32_t)steps)));
+            out.count = 1 + whole;
+            out.dt = fp.store_double(fp.divide(fp.load(dt), fp.load((int32_t)out.count)));
         }
-    }
+    });
+    const int steps = (int)stepping.count;
+    dt = stepping.dt;
 #else
     IVP_DOUBLE square_rot_speed = pc->rot_speed.quad_length(); // was already calculated in clip rot speed
     IVP_DOUBLE qangle = square_rot_speed * dt * dt;
@@ -100,12 +104,15 @@ inline void IVP_Calc_Next_PSI_Solver::calc_rotation_matrix(IVP_DOUBLE delta_sim_
 #if IVP_ENABLE_X87_EMULATION
     // RVA 0x1E4C3: the float differences and products stay in ST, each value is stored once as a double
     IVP_U_Point diff_other_rot_inertia_div_this;
+    const IVP_X87_Vector<double> differences = ivp_x87_evaluate<IVP_X87_Vector<double> >("inertia differences", [&](auto &fp, IVP_X87_Vector<double> &out) {
+        for (int axis = 0; axis < 3; ++axis)
+        {
+            const int a = (axis + 1) % 3, b = (axis + 2) % 3;
+            out.k[axis] = fp.store_double(fp.multiply(fp.subtract(fp.load(ri->k[a]), fp.load(ri->k[b])), fp.load(iri->k[axis])));
+        }
+    });
     for (int axis = 0; axis < 3; ++axis)
-    {
-        const int a = (axis + 1) % 3, b = (axis + 2) % 3;
-        diff_other_rot_inertia_div_this.k[axis] = fp.store_double(fp.multiply(
-            fp.subtract(fp.load(ri->k[a]), fp.load(ri->k[b])), fp.load(iri->k[axis])));
-    }
+        diff_other_rot_inertia_div_this.k[axis] = differences.k[axis];
 #else
     IVP_U_Point diff_other_rot_inertia_div_this((ri->k[1] - ri->k[2]) * iri->k[0],
                                                 (ri->k[2] - ri->k[0]) * iri->k[1],
@@ -113,30 +120,28 @@ inline void IVP_Calc_Next_PSI_Solver::calc_rotation_matrix(IVP_DOUBLE delta_sim_
 #endif
     for (int i = 1;; i++)
     {
-        IVP_U_Float_Point hp;
 #if IVP_ENABLE_X87_EMULATION
         // RVA 0x1E503: (w_b * w_a) * diff in 80 bits, pushed as a float argument of IVP_U_Float_Point::set
-        for (int axis = 0; axis < 3; ++axis)
-        {
-            const int a = (axis + 1) % 3, b = (axis + 2) % 3;
-            hp.k[axis] = fp.store_float(fp.multiply(fp.multiply(fp.load(pc->rot_speed.k[b]), fp.load(pc->rot_speed.k[a])),
-                fp.load(diff_other_rot_inertia_div_this.k[axis])));
-        }
+        const IVP_X87_Vector<float> speed = ivp_x87_evaluate<IVP_X87_Vector<float> >("rotation of a body", [&](auto &fp, IVP_X87_Vector<float> &out) {
+            for (int axis = 0; axis < 3; ++axis)
+            {
+                const int a = (axis + 1) % 3, b = (axis + 2) % 3;
+                const auto change = fp.round_float(fp.multiply(fp.multiply(fp.load(pc->rot_speed.k[b]), fp.load(pc->rot_speed.k[a])),
+                    fp.load(diff_other_rot_inertia_div_this.k[axis])));
+                const auto angular = fp.add(fp.multiply(change, fp.load(dt)), fp.load(pc->rot_speed.k[axis]));
+                out.k[axis] = axis == 2 ? fp.store_float(ivp_x87_within_double(fp, angular)) : fp.store_float(angular);
+            }
+        });
 #else
+        IVP_U_Float_Point hp;
         hp.set(pc->rot_speed.k[1] * pc->rot_speed.k[2] * diff_other_rot_inertia_div_this.k[0],
                pc->rot_speed.k[2] * pc->rot_speed.k[0] * diff_other_rot_inertia_div_this.k[1],
                pc->rot_speed.k[0] * pc->rot_speed.k[1] * diff_other_rot_inertia_div_this.k[2]);
 #endif
 
 #if IVP_ENABLE_X87_EMULATION
-        IVP_U_Float80 angular[3];
         for (int axis = 0; axis < 3; ++axis)
-        {
-            angular[axis] = fp.add(fp.multiply(fp.load(hp.k[axis]), fp.load(dt)), fp.load(pc->rot_speed.k[axis]));
-            if (axis == 2) angular[axis] = fp.round_double(angular[axis]);
-        }
-        for (int axis = 0; axis < 3; ++axis)
-            pc->rot_speed.k[axis] = fp.store_float(angular[axis]);
+            pc->rot_speed.k[axis] = speed.k[axis];
 #else
         pc->rot_speed.add_multiple(&hp, dt);
 #endif
@@ -220,8 +225,10 @@ void IVP_Calc_Next_PSI_Solver::calc_next_PSI_matrix(IVP_Event_Sim *event_sim, IV
 #if IVP_ENABLE_X87_EMULATION
     {
         // RVA 0x1E42A stores 0xE480's ST0 result straight as a float.
-        IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-        core->current_speed = fp.store_float(core->speed.real_length_extended(fp));
+        core->current_speed = ivp_x87_evaluate<float>("current speed", [&](auto &fp, float &out) {
+            const auto x = fp.load(core->speed.k[0]), y = fp.load(core->speed.k[1]), z = fp.load(core->speed.k[2]);
+            out = fp.store_float(fp.square_root(ivp_x87_dot3(fp, x, x, y, y, z, z)));
+        });
     }
 #else
     core->current_speed = core->speed.real_length();

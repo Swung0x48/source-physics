@@ -30,8 +30,7 @@
 static inline IVP_DOUBLE ivp_event_float_sum(IVP_FLOAT first, IVP_FLOAT second)
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    return fp.store_double(fp.add(fp.load(first), fp.load(second)));
+    return ivp_x87_evaluate<double>("event float sum", [&](auto &fp, double &out) { out = fp.store_double(fp.add(fp.load(first), fp.load(second))); });
 #else
     return first + second;
 #endif
@@ -40,8 +39,9 @@ static inline IVP_DOUBLE ivp_event_float_sum(IVP_FLOAT first, IVP_FLOAT second)
 static inline IVP_DOUBLE ivp_event_real_coll(IVP_FLOAT radius)
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    return fp.store_double(fp.add(fp.multiply(fp.load(radius), fp.load(0.5)), fp.load(ivp_mindist_settings.real_coll_dist)));
+    return ivp_x87_evaluate<double>("collision distance", [&](auto &fp, double &out) {
+        out = fp.store_double(fp.add(fp.multiply(fp.load(radius), fp.load(0.5)), fp.load(ivp_mindist_settings.real_coll_dist)));
+    });
 #else
     return ivp_mindist_settings.real_coll_dist + radius * 0.5f;
 #endif
@@ -51,8 +51,9 @@ static inline IVP_DOUBLE ivp_event_real_coll(IVP_FLOAT radius)
 static inline IVP_DOUBLE ivp_event_pk_real_coll(IVP_FLOAT radius)
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    return fp.store_double(fp.add(fp.multiply(fp.load(radius), fp.load(0.9f)), fp.load(ivp_mindist_settings.real_coll_dist)));
+    return ivp_x87_evaluate<double>("collision distance, edge", [&](auto &fp, double &out) {
+        out = fp.store_double(fp.add(fp.multiply(fp.load(radius), fp.load(0.9f)), fp.load(ivp_mindist_settings.real_coll_dist)));
+    });
 #else
     return ivp_mindist_settings.real_coll_dist + radius * 0.9f;
 #endif
@@ -61,11 +62,10 @@ static inline IVP_DOUBLE ivp_event_pk_real_coll(IVP_FLOAT radius)
 #if IVP_ENABLE_X87_EMULATION
 static IVP_DOUBLE ivp_event_dot(const IVP_U_Point *first, const IVP_U_Point *second)
 {
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    return fp.return_double(fp.add(fp.add(
-        fp.multiply(fp.load(first->k[2]), fp.load(second->k[2])),
-        fp.multiply(fp.load(first->k[1]), fp.load(second->k[1]))),
-        fp.multiply(fp.load(first->k[0]), fp.load(second->k[0]))));
+    return ivp_x87_evaluate_returned("event dot", [&](auto &fp) {
+        return ivp_x87_dot3(fp, fp.load(first->k[2]), fp.load(second->k[2]), fp.load(first->k[1]), fp.load(second->k[1]),
+            fp.load(first->k[0]), fp.load(second->k[0]));
+    });
 }
 #endif
 
@@ -89,27 +89,23 @@ IVP_DOUBLE IVP_3D_Solver_PF_COLL::get_value(IVP_U_Matrix *A_w_f_c, IVP_U_Matrix 
     A_w_f_c->vmult4(&t->point_object, &point_world);
 
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    IVP_U_Float80 plane[3], normal[3], difference[3];
-    for (int axis = 0; axis < 3; ++axis)
-    {
-        IVP_U_Float80 sum = fp.multiply(fp.load(B_w_f_c->get_elem(axis, 0)), fp.load(point_of_area_object.k[0]));
-        if (axis != 2) sum = fp.round_double(sum);
-        sum = fp.add(fp.multiply(fp.load(B_w_f_c->get_elem(axis, 1)), fp.load(point_of_area_object.k[1])), sum);
-        if (axis != 2) sum = fp.round_double(sum);
-        sum = fp.add(fp.multiply(fp.load(B_w_f_c->get_elem(axis, 2)), fp.load(point_of_area_object.k[2])), sum);
-        plane[axis] = fp.add(sum, fp.load(B_w_f_c->vv.k[axis]));
-        if (axis != 2) plane[axis] = fp.round_double(plane[axis]);
-        const int first = axis == 2 ? 1 : 0, second = axis == 2 ? 0 : 2, third = axis == 2 ? 2 : 1;
-        normal[axis] = fp.round_double(fp.add(fp.add(
-            fp.multiply(fp.load(B_w_f_c->get_elem(axis, first)), fp.load(hesse_of_area_object.k[first])),
-            fp.multiply(fp.load(B_w_f_c->get_elem(axis, second)), fp.load(hesse_of_area_object.k[second]))),
-            fp.multiply(fp.load(B_w_f_c->get_elem(axis, third)), fp.load(hesse_of_area_object.k[third]))));
-        difference[axis] = fp.subtract(fp.load(point_world.k[axis]), plane[axis]);
-        if (axis != 2) difference[axis] = fp.round_double(difference[axis]);
-    }
-    return fp.return_double(fp.add(fp.add(fp.multiply(difference[2], normal[2]),
-        fp.multiply(difference[1], normal[1])), fp.multiply(difference[0], normal[0])));
+    return ivp_x87_evaluate_returned("point to plane", [&](auto &fp) {
+        const auto product = [&](int row, int col, const IVP_U_Point &v) { return fp.multiply(fp.load(B_w_f_c->get_elem(row, col)), fp.load(v.k[col])); };
+        const auto normal = [&](int axis, int first, int second, int third) {
+            return fp.round_double(fp.add(fp.add(product(axis, first, hesse_of_area_object), product(axis, second, hesse_of_area_object)),
+                product(axis, third, hesse_of_area_object)));
+        };
+        const auto spilled = [&](int axis) { // x and y: every sum of the plane's point is a double
+            const auto plane = fp.round_double(fp.add(fp.add(product(axis, 2, point_of_area_object),
+                fp.round_double(fp.add(product(axis, 1, point_of_area_object), fp.round_double(product(axis, 0, point_of_area_object))))),
+                fp.load(B_w_f_c->vv.k[axis])));
+            return fp.round_double(fp.subtract(fp.load(point_world.k[axis]), plane));
+        };
+        const auto x = spilled(0), y = spilled(1);
+        const auto z = fp.subtract(fp.load(point_world.k[2]), fp.add(fp.add(product(2, 2, point_of_area_object),
+            fp.add(product(2, 1, point_of_area_object), product(2, 0, point_of_area_object))), fp.load(B_w_f_c->vv.k[2])));
+        return fp.add(fp.add(fp.multiply(z, normal(2, 1, 0, 2)), fp.multiply(y, normal(1, 0, 2, 1))), fp.multiply(x, normal(0, 0, 2, 1)));
+    });
 #else
     IVP_U_Point hesse_of_area_world, point_of_area_world;
     B_w_f_c->inline_vmult4(&t->point_of_area_object, &point_of_area_world);
@@ -170,19 +166,16 @@ IVP_DOUBLE IVP_3D_Solver_DISTANCE_OF_TWO_POINTS::get_value(IVP_U_Matrix *A_w_f_c
     B_w_f_c->vmult4(&t->B_object, &B_world);
 
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    IVP_U_Float80 difference[3];
-    for (int axis = 0; axis < 3; ++axis)
-        difference[axis] = fp.subtract(fp.load(B_world.k[axis]), fp.load(A_world.k[axis]));
-    const IVP_DOUBLE square = fp.store_double(fp.add(fp.add(fp.multiply(difference[1], difference[1]),
-        fp.multiply(difference[2], difference[2])), fp.multiply(difference[0], difference[0])));
-    const IVP_U_Float80 projected = fp.multiply(fp.add(fp.add(
-        fp.multiply(difference[1], fp.load(normized_direction_world_at_t0.k[1])),
-        fp.multiply(difference[2], fp.load(normized_direction_world_at_t0.k[2]))),
-        fp.multiply(difference[0], fp.load(normized_direction_world_at_t0.k[0]))), fp.load(1.2f));
-    const IVP_X87_Arithmetic::Relation relation = fp.compare(fp.multiply(fp.absolute(projected), projected), fp.load(square));
-    return fp.return_double(relation == IVP_X87_Arithmetic::LESS || relation == IVP_X87_Arithmetic::UNORDERED ?
-        projected : fp.square_root(fp.load(square)));
+    return ivp_x87_evaluate_returned("two points", [&](auto &fp) {
+        const auto x = fp.subtract(fp.load(B_world.k[0]), fp.load(A_world.k[0])), y = fp.subtract(fp.load(B_world.k[1]), fp.load(A_world.k[1])),
+            z = fp.subtract(fp.load(B_world.k[2]), fp.load(A_world.k[2]));
+        const auto square = fp.round_double(ivp_x87_dot3(fp, y, y, z, z, x, x));
+        const auto &along = normized_direction_world_at_t0;
+        const auto projected = fp.multiply(fp.add(fp.add(fp.multiply(y, fp.load(along.k[1])), fp.multiply(z, fp.load(along.k[2]))),
+            fp.multiply(x, fp.load(along.k[0]))), fp.load(1.2f));
+        return ivp_x87_below(fp, fp.multiply(fp.absolute(projected), projected), square) ? ivp_x87_wide(fp, projected) :
+            ivp_x87_wide(fp, fp.square_root(square));
+    });
 #else
     IVP_U_Point dir_world;
     dir_world.subtract(&B_world, &A_world);
@@ -261,20 +254,22 @@ IVP_DOUBLE IVP_3D_Solver_PK_KK::get_value(IVP_U_Matrix *A_w_f_c, IVP_U_Matrix *B
 
     IVP_U_Point Lot;
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    IVP_U_Float80 relative[3];
+    const IVP_X87_Vector<double> lot = ivp_x87_evaluate<IVP_X87_Vector<double> >("perpendicular", [&](auto &fp, IVP_X87_Vector<double> &out) {
+        const auto wide_z = fp.subtract(fp.load(P_world.k[2]), fp.load(K_world.k[2]));
+        const auto x = fp.round_double(fp.subtract(fp.load(P_world.k[0]), fp.load(K_world.k[0])));
+        const auto y = fp.round_double(fp.subtract(fp.load(P_world.k[1]), fp.load(K_world.k[1])));
+        const auto z = fp.round_double(wide_z);
+        const auto vx = fp.load(K_vec_world.k[0]), vy = fp.load(K_vec_world.k[1]), vz = fp.load(K_vec_world.k[2]);
+        const auto cross_x = fp.subtract(fp.multiply(wide_z, vy), fp.multiply(vz, y));
+        const auto cross_y = fp.round_double(fp.subtract(fp.multiply(vz, x), fp.multiply(z, vx)));
+        const auto cross_z = fp.round_double(fp.subtract(fp.multiply(y, vx), fp.multiply(vy, x)));
+        const auto x_times_z = fp.round_double(fp.multiply(vz, cross_x));
+        out.k[0] = fp.store_double(fp.subtract(fp.multiply(cross_y, vz), fp.multiply(cross_z, vy)));
+        out.k[1] = fp.store_double(fp.subtract(fp.multiply(cross_z, vx), x_times_z));
+        out.k[2] = fp.store_double(fp.subtract(fp.multiply(cross_x, vy), fp.multiply(cross_y, vx)));
+    });
     for (int axis = 0; axis < 3; ++axis)
-        relative[axis] = fp.subtract(fp.load(P_world.k[axis]), fp.load(K_world.k[axis]));
-    const IVP_U_Float80 x = fp.round_double(relative[0]), y = fp.round_double(relative[1]);
-    const IVP_U_Float80 z = fp.round_double(relative[2]);
-    const IVP_U_Float80 vx = fp.load(K_vec_world.k[0]), vy = fp.load(K_vec_world.k[1]), vz = fp.load(K_vec_world.k[2]);
-    const IVP_U_Float80 cross_x = fp.subtract(fp.multiply(relative[2], vy), fp.multiply(vz, y));
-    const IVP_U_Float80 cross_y = fp.round_double(fp.subtract(fp.multiply(vz, x), fp.multiply(z, vx)));
-    const IVP_U_Float80 cross_z = fp.round_double(fp.subtract(fp.multiply(y, vx), fp.multiply(vy, x)));
-    const IVP_U_Float80 x_times_z = fp.round_double(fp.multiply(vz, cross_x));
-    Lot.k[0] = fp.store_double(fp.subtract(fp.multiply(cross_y, vz), fp.multiply(cross_z, vy)));
-    Lot.k[1] = fp.store_double(fp.subtract(fp.multiply(cross_z, vx), x_times_z));
-    Lot.k[2] = fp.store_double(fp.subtract(fp.multiply(cross_x, vy), fp.multiply(cross_y, vx)));
+        Lot.k[axis] = lot.k[axis];
     Lot.normize();
     return ivp_event_dot(&P_ne_vec_world, &Lot);
 #else
@@ -399,12 +394,13 @@ void IVP_Mindist_Event_Solver::calc_next_event_PF(const IVP_Compact_Edge *P, con
     {
 #if IVP_ENABLE_X87_EMULATION
         // retail keeps the whole block on the x87 stack and stores sec_dist once
-        IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-        const IVP_U_Float80 real_dist = fp.add(fp.multiply(fp.load(mindist->sum_extra_radius), fp.load(0.1f)),
-            fp.load(P_MIN(mindist->get_coll_dist(), IVP_DOUBLE(mindist->len_numerator))));
-        const IVP_U_Float80 gradient = fp.negate(fp.multiply(fp.load(ivp_mindist_settings.mindist_change_force_dist),
-            fp.load(m_cache_F->get_core()->inv_object_diameter)));
-        sec_dist = fp.store_double(fp.divide(fp.multiply(gradient, real_dist), fp.load(mindist->get_coll_dist())));
+        sec_dist = ivp_x87_evaluate<double>("sector distance", [&](auto &fp, double &out) {
+            const auto real_dist = fp.add(fp.multiply(fp.load(mindist->sum_extra_radius), fp.load(0.1f)),
+                fp.load(P_MIN(mindist->get_coll_dist(), IVP_DOUBLE(mindist->len_numerator))));
+            const auto gradient = fp.negate(fp.multiply(fp.load(ivp_mindist_settings.mindist_change_force_dist),
+                fp.load(m_cache_F->get_core()->inv_object_diameter)));
+            out = fp.store_double(fp.divide(fp.multiply(gradient, real_dist), fp.load(mindist->get_coll_dist())));
+        });
 #else
         IVP_DOUBLE real_dist = P_MIN(mindist->get_coll_dist(), mindist->len_numerator);
         real_dist += mindist->sum_extra_radius * 0.1f; // lazy sector change for extra radius

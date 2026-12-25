@@ -652,6 +652,21 @@ IVP_X87_FORCEINLINE V ivp_x87_exponential(IVP_X87_Certified_As<Fused> &fp, const
 }
 #endif
 
+// value in the type that holds any extended value: for a variable that is assigned more than once
+template <class Fp, class V>
+IVP_X87_FORCEINLINE V ivp_x87_wide(Fp &, const V &value) { return value; }
+#if IVP_X87_CERTIFICATES
+template <bool Fused, class V>
+IVP_X87_FORCEINLINE IVP_X87_Pair ivp_x87_wide(IVP_X87_Certified_As<Fused> &, const V &value) { return IVP_X87_Certified_As<Fused>::pair(value); }
+#endif
+// The original's compare and test of C0: a < b, or unordered.
+template <class Fp, class A, class B>
+IVP_X87_FORCEINLINE bool ivp_x87_below(Fp &fp, const A &a, const B &b)
+{
+    const IVP_X87_Arithmetic::Relation relation = fp.compare(a, b);
+    return relation == IVP_X87_Arithmetic::LESS || relation == IVP_X87_Arithmetic::UNORDERED;
+}
+
 template <class Fp, class V>
 IVP_X87_FORCEINLINE void ivp_x87_store(Fp &fp, const V &value, float *to) { *to = fp.store_float(value); }
 template <class Fp, class V>

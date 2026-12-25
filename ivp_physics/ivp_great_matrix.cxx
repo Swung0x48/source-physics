@@ -402,15 +402,12 @@ IVP_RETURN_TYPE IVP_Great_Matrix_Many_Zero::matrix_check_unequation_line(int lin
 	IVP_DOUBLE *dline = &matrix_values[aligned_row_len * linenum];
 #if IVP_ENABLE_X87_EMULATION
 	// retail 0x33D80: the row sum and |desired * eps| stay in ST for the compare
-	IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-	IVP_U_Float80 left_side = fp.load(0.0);
-	for (int i = 0; i < columns; i++)
-	{
-		left_side = fp.add(left_side, fp.multiply(fp.load(dline[i]), fp.load(result_vector[i])));
-	}
-	const IVP_U_Float80 eps = fp.absolute(fp.multiply(fp.load(desired_vector[linenum]), fp.load((IVP_DOUBLE)IVP_STATIC_FRICTION_TEST_EPS)));
-	const IVP_X87_Arithmetic::Relation relation = fp.compare(fp.add(eps, left_side), fp.load(desired_vector[linenum]));
-	if (relation != IVP_X87_Arithmetic::LESS && relation != IVP_X87_Arithmetic::UNORDERED)
+	const int holds = ivp_x87_evaluate<int>("line's inequation", [&](auto &fp, int &out) {
+		const auto left_side = ivp_x87_dot_up(fp, dline, result_vector, columns);
+		const auto eps = fp.absolute(fp.multiply(fp.load(desired_vector[linenum]), fp.load((IVP_DOUBLE)IVP_STATIC_FRICTION_TEST_EPS)));
+		out = !ivp_x87_below(fp, fp.add(eps, left_side), fp.load(desired_vector[linenum]));
+	});
+	if (holds)
 #else
 	IVP_DOUBLE left_side = 0.0f;
 	for (int i = 0; i < columns; i++)
@@ -628,15 +625,17 @@ void IVP_Great_Matrix_Many_Zero::transform_to_lower_null_triangle()
 		{
 			// The original (RVA 0x33FBD): -1.0 / diagonal and each line's factor are divided / multiplied in the
 			// registers and rounded by their stores (the factor is the call's stack argument).
-			IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-			negativ_inv_diagonal = fp.store_double(fp.divide(fp.load(-1.0), fp.load(diagonal_elem)));
-			const IVP_U_Float80 inv = fp.load((IVP_DOUBLE)negativ_inv_diagonal);
+			negativ_inv_diagonal = ivp_x87_evaluate<double>("negative reciprocal", [&](auto &fp, double &out) {
+				out = fp.store_double(fp.divide(fp.load(-1.0), fp.load(diagonal_elem)));
+			});
 			for (i = j + 1; i < columns; i++)
 			{
 				IVP_DOUBLE col_down_elem = matrix_values[i * aligned_row_len + j];
 				if (IVP_Inline_Math::fabsd(col_down_elem) > MATRIX_EPS)
 				{
-					add_multiple_line(j, i, fp.store_double(fp.multiply(fp.load(col_down_elem), inv)));
+					add_multiple_line(j, i, ivp_x87_evaluate<double>("line factor", [&](auto &fp, double &out) {
+						out = fp.store_double(fp.multiply(fp.load(col_down_elem), fp.load(IVP_DOUBLE(negativ_inv_diagonal))));
+					}));
 				}
 			}
 		}
@@ -705,36 +704,33 @@ IVP_RETURN_TYPE IVP_Great_Matrix_Many_Zero::solve_lower_null_matrix()
 	// subtracted unrounded), the singular tests compare register values (|right| against MATRIX_EPS * 1000.0 in the
 	// registers too), and only the quotient is stored.
 	{
-		IVP_X87_Arithmetic fp(IVP_X87_Control::current());
 		for (i = columns - 1; i >= 0; i--)
 		{
-			const IVP_DOUBLE *pointer_in_line = &matrix_values[i * aligned_row_len + columns - 1];
-			IVP_U_Float80 right_side = fp.load(desired_vector[i]);
-			for (int j = columns - 1; j > i; j--)
+			const IVP_DOUBLE *const line = &matrix_values[i * aligned_row_len];
+			const auto right_side = [&](auto &fp) {
+				auto right = ivp_x87_wide(fp, fp.load(desired_vector[i]));
+				for (int j = columns - 1; j > i; j--)
+					right = fp.subtract(right, fp.multiply(fp.load(line[j]), fp.load(desired_vector[j])));
+				return right;
+			};
+			if (!(IVP_Inline_Math::fabsd(line[i]) >= MATRIX_EPS))
 			{
-				right_side = fp.subtract(right_side, fp.multiply(fp.load(*pointer_in_line), fp.load(desired_vector[j])));
-				pointer_in_line--;
-			}
-			const IVP_U_Float80 left_side = fp.load(*pointer_in_line);
-			const IVP_X87_Arithmetic::Relation small = fp.compare(fp.absolute(left_side), fp.load(MATRIX_EPS));
-			if (small == IVP_X87_Arithmetic::LESS || small == IVP_X87_Arithmetic::UNORDERED)
-			{
-				const IVP_X87_Arithmetic::Relation r = fp.compare(fp.multiply(fp.load(MATRIX_EPS), fp.load(1000.0)),
-																   fp.absolute(right_side));
-				if (r == IVP_X87_Arithmetic::GREATER)
-				{
-					desired_vector[i] = 0.0f;
-				}
-				else
+				const int solvable = ivp_x87_evaluate<int>("singular line", [&](auto &fp, int &out) {
+					out = fp.compare(fp.multiply(fp.load(MATRIX_EPS), fp.load(1000.0)), fp.absolute(right_side(fp))) == IVP_X87_Arithmetic::GREATER;
+				});
+				if (!solvable)
 				{
 					for (int k = columns - 1; k >= 0; k--)
 						result_vector[k] = 0.0f;
 					return IVP_FAULT;
 				}
+				desired_vector[i] = 0.0f;
 			}
 			else
 			{
-				desired_vector[i] = fp.store_double(fp.divide(right_side, left_side));
+				desired_vector[i] = ivp_x87_evaluate<double>("back substitution", [&](auto &fp, double &out) {
+					out = fp.store_double(fp.divide(right_side(fp), fp.load(line[i])));
+				});
 			}
 		}
 		for (i = 0; i < columns; i++)
@@ -1019,26 +1015,27 @@ void IVP_Great_Matrix_Many_Zero::mult()
 // can not be vector optimized because of indexed access
 void IVP_Linear_Constraint_Solver::mult_active_x_for_accel()
 {
-	int i, j;
+	int i;
 	for (i = r_actives; i < n_variables; i++)
 	{
 		int row_of_A = actives_inactives_ignored[i];
 		IVP_DOUBLE *row_vals = &full_solver_mat.matrix_values[row_of_A * aligned_size];
-		int real_pos;
 #if IVP_ENABLE_X87_EMULATION
 		// retail 0x342C0: the sum stays in ST from 0.0, the ignored column is added as is, one store
-		IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-		IVP_U_Float80 sum = fp.load(0.0);
-		for (j = 0; j < r_actives; j++)
-		{
-			real_pos = actives_inactives_ignored[j];
-			sum = fp.add(sum, fp.multiply(fp.load(delta_f[real_pos]), fp.load(row_vals[real_pos])));
-		}
-		real_pos = actives_inactives_ignored[ignored_pos];
-		delta_accel[row_of_A] = fp.store_double(fp.add(sum, fp.load(row_vals[real_pos])));
+		const int ignored = actives_inactives_ignored[ignored_pos];
+		delta_accel[row_of_A] = ivp_x87_evaluate<double>("active forces", [&](auto &fp, double &out) {
+			auto sum = ivp_x87_wide(fp, fp.load(0.0));
+			for (int k = 0; k < r_actives; k++)
+			{
+				const int at = actives_inactives_ignored[k];
+				sum = fp.add(sum, fp.multiply(fp.load(delta_f[at]), fp.load(row_vals[at])));
+			}
+			out = fp.store_double(fp.add(sum, fp.load(row_vals[ignored])));
+		});
 #else
+		int real_pos;
 		IVP_DOUBLE sum = 0.0f;
-		for (j = 0; j < r_actives; j++)
+		for (int j = 0; j < r_actives; j++)
 		{
 			real_pos = actives_inactives_ignored[j];
 			sum += delta_f[real_pos] * row_vals[real_pos];
@@ -1964,22 +1961,21 @@ void IVP_Linear_Constraint_Solver::update_step_vars(IVP_DOUBLE step_size)
 	{
 		printf("deltaa  ");
 	}
+#if IVP_ENABLE_X87_EMULATION
+	// retail 0x34F40: step * delta + value in ST, one rounding by each store
+	ivp_x87_add_multiple_row(accel, delta_accel, step_size, n_variables);
+	ivp_x87_add_multiple_row(full_x, delta_f, step_size, n_variables);
+#else
 	for (i = 0; i < n_variables; i++)
 	{
 		IVP_IF(debug_lcs)
 		{
 			printf("%f ", delta_accel[i]);
 		}
-#if IVP_ENABLE_X87_EMULATION
-		// retail 0x34F40: step * delta + value in ST, one rounding by each store
-		IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-		accel[i] = fp.store_double(fp.add(fp.multiply(fp.load(step_size), fp.load(delta_accel[i])), fp.load(accel[i])));
-		full_x[i] = fp.store_double(fp.add(fp.multiply(fp.load(step_size), fp.load(delta_f[i])), fp.load(full_x[i])));
-#else
 		accel[i] = accel[i] + step_size * delta_accel[i]; // Vector Optimization possible
 		full_x[i] = full_x[i] + step_size * delta_f[i];	  // dito
-#endif
 	}
+#endif
 	IVP_IF(debug_lcs)
 	{
 		printf("\n");

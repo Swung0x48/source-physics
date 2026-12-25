@@ -830,16 +830,15 @@ void IVP_Impact_Solver::clear_change_values_cores()
 // IVP_U_Matrix3::inline_vimult3 as retail inlines it into do_push: the
 // products and sums stay in ST, in this order, and each result is stored as a
 // float.
-static void ivp_impact_push_vimult3(IVP_X87_Arithmetic &fp, const IVP_U_Matrix3 *m,
-                                    const IVP_U_Float_Point *in, IVP_U_Float_Point *out)
+static void ivp_impact_push_vimult3(const IVP_U_Matrix3 *m, const IVP_U_Float_Point *in, IVP_U_Float_Point *out)
 {
-    const IVP_U_Float80 p0 = fp.load(in->k[0]), p1 = fp.load(in->k[1]), p2 = fp.load(in->k[2]);
-    out->k[0] = fp.store_float(fp.add(fp.multiply(fp.load(m->get_elem(0, 0)), p0),
-                                      fp.add(fp.multiply(fp.load(m->get_elem(1, 0)), p1), fp.multiply(fp.load(m->get_elem(2, 0)), p2))));
-    out->k[1] = fp.store_float(fp.add(fp.multiply(fp.load(m->get_elem(0, 1)), p0),
-                                      fp.add(fp.multiply(fp.load(m->get_elem(1, 1)), p1), fp.multiply(fp.load(m->get_elem(2, 1)), p2))));
-    out->k[2] = fp.store_float(fp.add(fp.add(fp.multiply(fp.load(m->get_elem(2, 2)), p2), fp.multiply(fp.load(m->get_elem(1, 2)), p1)),
-                                      fp.multiply(fp.load(m->get_elem(0, 2)), p0)));
+    const IVP_X87_Vector<float> result = ivp_x87_evaluate<IVP_X87_Vector<float> >("push direction", [&](auto &fp, IVP_X87_Vector<float> &to) {
+        const auto product = [&](int row, int col) { return fp.multiply(fp.load(m->get_elem(row, col)), fp.load(in->k[row])); };
+        to.k[0] = fp.store_float(fp.add(product(0, 0), fp.add(product(1, 0), product(2, 0))));
+        to.k[1] = fp.store_float(fp.add(product(0, 1), fp.add(product(1, 1), product(2, 1))));
+        to.k[2] = fp.store_float(fp.add(fp.add(product(2, 2), product(1, 2)), product(0, 2)));
+    });
+    for (int axis = 0; axis < 3; ++axis) out->k[axis] = result.k[axis];
 }
 #endif
 
@@ -861,11 +860,13 @@ void IVP_Impact_Solver::do_push(IVP_DOUBLE impulse_val)
 #if IVP_ENABLE_X87_EMULATION
 	// Retail RVA 0x23940 keeps the three products in ST and stores x and y as
 	// floats; z is spilled as a double first.
-	IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-	const IVP_U_Float80 impulse = fp.load(impulse_val);
-	world_push.k[0] = fp.store_float(fp.multiply(fp.load(world_push.k[0]), impulse));
-	world_push.k[1] = fp.store_float(fp.multiply(fp.load(world_push.k[1]), impulse));
-	world_push.k[2] = fp.store_float(fp.round_double(fp.multiply(fp.load(world_push.k[2]), impulse)));
+	const IVP_X87_Vector<float> push = ivp_x87_evaluate<IVP_X87_Vector<float> >("push", [&](auto &fp, IVP_X87_Vector<float> &out) {
+		const auto impulse = fp.load(impulse_val);
+		out.k[0] = fp.store_float(fp.multiply(fp.load(world_push.k[0]), impulse));
+		out.k[1] = fp.store_float(fp.multiply(fp.load(world_push.k[1]), impulse));
+		out.k[2] = fp.store_float(ivp_x87_within_double(fp, fp.multiply(fp.load(world_push.k[2]), impulse)));
+	});
+	for (int axis = 0; axis < 3; ++axis) world_push.k[axis] = push.k[axis];
 #else
 	world_push.mult(impulse_val); // vector gets longer with impulse_val
 #endif
@@ -877,7 +878,7 @@ void IVP_Impact_Solver::do_push(IVP_DOUBLE impulse_val)
 			// printf("p %.2f %.2f %.2f ",world_push_direction.k[0],world_push_direction.k[1],world_push_direction.k[2]);
 		}
 #if IVP_ENABLE_X87_EMULATION
-		ivp_impact_push_vimult3(fp, m_world_f_core[0], &world_push, &obj_push);
+		ivp_impact_push_vimult3(m_world_f_core[0], &world_push, &obj_push);
 #else
 		m_world_f_core[0]->inline_vimult3(&world_push, &obj_push); // obj_push now in object coords
 #endif
@@ -894,7 +895,7 @@ void IVP_Impact_Solver::do_push(IVP_DOUBLE impulse_val)
 			// printf("p %.2f %.2f %.2f ",world_push_direction.k[0],world_push_direction.k[1],world_push_direction.k[2]);
 		}
 #if IVP_ENABLE_X87_EMULATION
-		ivp_impact_push_vimult3(fp, m_world_f_core[1], &world_push, &obj_push);
+		ivp_impact_push_vimult3(m_world_f_core[1], &world_push, &obj_push);
 #else
 		m_world_f_core[1]->inline_vimult3(&world_push, &obj_push);
 #endif

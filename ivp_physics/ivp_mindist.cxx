@@ -56,10 +56,14 @@ IVP_Mindist_Settings ivp_mindist_settings;
 void IVP_Mindist_Event_Solver::calculate_speed_bounds(const IVP_Core *core0, const IVP_Core *core1)
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_U_Float80 surface = fp.add(fp.load(core0->max_surface_rot_speed), fp.load(core1->max_surface_rot_speed));
-    sum_max_surface_rot_speed = fp.store_double(surface);
-    worst_case_speed = fp.store_double(fp.add(fp.add(fp.load(core1->current_speed), fp.load(core0->current_speed)), surface));
+    struct Bounds { double surface, worst; };
+    const Bounds bounds = ivp_x87_evaluate<Bounds>("speed bounds", [&](auto &fp, Bounds &out) {
+        const auto surface = fp.add(fp.load(core0->max_surface_rot_speed), fp.load(core1->max_surface_rot_speed));
+        out.surface = fp.store_double(surface);
+        out.worst = fp.store_double(fp.add(fp.add(fp.load(core1->current_speed), fp.load(core0->current_speed)), surface));
+    });
+    sum_max_surface_rot_speed = bounds.surface;
+    worst_case_speed = bounds.worst;
 #else
     sum_max_surface_rot_speed=core0->max_surface_rot_speed+core1->max_surface_rot_speed;
     worst_case_speed=sum_max_surface_rot_speed+core0->current_speed+core1->current_speed;
@@ -1274,8 +1278,9 @@ void IVP_Mindist::update_exact_mindist_events(IVP_BOOL allow_hull_conversion, IV
         else
         {
 #if IVP_ENABLE_X87_EMULATION
-            IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-            const IVP_FLOAT event_time = fp.store_float(fp.subtract(fp.load(next_event.get_time()), fp.load(tm->base_time.get_time())));
+            const IVP_FLOAT event_time = ivp_x87_evaluate<float>("event time", [&](auto &fp, float &out) {
+                out = fp.store_float(fp.subtract(fp.load(next_event.get_time()), fp.load(tm->base_time.get_time())));
+            });
 #else
             IVP_FLOAT event_time = next_event - tm->base_time;
 #endif

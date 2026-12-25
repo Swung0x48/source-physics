@@ -35,15 +35,15 @@ IVP_Time IVP_3D_Solver::calc_nullstelle(IVP_Time t0, IVP_Time t1, IVP_DOUBLE val
 #if IVP_ENABLE_X87_EMULATION
         if ((counter & 3) == 3 && counter > 64)
             return t0;
-        IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-        const IVP_U_Float80 first = fp.load(t0.get_seconds()), last = fp.load(t1.get_seconds());
-        IVP_DOUBLE selected = fp.store_double(fp.add(fp.divide(fp.multiply(
-            fp.subtract(last, first), fp.subtract(fp.load(value), fp.load(v0))),
-            fp.subtract(fp.load(v1), fp.load(v0))), first));
-        if ((counter & 3) == 3)
-            selected = fp.store_double(fp.add(fp.multiply(fp.add(
-                fp.subtract(first, fp.load(selected)), fp.subtract(last, fp.load(selected))),
-                fp.load(0.375)), fp.load(selected)));
+        const IVP_DOUBLE selected = ivp_x87_evaluate<double>("root of a line", [&](auto &fp, double &out) {
+            const auto first = fp.load(t0.get_seconds()), last = fp.load(t1.get_seconds());
+            out = fp.store_double(fp.add(fp.divide(fp.multiply(
+                fp.subtract(last, first), fp.subtract(fp.load(value), fp.load(v0))),
+                fp.subtract(fp.load(v1), fp.load(v0))), first));
+            if ((counter & 3) == 3)
+                out = fp.store_double(fp.add(fp.multiply(fp.add(
+                    fp.subtract(first, fp.load(out)), fp.subtract(last, fp.load(out))), fp.load(0.375)), fp.load(out)));
+        });
         tt = IVP_Time(selected);
 #else
         IVP_DOUBLE dv = v1 - v0;
