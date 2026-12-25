@@ -733,6 +733,7 @@ void ivp_x87_multiply_row_by_reciprocal(double *row, double divisor, int size)
     ivp_x87_multiply_row_by_reciprocal_scalar(row, divisor, size);
 }
 
+#if IVP_X87_ROWS_AVX2
 // x + y + z + w, as hi, lo and the sum of the sizes in every lane
 static IVP_X87_LANES_OP IVP_X87_Lanes lanes_total(IVP_X87_Lanes hi, IVP_X87_Lanes lo, IVP_X87_Lanes *low, IVP_X87_Lanes *size)
 {
@@ -806,4 +807,5 @@ IVP_X87_ROWS_TARGET bool ivp_x87_quat_between_lanes(const double *from, const do
     lanes_save(out, lanes_store(result, result_lo, lanes_rounded(result, result_lo, lanes_mul(f_error, lanes_abs(linear))), &decided));
     return lanes_bits(decided) == 15;
 }
+#endif
 #endif
