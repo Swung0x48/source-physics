@@ -620,30 +620,38 @@ void IVP_Core::async_center_push_core_multiple_ws(const IVP_U_Float_Point *delta
 void IVP_Core::damp_object(IVP_DOUBLE delta_time_, const IVP_U_Float_Point *rotation_factor, IVP_DOUBLE speed_factor)
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    IVP_U_Float80 scaled[3];
-    IVP_FLOAT factors[3];
-    for (int axis = 0; axis < 3; ++axis)
-        scaled[axis] = fp.multiply(fp.load(rotation_factor->k[axis]), fp.load(delta_time_));
-    const IVP_U_Float80 square = fp.add(fp.add(fp.multiply(scaled[2], scaled[2]),
-        fp.multiply(scaled[1], scaled[1])), fp.multiply(scaled[0], scaled[0]));
-    scaled[1] = fp.round_float(scaled[1]);
-    scaled[2] = fp.round_float(scaled[2]);
-    const IVP_X87_Arithmetic::Relation relation = fp.compare(square, fp.load(0.5));
-    const bool linear = relation == IVP_X87_Arithmetic::LESS || relation == IVP_X87_Arithmetic::UNORDERED;
-    for (int axis = 0; axis < 3; ++axis)
-        factors[axis] = fp.store_float(linear ? fp.subtract(fp.load(1.0), scaled[axis]) : fp.exponential(fp.negate(scaled[axis])));
-    const IVP_U_Float80 translation = fp.multiply(fp.load(delta_time_), fp.load(speed_factor));
-    const IVP_X87_Arithmetic::Relation speed_relation = fp.compare(translation, fp.load(0.25));
-    const IVP_U_Float80 speed_scale = speed_relation == IVP_X87_Arithmetic::LESS || speed_relation == IVP_X87_Arithmetic::UNORDERED ?
-        fp.subtract(fp.load(1.0), translation) : fp.exponential(fp.negate(translation));
-    for (int axis = 0; axis < 3; ++axis)
+    struct Speeds
     {
-        IVP_U_Float80 angular = fp.multiply(fp.load(factors[axis]), fp.load(rot_speed.k[axis]));
-        if (axis == 2) angular = fp.round_double(angular);
-        rot_speed.k[axis] = fp.store_float(angular);
-        speed.k[axis] = fp.store_float(fp.multiply(fp.load(speed.k[axis]), speed_scale));
-    }
+        IVP_FLOAT rot[3], speed[3];
+    };
+    const Speeds damped = ivp_x87_evaluate<Speeds>("damping", [&](auto &fp, Speeds &out) {
+        const auto delta = fp.load(delta_time_);
+        const auto turn0 = fp.multiply(fp.load(rotation_factor->k[0]), delta), turn1 = fp.multiply(fp.load(rotation_factor->k[1]), delta),
+            turn2 = fp.multiply(fp.load(rotation_factor->k[2]), delta);
+        const auto square = fp.add(fp.add(fp.multiply(turn2, turn2), fp.multiply(turn1, turn1)), fp.multiply(turn0, turn0));
+        const auto spilled1 = fp.round_float(turn1), spilled2 = fp.round_float(turn2);
+        const auto factor = [&](const auto &turn, bool linear) {
+            return linear ? fp.store_float(fp.subtract(fp.load(1.0), turn)) : fp.store_float(ivp_x87_exponential(fp, fp.negate(turn)));
+        };
+        const IVP_X87_Arithmetic::Relation relation = fp.compare(square, fp.load(0.5));
+        const bool linear = relation == IVP_X87_Arithmetic::LESS || relation == IVP_X87_Arithmetic::UNORDERED;
+        const IVP_FLOAT factors[3] = {factor(turn0, linear), factor(spilled1, linear), factor(spilled2, linear)};
+        const auto translation = fp.multiply(delta, fp.load(speed_factor));
+        const IVP_X87_Arithmetic::Relation speed_relation = fp.compare(translation, fp.load(0.25));
+        const auto damp_speed = [&](const auto &scale) {
+            for (int axis = 0; axis < 3; ++axis)
+            {
+                const auto angular = fp.multiply(fp.load(factors[axis]), fp.load(rot_speed.k[axis]));
+                out.rot[axis] = axis == 2 ? fp.store_float(fp.round_double(angular)) : fp.store_float(angular);
+                out.speed[axis] = fp.store_float(fp.multiply(fp.load(speed.k[axis]), scale));
+            }
+        };
+        if (speed_relation == IVP_X87_Arithmetic::LESS || speed_relation == IVP_X87_Arithmetic::UNORDERED)
+            damp_speed(fp.subtract(fp.load(1.0), translation));
+        else
+            damp_speed(ivp_x87_exponential(fp, fp.negate(translation)));
+    });
+    for (int axis = 0; axis < 3; ++axis) rot_speed.k[axis] = damped.rot[axis], speed.k[axis] = damped.speed[axis];
 #else
     IVP_U_Float_Point rot;
     rot.set_multiple(rotation_factor, delta_time_);

@@ -538,6 +538,15 @@ public:
     }
     template <class V> IVP_X87_FORCEINLINE double round_double(const V &value) { return load(store_double(value)); }
     template <class V> IVP_X87_FORCEINLINE float round_float(const V &value) { return store_float(value); }
+    // What the model's double may be, not which: for a value that is only compared, or stored as a float.
+    template <class V>
+    IVP_X87_FORCEINLINE IVP_X87_Pair within_double(const V &value)
+    {
+        IVP_X87_Pair result = pair(value);
+        if (result.lo != 0 || result.error != 0) // else a double already
+            result.error += ((magnitude(result.hi) + magnitude(result.lo)) + result.error) * (1.0 / 4503599627370496.0); // 2^-52
+        return result;
+    }
 
     IVP_X87_FORCEINLINE Relation compare(double a, double b) // UNORDERED only for a NaN that a float load brought
     {
@@ -585,6 +594,23 @@ template <class A, class B>
 IVP_X87_FORCEINLINE auto ivp_x87_multiply_exactly(IVP_X87_Certified &fp, const A &a, const B &b) { return fp.multiply_exactly(a, b); }
 template <class V>
 IVP_X87_FORCEINLINE double ivp_x87_exact_difference(IVP_X87_Certified &fp, const V &a, const V &b) { return fp.exact_difference(a, b); }
+#endif
+
+// value stored as a double and loaded again, where only comparisons or a store as a float follow
+template <class Fp, class V>
+IVP_X87_FORCEINLINE auto ivp_x87_within_double(Fp &fp, const V &value) { return fp.round_double(value); }
+// e to the value: the model's alone
+template <class Fp, class V>
+IVP_X87_FORCEINLINE auto ivp_x87_exponential(Fp &fp, const V &value) { return fp.exponential(value); }
+#if IVP_X87_CERTIFICATES
+template <class V>
+IVP_X87_FORCEINLINE auto ivp_x87_within_double(IVP_X87_Certified &fp, const V &value) { return fp.within_double(value); }
+template <class V>
+IVP_X87_FORCEINLINE V ivp_x87_exponential(IVP_X87_Certified &fp, const V &value)
+{
+    fp.give_up();
+    return value;
+}
 #endif
 
 template <class Fp, class V>

@@ -344,14 +344,28 @@ void IVP_Solver_Core_Reaction::exert_impulse_dim3(IVP_Core *core_0, IVP_Core *co
 // target += v * f with the product and sum in ST. Components whose bit is set
 // in float_direct are stored straight as floats; the others are spilled as
 // doubles first (retail's register allocation, per site).
-static void ivp_reaction_add_multiple(IVP_X87_Arithmetic &fp, IVP_U_Float_Point *target,
-                                      const IVP_U_Float_Point *v, const IVP_U_Float80 &f, int float_direct)
+template <class Fp, class V>
+static IVP_X87_FORCEINLINE void ivp_reaction_add_multiple(Fp &fp, IVP_FLOAT *target, const IVP_U_Float_Point *v, const V &f, int float_direct)
 {
     for (int i = 0; i < 3; ++i)
     {
-        const IVP_U_Float80 sum = fp.add(fp.multiply(fp.load(v->k[i]), f), fp.load(target->k[i]));
-        target->k[i] = (float_direct >> i & 1) ? fp.store_float(sum) : fp.store_float(fp.round_double(sum));
+        const auto sum = fp.add(fp.multiply(fp.load(v->k[i]), f), fp.load(target[i]));
+        target[i] = (float_direct >> i & 1) ? fp.store_float(sum) : fp.store_float(ivp_x87_within_double(fp, sum));
     }
+}
+struct IVP_Reaction_Speeds
+{
+    IVP_FLOAT speed[3], rot_speed[3];
+};
+// core's speeds after `push`, a function of (auto &fp, IVP_Reaction_Speeds &speeds) that changes them
+template <class Push>
+static IVP_X87_FORCEINLINE void ivp_reaction_push_core(IVP_Core *core, const Push &push)
+{
+    const IVP_Reaction_Speeds speeds = ivp_x87_evaluate<IVP_Reaction_Speeds>("reaction push", [&](auto &fp, IVP_Reaction_Speeds &out) {
+        for (int i = 0; i < 3; ++i) out.speed[i] = core->speed.k[i], out.rot_speed[i] = core->rot_speed.k[i];
+        push(fp, out);
+    });
+    for (int i = 0; i < 3; ++i) core->speed.k[i] = speeds.speed[i], core->rot_speed.k[i] = speeds.rot_speed[i];
 }
 #endif
 
@@ -362,25 +376,24 @@ void IVP_Solver_Core_Reaction::exert_impulse_dim2(IVP_Core *core_0, IVP_Core *co
     // IVP_U_Float_Point::add_multiple (0x10290: x and y direct, z spilled)
     // with the factor passed as a double; everything else is inlined with x
     // direct and y, z spilled. core_1's factor stays extended.
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
     if (core_0)
-    {
-        const IVP_U_Float80 inv_m = fp.load(core_0->get_inv_mass());
-        for (int d = 0; d < 2; ++d)
-            ivp_reaction_add_multiple(fp, &core_0->speed, direction_ws[d],
-                                      fp.round_double(fp.multiply(fp.load(impulse_ds.k[d]), inv_m)), 3);
-        for (int d = 0; d < 2; ++d)
-            ivp_reaction_add_multiple(fp, &core_0->rot_speed, &cr_mult_inv0[d], fp.load(impulse_ds.k[d]), 1);
-    }
+        ivp_reaction_push_core(core_0, [&](auto &fp, IVP_Reaction_Speeds &out) {
+            const auto inv_m = fp.load(core_0->get_inv_mass());
+            for (int d = 0; d < 2; ++d)
+                ivp_reaction_add_multiple(fp, out.speed, direction_ws[d],
+                                          fp.round_double(fp.multiply(fp.load(impulse_ds.k[d]), inv_m)), 3);
+            for (int d = 0; d < 2; ++d)
+                ivp_reaction_add_multiple(fp, out.rot_speed, &cr_mult_inv0[d], fp.load(impulse_ds.k[d]), 1);
+        });
     if (core_1)
-    {
-        const IVP_U_Float80 inv_m = fp.load(core_1->get_inv_mass());
-        for (int d = 0; d < 2; ++d)
-            ivp_reaction_add_multiple(fp, &core_1->speed, direction_ws[d],
-                                      fp.multiply(fp.negate(fp.load(impulse_ds.k[d])), inv_m), 1);
-        for (int d = 0; d < 2; ++d)
-            ivp_reaction_add_multiple(fp, &core_1->rot_speed, &cr_mult_inv1[d], fp.negate(fp.load(impulse_ds.k[d])), 1);
-    }
+        ivp_reaction_push_core(core_1, [&](auto &fp, IVP_Reaction_Speeds &out) {
+            const auto inv_m = fp.load(core_1->get_inv_mass());
+            for (int d = 0; d < 2; ++d)
+                ivp_reaction_add_multiple(fp, out.speed, direction_ws[d],
+                                          fp.multiply(fp.negate(fp.load(impulse_ds.k[d])), inv_m), 1);
+            for (int d = 0; d < 2; ++d)
+                ivp_reaction_add_multiple(fp, out.rot_speed, &cr_mult_inv1[d], fp.negate(fp.load(impulse_ds.k[d])), 1);
+        });
 #else
     if (core_0)
     {

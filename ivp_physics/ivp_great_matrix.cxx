@@ -1050,24 +1050,41 @@ void IVP_Linear_Constraint_Solver::mult_active_x_for_accel()
 	}
 }
 
+// For numerical_stability_ok without the x87 model.
 void IVP_Linear_Constraint_Solver::mult_x_with_full_A_minus_b()
 {
 	for (int i = 0; i < n_variables; i++)
 	{
 		IVP_DOUBLE *base_a = &full_A[i * aligned_size];
-#if IVP_ENABLE_X87_EMULATION
-		// retail 0x34340: sum - b in ST, one store
-		IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-		temp[i] = fp.store_double(fp.subtract(ivp_x87_dot_down(fp, base_a, full_x, n_variables), fp.load(full_b[i])));
-#else
 		IVP_DOUBLE sum = IVP_VecFPU::fpu_large_dot_product(base_a, full_x, n_variables, IVP_TRUE);
 		temp[i] = sum - full_b[i];
-#endif
 	}
 }
 
 IVP_BOOL IVP_Linear_Constraint_Solver::numerical_stability_ok()
 {
+#if IVP_ENABLE_X87_EMULATION
+	// retail 0x34340 and 0x343EB: temp = full_A * full_x - full_b, each stored as a double; |temp|, or |temp - accel| in
+	// ST, against TEST_EPS. Nothing else reads temp (LU's temp_vec, written before it is read), so an element is not
+	// stored, and only the answers have to be the model's.
+	for (int k = 0; k < n_variables; k++)
+	{
+		const int at = actives_inactives_ignored[k];
+		const bool active = k < r_actives;
+		const int unstable = ivp_x87_evaluate<int>("stability test", [&](auto &fp, int &result) {
+			const auto rest = ivp_x87_within_double(fp,
+				fp.subtract(ivp_x87_dot_down(fp, &full_A[at * aligned_size], full_x, n_variables), fp.load(full_b[at])));
+			const auto beyond = [&](const auto &value) { // |value| > TEST_EPS, whose sign need not be certain
+				return fp.compare(value, fp.load(TEST_EPS)) == IVP_X87_Arithmetic::GREATER ||
+					fp.compare(value, fp.load(-TEST_EPS)) == IVP_X87_Arithmetic::LESS;
+			};
+			result = active ? beyond(rest) : beyond(fp.subtract(rest, fp.load(accel[at])));
+		});
+		if (unstable)
+			return IVP_FALSE;
+	}
+	return IVP_TRUE;
+#else
 	mult_x_with_full_A_minus_b();
 	int k;
 	IVP_DOUBLE val;
@@ -1093,16 +1110,6 @@ IVP_BOOL IVP_Linear_Constraint_Solver::numerical_stability_ok()
 	}
 	for (k = r_actives; k < n_variables; k++)
 	{
-#if IVP_ENABLE_X87_EMULATION
-		{
-			// retail 0x343EB: |temp - accel| is compared in ST
-			IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-			const IVP_X87_Arithmetic::Relation r = fp.compare(fp.absolute(fp.subtract(fp.load(temp[actives_inactives_ignored[k]]),
-				fp.load(accel[actives_inactives_ignored[k]]))), fp.load(TEST_EPS));
-			if (r == IVP_X87_Arithmetic::GREATER)
-				return IVP_FALSE;
-		}
-#else
 		val = IVP_Inline_Math::fabsd(temp[actives_inactives_ignored[k]] - accel[actives_inactives_ignored[k]]);
 		IVP_IF(1)
 		{
@@ -1119,13 +1126,13 @@ IVP_BOOL IVP_Linear_Constraint_Solver::numerical_stability_ok()
 			}
 			return IVP_FALSE;
 		}
-#endif
 	}
 	IVP_IF(0)
 	{
 		printf("numerical_worst %.5e\n", worst_error);
 	}
 	return IVP_TRUE;
+#endif
 }
 
 void IVP_Linear_Constraint_Solver::alloc_memory(IVP_U_Memory *my_mem)
