@@ -73,9 +73,10 @@ static int ivp_check_x87_precision()
         {-0.25, {0xbffd, 0xbffd}, {UINT64_C(0x815f4e705c3e6800), UINT64_C(0x815f4e705c3e67b9)},
             {0x3fff, 0x3fff}, {UINT64_C(0xe967ae3e38786000), UINT64_C(0xe967ae3e38785c23)}},
         // At PC=53 the rounded sqrt(7/16) gives an atan2 significand of
-        // 0xb9051c960ecaa5db + 0.52609922 ulp, rounding up in the C backend.
+        // 0xb9051c960ecaa5db + 0.52609922 ulp. fpatan on an Intel processor
+        // returns ...5db, not the nearest value, and so does the C backend.
         {0.75, {0x3ffe, 0x3ffe}, {UINT64_C(0xd91a98ae3406e000), UINT64_C(0xd91a98ae3406de8e)},
-            {0x3ffe, 0x3ffe}, {UINT64_C(0xb9051c960ecaa800), UINT64_C(0xb9051c960ecaa5dc)}},
+            {0x3ffe, 0x3ffe}, {UINT64_C(0xb9051c960ecaa800), UINT64_C(0xb9051c960ecaa5db)}},
         {1.0, {0x3fff, 0x3fff}, {UINT64_C(0xc90fdaa22168c000), UINT64_C(0xc90fdaa22168c235)},
             {0, 0}, {0, 0}},
         {-1.0, {0xbfff, 0xbfff}, {UINT64_C(0xc90fdaa22168c000), UINT64_C(0xc90fdaa22168c235)},
