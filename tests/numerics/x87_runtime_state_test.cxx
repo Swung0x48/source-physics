@@ -267,6 +267,12 @@ int main()
     host_control(static_cast<unsigned short>((original_control & ~0x0f00) | 0x033f));
 #endif
     int failures = check_arithmetic_boundaries() + check_trig_boundaries() + check_transcendental_samples();
+    const IVP_X87_Control initial = IVP_X87_Control::current();
+    failures += check(!IVP_X87_Control::is_explicit(), "initial control is inherited");
+    IVP_X87_Control::set(initial);
+    failures += check(IVP_X87_Control::is_explicit(), "selecting the same word is explicit");
+    IVP_X87_Control::reset();
+    failures += check(!IVP_X87_Control::is_explicit(), "reset ends the selection");
     const IVP_U_Float80 zero = IVP_U_Float80::from_bits(0, 0);
     const IVP_U_Float80 one = IVP_U_Float80::from_bits(0x3fff, UINT64_C(0x8000000000000000));
     const IVP_U_Float80 half = IVP_U_Float80::from_bits(0x3ffe, UINT64_C(0x8000000000000000));

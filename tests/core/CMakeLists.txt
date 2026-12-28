@@ -1,3 +1,9 @@
+# The tests include inline point operations. Apply the same contraction
+# rule here as in the IVP libraries, without changing other host targets.
+if(IVP_X87_CERTIFICATES AND NOT MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    add_compile_options(-ffp-contract=off)
+endif()
+
 add_executable(ivp_deferred_deletion_test deferred_deletion_reentrancy.cxx)
 target_link_libraries(ivp_deferred_deletion_test PRIVATE
     ivp_physics

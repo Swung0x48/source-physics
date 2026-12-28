@@ -223,6 +223,10 @@ struct IVP_X87_Control
     IVP_X87_Arithmetic::Rounding rounding;
 
     static IVP_X87_Control current();
+    static bool has_lanes();
+    // A scope entered with set() needs to know whether to restore its
+    // caller with another set() or with reset(), even for equal words.
+    static bool is_explicit();
     static void set(const IVP_X87_Control &control);
     static void reset();
 };

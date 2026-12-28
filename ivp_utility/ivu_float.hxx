@@ -7,6 +7,10 @@
 #include <ivu_linear.hxx>
 #if IVP_ENABLE_X87_EMULATION
 #include <ivu_x87.hxx>
+#if IVP_X87_CERTIFICATES
+#include <ivu_x87_certified.hxx>
+#include <ivu_x87_rounded.hxx>
+#endif
 #endif
 
 template <class TBitLayout, class TValue>
@@ -185,7 +189,30 @@ public:
     static double isqrt(double square, int resolution_steps)
     {
 #if IVP_ENABLE_X87_EMULATION
-        IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+        const IVP_X87_Control control = IVP_X87_Control::current();
+#if IVP_X87_CERTIFICATES
+        if (ivp_x87_can_certify(control))
+        {
+            IVP_X87_Certified fast;
+            double result = fast.store_double(fast.inverse_root(fast.load(square), resolution_steps));
+            bool known = fast.decided();
+            if (!known)
+            {
+                IVP_Rounded retry;
+                result = retry.store_double(retry.inverse_root(retry.pair(retry.load(square)), resolution_steps));
+                known = retry.decided();
+            }
+            if (known)
+            {
+#if IVP_X87_CERTIFICATES == 2
+                IVP_X87_Arithmetic model(control);
+                ivp_x87_check_store("isqrt", result, model.return_double(isqrt_extended(model, square, resolution_steps)));
+#endif
+                return result;
+            }
+        }
+#endif
+        IVP_X87_Arithmetic fp(control);
         return fp.return_double(isqrt_extended(fp, square, resolution_steps));
 #else
         IVP_ASSERT(IVP_Inline_Math::fabsd(square) > 0.0f);
