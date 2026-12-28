@@ -429,8 +429,7 @@ inline void P_MEM_CLEAR_ARRAY(T *clss, size_t elems) {
 #define P_RES_EPS \
     (P_MAX_WORLD_DOUBLE * P_DOUBLE_RES) // effective IVP_DOUBLE resolution for world coords
 
-void ivp_srand(int seed);
-IVP_FLOAT ivp_rand(); // returns [0 .. 1]
+IVP_FLOAT ivp_rand(int &seed); // returns [0 .. 1)
 
 #if defined(PSXII)
 #define IVP_NO_ALLOCA

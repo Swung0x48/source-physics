@@ -212,7 +212,7 @@ class IVP_Environment
 
         if (next_movement_check == 0)
         {
-            next_movement_check = IVP_MOVEMENT_CHECK_COUNT * 3 / 2 + (short)(ivp_rand() * (IVP_MOVEMENT_CHECK_COUNT / 2));
+            next_movement_check = IVP_MOVEMENT_CHECK_COUNT * 3 / 2 + (short)(ivp_rand(movement_check_seed) * (IVP_MOVEMENT_CHECK_COUNT / 2));
             return IVP_TRUE;
         }
         else
@@ -231,6 +231,7 @@ class IVP_Environment
     IVP_Time_CODE current_time_code;
     IVP_Time_CODE mindist_event_timestamp_reference;
     short next_movement_check;
+    int movement_check_seed;
 
     IVP_ENV_STATE state;
 
@@ -389,6 +390,10 @@ public:
 
     void simulate_variable_time_step(IVP_FLOAT delta_time); // simulate exactly one time step with a variable length
                                                             // delta_time has to be in between 0.1 and 0.005
+
+    // Saving and restoring the seed does not change the movement check countdown.
+    int get_movement_check_seed() const { return movement_check_seed; }
+    void set_movement_check_seed(int seed) { movement_check_seed = seed; }
 
     void reset_time(); // resets the time to zero
 
