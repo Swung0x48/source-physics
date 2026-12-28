@@ -6,6 +6,9 @@
 #define IVP_U_LINEAR_DOUBLE_INCLUDED
 
 #include <ivu_linear.hxx>
+#if IVP_X87_CERTIFICATES
+#include <ivu_x87_certified.hxx>
+#endif
 
 inline void IVP_U_Float_Point::set(const IVP_U_Point *p_source)
 {
@@ -332,7 +335,31 @@ inline void IVP_U_Point::subtract(const IVP_U_Float_Point *v1, const IVP_U_Float
 {
     // x87 subtracts the loaded components before the double write-back.
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+    const IVP_X87_Control control = IVP_X87_Control::current();
+#if IVP_X87_CERTIFICATES
+    if (ivp_x87_can_certify(control))
+    {
+        bool exact = true;
+        double candidate[3];
+        for (int i = 0; i < 3; ++i)
+        {
+            exact &= ivp_direct_float_difference(v1->k[i], v2->k[i]);
+            candidate[i] = double(v1->k[i]) - double(v2->k[i]);
+        }
+        if (exact)
+        {
+#if IVP_X87_CERTIFICATES == 2
+            IVP_X87_Arithmetic fp(control);
+            for (int i = 0; i < 3; ++i)
+                ivp_x87_check_store("point difference", candidate[i],
+                    fp.store_double(fp.subtract(fp.load(v1->k[i]), fp.load(v2->k[i]))));
+#endif
+            for (int i = 0; i < 3; ++i) k[i] = candidate[i];
+            return;
+        }
+    }
+#endif
+    IVP_X87_Arithmetic fp(control);
     for (int i = 0; i < 3; ++i)
         k[i] = fp.store_double(fp.subtract(fp.load(v1->k[i]), fp.load(v2->k[i])));
 #else

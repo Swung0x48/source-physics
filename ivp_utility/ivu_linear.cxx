@@ -24,6 +24,11 @@
 #include <ivu_float.hxx>
 #if IVP_ENABLE_X87_EMULATION
 #include <ivu_x87.hxx>
+#include <ivu_evaluation.hxx>
+#if IVP_X87_CERTIFICATES && (defined(__x86_64__) || defined(_M_X64)) && !defined(IVP_NO_DOUBLE)
+#define IVP_VECTOR_LANES 1
+#include <ivu_x87_cross.hxx>
+#endif
 #endif
 
 #if IVP_ENABLE_X87_EMULATION
@@ -72,25 +77,32 @@ IVP_DOUBLE IVP_Inline_Math::isqrt_double(IVP_DOUBLE quad)
 }
 
 #if !defined(IVP_NO_DOUBLE)
+#if IVP_ENABLE_X87_EMULATION
+struct IVP_Point_Interpolation
+{
+    const IVP_U_Point *a, *b;
+    double weight;
+
+    template <class Eval>
+    void operator()(Eval &fp, double *out) const
+    {
+        const typename Eval::Value second = fp(weight), first = fp(1.0) - second;
+        for (int j = 0; j < 2; ++j)
+            out[j] = fp.store_double(first * fp(a->k[j]) + second * fp(b->k[j]));
+        const typename Eval::Value x = fp.spill_double(first * fp(a->k[2]));
+        const typename Eval::Value y = fp.spill_double(second * fp(b->k[2]));
+        out[2] = fp.store_double(y + x);
+    }
+};
+#endif
+
 void IVP_U_Point::set_interpolate(const IVP_U_Point *p0, const IVP_U_Point *p1, IVP_DOUBLE s)
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_U_Float80 second = fp.load(s), first = fp.subtract(fp.load(1.0), second);
-    IVP_U_Float80 values[3];
-    for (int axis = 0; axis < 3; ++axis)
-    {
-        IVP_U_Float80 a = fp.multiply(first, fp.load(p0->k[axis]));
-        IVP_U_Float80 b = fp.multiply(second, fp.load(p1->k[axis]));
-        if (axis == 2)
-        {
-            a = fp.load(fp.store_double(a));
-            b = fp.load(fp.store_double(b));
-        }
-        values[axis] = axis == 2 ? fp.add(b, a) : fp.add(a, b);
-    }
-    for (int axis = 0; axis < 3; ++axis)
-        k[axis] = fp.store_double(values[axis]);
+    const IVP_Point_Interpolation blend = {p0, p1, s};
+    double result[3];
+    ivp_evaluate_stores<3>("point interpolation", blend, result);
+    for (int axis = 0; axis < 3; ++axis) k[axis] = result[axis];
 #else
     IVP_DOUBLE is = 1.0f - s;
     IVP_DOUBLE a = p0->k[0] * is;
@@ -168,21 +180,99 @@ IVP_U_Float80 IVP_U_Point::dot_product_extended(IVP_X87_Arithmetic &fp, const IV
 #endif
 #endif
 
+#if IVP_ENABLE_X87_EMULATION
+template <class T>
+struct IVP_Point_Length
+{
+    const T *point;
+
+    template <class Eval>
+    void operator()(Eval &fp, double *out) const
+    {
+        *out = fp.return_double(fp.square_root(fp.template square<0, 1, 2>(point)));
+    }
+};
+
+template <class T>
+static double ivp_point_length(const T *point)
+{
+    const IVP_Point_Length<T> length = {point};
+    double result;
+    ivp_evaluate_stores<1>("point length", length, &result);
+    return result;
+}
+#endif
+
 IVP_DOUBLE IVP_U_Float_Point::real_length() const
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    return fp.return_double(real_length_extended(fp));
+    return ivp_point_length(k);
 #else
     return IVP_Inline_Math::sqrtd(this->quad_length());
 #endif
 }
 
+#if IVP_X87_CERTIFICATES
+template <class Arithmetic>
+static float ivp_certified_component(Arithmetic &fp, typename Arithmetic::Register value, float)
+{
+    return fp.store_float(value);
+}
+
+template <class Arithmetic>
+static double ivp_certified_component(Arithmetic &fp, typename Arithmetic::Register value, double)
+{
+    return fp.store_double(value);
+}
+
+template <class Arithmetic, class Point>
+static bool ivp_normized_components(Point *point, int steps, Point &candidate, double *length)
+{
+    Arithmetic fp;
+    typedef typename Arithmetic::Register Register;
+    const double x = fp.load(point->k[0]), y = fp.load(point->k[1]), z = fp.load(point->k[2]);
+    const Register square = fp.add(fp.add(fp.multiply(x, x), fp.multiply(y, y)), fp.multiply(z, z));
+    if (!fp.decided() || fp.compare(square, fp.pair(P_DOUBLE_EPS)) != IVP_X87_Arithmetic::GREATER) return false;
+    const Register factor = fp.inverse_root(square, steps);
+    if (!fp.decided()) return false;
+    for (int i = 0; i < 3; ++i)
+        candidate.k[i] = ivp_certified_component(fp, fp.multiply(factor, point->k[i]), point->k[i]);
+    if (length) *length = fp.store_double(fp.multiply(factor, square));
+    return fp.decided();
+}
+
+template <class Point>
+static bool ivp_try_normize(const IVP_X87_Control &control, Point *point, int steps, double *length)
+{
+    if (!ivp_x87_can_certify(control)) return false;
+    Point candidate;
+    double distance = 0;
+    if (!ivp_normized_components<IVP_X87_Certified>(point, steps, candidate, length ? &distance : 0) &&
+        !ivp_normized_components<IVP_Rounded>(point, steps, candidate, length ? &distance : 0)) return false;
+#if IVP_X87_CERTIFICATES == 2
+    IVP_X87_Arithmetic model(control);
+    IVP_U_Float80 extended;
+    Point reference;
+    for (int i = 0; i < 3; ++i) reference.k[i] = point->k[i];
+    if (ivp_point_normize(model, &reference, steps, length ? &extended : 0) != IVP_OK) abort();
+    for (int i = 0; i < 3; ++i) ivp_x87_check_store("normize", candidate.k[i], reference.k[i]);
+    if (length) ivp_x87_check_store("normize length", distance, model.return_double(extended));
+#endif
+    for (int i = 0; i < 3; ++i) point->k[i] = candidate.k[i];
+    if (length) *length = distance;
+    return true;
+}
+#endif
+
 template <class Point>
 static inline IVP_RETURN_TYPE ivp_point_normize(Point *point, int refinement_steps)
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+    const IVP_X87_Control control = IVP_X87_Control::current();
+#if IVP_X87_CERTIFICATES
+    if (ivp_try_normize(control, point, refinement_steps, 0)) return IVP_OK;
+#endif
+    IVP_X87_Arithmetic fp(control);
     return ivp_point_normize(fp, point, refinement_steps);
 #else
     const IVP_DOUBLE square = point->quad_length();
@@ -209,8 +299,7 @@ IVP_U_Float80 IVP_U_Point::real_length_extended(IVP_X87_Arithmetic &fp) const
 IVP_DOUBLE IVP_U_Point::real_length() const
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    return fp.return_double(real_length_extended(fp));
+    return ivp_point_length(k);
 #else
     return IVP_Inline_Math::sqrtd(this->quad_length());
 #endif
@@ -224,7 +313,12 @@ IVP_RETURN_TYPE IVP_U_Point::fast_normize()
 IVP_DOUBLE IVP_U_Point::real_length_plus_normize()
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+    const IVP_X87_Control control = IVP_X87_Control::current();
+#if IVP_X87_CERTIFICATES
+    double distance;
+    if (ivp_try_normize(control, this, 3, &distance)) return distance;
+#endif
+    IVP_X87_Arithmetic fp(control);
     IVP_U_Float80 length;
     ivp_point_normize(fp, this, 3, &length);
     return fp.return_double(length);
@@ -245,7 +339,12 @@ IVP_DOUBLE IVP_U_Point::real_length_plus_normize()
 IVP_DOUBLE IVP_U_Float_Point::real_length_plus_normize()
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+    const IVP_X87_Control control = IVP_X87_Control::current();
+#if IVP_X87_CERTIFICATES
+    double distance;
+    if (ivp_try_normize(control, this, 3, &distance)) return distance;
+#endif
+    IVP_X87_Arithmetic fp(control);
     IVP_U_Float80 length;
     ivp_point_normize(fp, this, 3, &length);
     return fp.return_double(length);
@@ -304,15 +403,60 @@ void IVP_U_Float_Point::set_orthogonal_part(const IVP_U_Float_Point *vector, con
     this->add_multiple(vector, normal_v, -part_direction);
 }
 
+#if IVP_ENABLE_X87_EMULATION
+template <class Number>
+struct IVP_Stored_Cross
+{
+    const Number *left;
+    const Number *right;
+
+    template <class Eval>
+    static float store(Eval &fp, const typename Eval::Value &x, float *) { return fp.store_float(x); }
+    template <class Eval>
+    static double store(Eval &fp, const typename Eval::Value &x, double *) { return fp.store_double(x); }
+
+    template <class Eval>
+    void operator()(Eval &fp, Number *out) const
+    {
+        // Load before any component is written for in-place cross products.
+        const typename Eval::Value ax = fp(left[0]), ay = fp(left[1]), az = fp(left[2]);
+        const typename Eval::Value bx = fp(right[0]), by = fp(right[1]), bz = fp(right[2]);
+        out[0] = store(fp, ay * bz - az * by, out);
+        out[1] = store(fp, az * bx - ax * bz, out);
+        out[2] = store(fp, ax * by - ay * bx, out);
+    }
+};
+#endif
+
 #if !defined(IVP_NO_DOUBLE)
 void IVP_U_Point::calc_cross_product(const IVP_U_Point *v1, const IVP_U_Point *v2)
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    IVP_U_Float80 cross[3];
-    ivp_point_cross(fp, v1->k, v2->k, cross);
-    for (int i = 0; i < 3; ++i)
-        k[i] = fp.store_double(cross[i]);
+    const IVP_Stored_Cross<IVP_DOUBLE> product = {v1->k, v2->k};
+    const IVP_X87_Control control = IVP_X87_Control::current();
+#if IVP_VECTOR_LANES
+    double candidate[3];
+    const bool lanes = ivp_x87_can_certify(control) && IVP_X87_Control::has_lanes();
+    if (lanes && ivp_x87_cross_product_lanes(v1->k, v2->k, candidate))
+    {
+#if IVP_X87_CERTIFICATES == 2
+        IVP_X87_Arithmetic model(control);
+        IVP_Eval::Borrowed check(model);
+        double expected[3];
+        product(check, expected);
+        for (int i = 0; i < 3; ++i)
+            ivp_x87_check_store("cross lanes", candidate[i], expected[i]);
+#endif
+        for (int i = 0; i < 3; ++i) k[i] = candidate[i];
+        return;
+    }
+    if (lanes)
+    {
+        ivp_evaluate_with<3, IVP_Rounded_Eval>("cross product", product, k, control);
+        return;
+    }
+#endif
+    ivp_evaluate_stores<3>("cross product", product, k, control);
 #else
     inline_calc_cross_product(v1, v2);
 #endif
@@ -322,11 +466,8 @@ void IVP_U_Point::calc_cross_product(const IVP_U_Point *v1, const IVP_U_Point *v
 void IVP_U_Float_Point::calc_cross_product(const IVP_U_Float_Point *v1, const IVP_U_Float_Point *v2)
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    IVP_U_Float80 cross[3];
-    ivp_point_cross(fp, v1->k, v2->k, cross);
-    for (int i = 0; i < 3; ++i)
-        k[i] = fp.store_float(cross[i]);
+    const IVP_Stored_Cross<IVP_FLOAT> product = {v1->k, v2->k};
+    ivp_evaluate_floats<3>("cross product", product, k);
 #else
     inline_calc_cross_product(v1, v2);
 #endif
@@ -816,13 +957,30 @@ void IVP_U_Hesse::calc_hesse(const IVP_U_Float_Point *tp0,
     this->hesse_val = -(this->k[0] * fp0 + this->k[1] * fp1 + this->k[2] * fp2);
 };
 
+#if IVP_ENABLE_X87_EMULATION && !defined(IVP_NO_DOUBLE)
+struct IVP_Plane_Normal
+{
+    const IVP_U_Hesse &plane;
+
+    template <class Eval>
+    void operator()(Eval &fp, double *out) const
+    {
+        const typename Eval::Value length = fp.square_root(fp.template square<0, 1, 2>(plane.k));
+        const typename Eval::Value scale = fp(1.0) / length;
+        for (int j = 0; j < 3; ++j) out[j] = fp.store_double(scale * fp(plane.k[j]));
+        out[3] = fp.store_double(scale * fp(plane.hesse_val));
+    }
+};
+#endif
+
 void IVP_U_Hesse::normize()
 {
 #if IVP_ENABLE_X87_EMULATION && !defined(IVP_NO_DOUBLE)
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_U_Float80 inverse_length = fp.divide(fp.load(1.0), real_length_extended(fp));
-    ivp_point_scale(fp, this, inverse_length);
-    hesse_val = fp.store_double(fp.multiply(inverse_length, fp.load(hesse_val)));
+    const IVP_Plane_Normal normal = {*this};
+    double values[4];
+    ivp_evaluate_stores<4>("plane normal", normal, values);
+    for (int j = 0; j < 3; ++j) k[j] = values[j];
+    hesse_val = values[3];
 #else
     IVP_DOUBLE l = 1.0 / this->real_length();
     this->mult(l);
@@ -1278,13 +1436,72 @@ void IVP_U_Matrix::init_rot_multiple(const IVP_U_Point *angles, IVP_DOUBLE facto
 }
 
 #if IVP_ENABLE_X87_EMULATION
+#if IVP_VECTOR_LANES
+// out[i] = the sum of factors[i][k] * rows[k]; a bit for every row of `out` that is decided
+static IVP_X87_ROW_FN unsigned ivp_x87_matrix_product_lanes(const double factors[3][3], const double *const rows[3], bool transposed, double out[3][3])
+{
+    IVP_X87_Lanes column[3];
+    if (transposed)
+        lanes_columns(rows, column);
+    else
+        for (int i = 0; i < 3; ++i) column[i] = lanes_three(rows[i]);
+    const IVP_X87_Lane_Mask loaded = lanes_and(lanes_and(lanes_loaded(column[0]), lanes_loaded(column[1])), lanes_loaded(column[2]));
+    unsigned decided = 0;
+    for (int i = 0; i < 3; ++i)
+    {
+        IVP_X87_Lanes low, error;
+        const IVP_X87_Lanes factor[3] = {lanes_all(factors[i][0]), lanes_all(factors[i][1]), lanes_all(factors[i][2])};
+        const IVP_X87_Lanes sum = lanes_dot(column, factor, &low, &error);
+        decided |= static_cast<unsigned>(lanes_finish(out[i], sum, low, error, lanes_and(loaded, lanes_loaded(lanes_three(factors[i]))))) << i;
+    }
+    return decided;
+}
+#endif
+
 template <bool Transpose, bool LeftTranspose>
-static void ivp_matrix_product(IVP_X87_Arithmetic &fp, const IVP_U_Matrix3 *left,
+static void ivp_matrix_product(IVP_X87_Arithmetic &fp, const IVP_X87_Control &control, const IVP_U_Matrix3 *left,
     const IVP_U_Matrix3 *right, IVP_U_Matrix3 *output)
 {
     IVP_DOUBLE values[3][3];
+#if IVP_VECTOR_LANES
+    unsigned ready = 0;
+    double candidate[3][3];
+    const bool enabled = ivp_x87_can_certify(control) && IVP_X87_Control::has_lanes();
+    if (enabled)
+    {
+        double factors[3][3], axes[3][3];
+        const double *rows[3] = {axes[0], axes[1], axes[2]};
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 3; ++j)
+            {
+                factors[i][j] = LeftTranspose ? left->get_elem(j, i) : left->get_elem(i, j);
+                axes[i][j] = right->get_elem(i, j);
+            }
+        ready = ivp_x87_matrix_product_lanes(factors, rows, Transpose, candidate);
+        // Resolve only the rows the lanes could not settle. Column zero
+        // sums Y,X,Z and the other columns sum Z,Y,X.
+        for (int r = 0; ready != 7 && r < 3; ++r)
+        {
+            if (ready & (1u << r)) continue;
+            IVP_Rounded_Eval retry;
+            candidate[r][0] = retry.store_double(retry.project<!Transpose, 1, 0, 2>(right, factors[r], 0));
+            for (int c = 1; c < 3; ++c)
+                candidate[r][c] = retry.store_double(retry.project<!Transpose, 2, 1, 0>(right, factors[r], c));
+            if (retry.decided()) ready |= 1u << r;
+        }
+    }
+#else
+    (void)control;
+#endif
     for (int row = 0; row < 3; ++row)
     {
+#if IVP_VECTOR_LANES && IVP_X87_CERTIFICATES == 1
+        if (ready & (1u << row))
+        {
+            for (int i = 0; i < 3; ++i) values[row][i] = candidate[row][i];
+            continue;
+        }
+#endif
         const IVP_U_Float80 point[3] = {
             fp.load(LeftTranspose ? left->get_elem(0, row) : left->get_elem(row, 0)),
             fp.load(LeftTranspose ? left->get_elem(1, row) : left->get_elem(row, 1)),
@@ -1292,59 +1509,186 @@ static void ivp_matrix_product(IVP_X87_Arithmetic &fp, const IVP_U_Matrix3 *left
         values[row][0] = fp.store_double(ivp_matrix_projection<!Transpose, 1, 0, 2>(fp, right, point, 0));
         values[row][1] = fp.store_double(ivp_matrix_projection<!Transpose, 2, 1, 0>(fp, right, point, 1));
         values[row][2] = fp.store_double(ivp_matrix_projection<!Transpose, 2, 1, 0>(fp, right, point, 2));
+#if IVP_VECTOR_LANES && IVP_X87_CERTIFICATES == 2
+        if (ready & (1u << row))
+            for (int i = 0; i < 3; ++i)
+                ivp_x87_check_store("matrix product", candidate[row][i], values[row][i]);
+#endif
     }
     for (int row = 0; row < 3; ++row)
         for (int col = 0; col < 3; ++col)
             output->set_elem(row, col, values[row][col]);
 }
 
-template <class Point>
-static void ivp_matrix_transform_position(const IVP_U_Matrix *matrix,
-    const Point *input, IVP_U_Point *output)
+#if IVP_POINT_MULTIPLE_LANES
+template <class By, class Start, class Out>
+static IVP_X87_LANES_OP bool lanes_multiple(const By *by, double scale, const Start *start, Out *out)
 {
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_U_Float80 point[3] = { fp.load(input->k[0]), fp.load(input->k[1]), fp.load(input->k[2]) };
-    IVP_DOUBLE values[3];
-    for (int axis = 0; axis < 3; ++axis)
+    const IVP_X87_Lanes from = lanes_three(by), to = lanes_three(start), factor = lanes_all(scale);
+    IVP_X87_Lane_Mask decided = lanes_and(lanes_loaded(factor), lanes_and(lanes_loaded_as(by, from), lanes_loaded_as(start, to)));
+    IVP_X87_Lanes lo, error, rest;
+    const IVP_X87_Lanes product = lanes_multiply(from, factor, &lo, &error), sum = lanes_two_sum(product, to, &rest);
+    lanes_sum_rest(sum, rest, lo, error);
+    return lanes_finish(out, sum, lo, error, decided);
+}
+IVP_X87_ROW_FN bool ivp_try_point_multiple(const double *by, double scale, const double *start, double *out)
+{
+    return lanes_multiple(by, scale, start, out);
+}
+IVP_X87_ROW_FN bool ivp_try_point_multiple(const float *by, double scale, const double *start, double *out)
+{
+    return lanes_multiple(by, scale, start, out);
+}
+IVP_X87_ROW_FN bool ivp_try_point_multiple(const float *by, double scale, const float *start, float *out)
+{
+    return lanes_multiple(by, scale, start, out);
+}
+#endif
+
+// Stage all three components before writing any of them. Input, output
+// and a row of the matrix may refer to the same storage.
+template <class Transform, class Matrix, class Input, class Output>
+static void ivp_transform(const Matrix *matrix, const IVP_U_Point *axis, const Input *in, Output *out)
+{
+    (void)axis;
+    const IVP_X87_Control control = IVP_X87_Control::current();
+#if IVP_X87_CERTIFICATES
+    if (ivp_x87_can_certify(control))
     {
-        IVP_U_Float80 sum = fp.multiply(fp.load(matrix->get_elem(axis, 0)), point[0]);
-        if (axis != 2)
-            sum = fp.load(fp.store_double(sum));
-        for (int col = 1; col < 3; ++col)
+        IVP_Certified_Eval fast;
+        Output candidate;
+#if IVP_VECTOR_LANES
+        const double *rows[3] = {axis[0].k, axis[1].k, axis[2].k};
+        if (!IVP_X87_Control::has_lanes() || !Transform::lanes(rows, matrix, in, &candidate))
+#endif
+            Transform::apply(fast, matrix, in, &candidate);
+        bool accepted = fast.decided();
+        if (!accepted)
         {
-            // The product is added to the previously accumulated sum.
-            sum = fp.add(fp.multiply(fp.load(matrix->get_elem(axis, col)), point[col]), sum);
-            if (axis == 0 || (axis == 1 && col == 1))
-                sum = fp.load(fp.store_double(sum));
+            IVP_Rounded_Eval retry;
+            Transform::apply(retry, matrix, in, &candidate);
+            accepted = retry.decided();
         }
-        values[axis] = fp.store_double(fp.add(sum, fp.load(matrix->vv.k[axis])));
+        if (accepted)
+        {
+#if IVP_X87_CERTIFICATES == 2
+            IVP_X87_Arithmetic model(control);
+            IVP_Eval::Borrowed check(model);
+            Output reference;
+            Transform::apply(check, matrix, in, &reference);
+            for (int i = 0; i < 3; ++i)
+                ivp_x87_check_store("matrix transform", candidate.k[i], reference.k[i]);
+#endif
+            for (int i = 0; i < 3; ++i) out->k[i] = candidate.k[i];
+            return;
+        }
     }
-    for (int axis = 0; axis < 3; ++axis)
-        output->k[axis] = values[axis];
+#endif
+    IVP_X87_Arithmetic model(control);
+    IVP_Eval::Borrowed fp(model);
+    Transform::apply(fp, matrix, in, out);
 }
 
 template <bool Inverse>
-static void ivp_matrix_transform_direction(const IVP_U_Matrix3 *matrix,
-    const IVP_U_Float_Point *input, IVP_U_Float_Point *output)
+struct IVP_Direction
 {
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_U_Float80 point[3] = { fp.load(input->k[0]), fp.load(input->k[1]), fp.load(input->k[2]) };
-    const IVP_U_Float80 y = ivp_matrix_projection<Inverse, 0, 1, 2>(fp, matrix, point, 1);
-    const IVP_DOUBLE z = fp.store_double(ivp_matrix_projection<Inverse, 0, 1, 2>(fp, matrix, point, 2));
-    const IVP_U_Float80 x = ivp_matrix_projection<Inverse, 1, 2, 0>(fp, matrix, point, 0);
-    output->k[0] = fp.store_float(x);
-    output->k[1] = fp.store_float(y);
-    output->k[2] = fp.store_float(fp.load(z));
-}
+#if IVP_VECTOR_LANES
+    template <class Point>
+    static bool lanes(const double *const rows[3], const IVP_U_Matrix3 *, const Point *in, Point *out)
+    {
+        return ivp_x87_direction_lanes(rows, Inverse, in->k, out->k);
+    }
+#endif
+    template <class Eval>
+    static void apply(Eval &fp, const IVP_U_Matrix3 *matrix, const IVP_U_Float_Point *in, IVP_U_Float_Point *out)
+    {
+        const typename Eval::Value y = fp.template project<Inverse, 0, 1, 2>(matrix, in->k, 1);
+        const double z = fp.store_double(fp.template project<Inverse, 0, 1, 2>(matrix, in->k, 2));
+        const typename Eval::Value x = fp.template project<Inverse, 1, 2, 0>(matrix, in->k, 0);
+        out->k[0] = fp.store_float(x);
+        out->k[1] = fp.store_float(y);
+        out->k[2] = fp.store_float(fp(z));
+    }
+#ifndef IVP_NO_DOUBLE
+    template <class Eval>
+    static void apply(Eval &fp, const IVP_U_Matrix3 *matrix, const IVP_U_Point *in, IVP_U_Point *out)
+    {
+        const typename Eval::Value y = fp.template project<Inverse, 0, 2, 1>(matrix, in->k, 1);
+        const double z = fp.store_double(fp.template project<Inverse, 0, 2, 1>(matrix, in->k, 2));
+        const typename Eval::Value x = fp.template project<Inverse, 2, 1, 0>(matrix, in->k, 0);
+        out->k[0] = fp.store_double(x);
+        out->k[1] = fp.store_double(y);
+        out->k[2] = z;
+    }
+#endif
+};
+
+struct IVP_Position
+{
+#if IVP_VECTOR_LANES
+    template <class Input>
+    static bool lanes(const double *const rows[3], const IVP_U_Matrix *matrix, const Input *in, IVP_U_Point *out)
+    {
+        return ivp_x87_position_lanes<true>(rows, matrix->vv.k, in->k, out->k);
+    }
+#endif
+    template <class Eval, class Point>
+    static void apply(Eval &fp, const IVP_U_Matrix *matrix, const Point *in, IVP_U_Point *out)
+    {
+        double values[3];
+        for (int axis = 0; axis < 3; ++axis)
+        {
+            typename Eval::Value sum = fp(matrix->get_elem(axis, 0)) * fp(in->k[0]);
+            if (axis != 2) sum = fp.spill_double(sum);
+            for (int col = 1; col < 3; ++col)
+            {
+                sum = fp(matrix->get_elem(axis, col)) * fp(in->k[col]) + sum;
+                if (axis == 0 || (axis == 1 && col == 1)) sum = fp.spill_double(sum);
+            }
+            values[axis] = fp.store_double(sum + fp(matrix->vv.k[axis]));
+        }
+        for (int i = 0; i < 3; ++i) out->k[i] = values[i];
+    }
+};
+
+#ifndef IVP_NO_DOUBLE
+struct IVP_Inverse_Position
+{
+#if IVP_VECTOR_LANES
+    template <class Output>
+    static bool lanes(const double *const rows[3], const IVP_U_Matrix *matrix, const IVP_U_Point *in, Output *out)
+    {
+        return ivp_x87_inverse_position_lanes(rows, matrix->vv.k, in->k, out->k);
+    }
+#endif
+    template <class Eval>
+    static float store(Eval &fp, const typename Eval::Value &x, IVP_U_Float_Point *) { return fp.store_float(x); }
+    template <class Eval>
+    static double store(Eval &fp, const typename Eval::Value &x, IVP_U_Point *) { return fp.store_double(x); }
+
+    template <class Eval, class Point>
+    static void apply(Eval &fp, const IVP_U_Matrix *matrix, const IVP_U_Point *in, Point *out)
+    {
+        typename Eval::Vector translated;
+        for (int i = 0; i < 3; ++i)
+            translated[i] = fp.store_extended(fp(in->k[i]) - fp(matrix->vv.k[i]));
+        Point result;
+        for (int axis = 0; axis < 3; ++axis)
+            result.k[axis] = store(fp, fp.template project<true, 2, 1, 0>(matrix, translated, axis), out);
+        for (int i = 0; i < 3; ++i) out->k[i] = result.k[i];
+    }
+};
+#endif
 #endif
 
 void IVP_U_Matrix::mmult4(const IVP_U_Matrix *mb, IVP_U_Matrix *m_out) const
 {
 #if IVP_ENABLE_X87_EMULATION && !defined(IVP_NO_DOUBLE)
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+    const IVP_X87_Control control = IVP_X87_Control::current();
+    IVP_X87_Arithmetic fp(control);
     IVP_U_Point v_shift_korr;
     ivp_vmult3_extended<false>(fp, this, &mb->vv, &v_shift_korr);
-    ivp_matrix_product<false, false>(fp, this, mb, m_out);
+    ivp_matrix_product<false, false>(fp, control, this, mb, m_out);
     for (int axis = 0; axis < 3; ++axis)
         m_out->vv.k[axis] = fp.store_double(fp.add(fp.load(vv.k[axis]), fp.load(v_shift_korr.k[axis])));
 #else
@@ -1355,12 +1699,13 @@ void IVP_U_Matrix::mmult4(const IVP_U_Matrix *mb, IVP_U_Matrix *m_out) const
 void IVP_U_Matrix::mimult4(const IVP_U_Matrix *mb, IVP_U_Matrix *m_out) const
 {
 #if IVP_ENABLE_X87_EMULATION && !defined(IVP_NO_DOUBLE)
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+    const IVP_X87_Control control = IVP_X87_Control::current();
+    IVP_X87_Arithmetic fp(control);
     IVP_U_Point v_shift_korr;
     for (int axis = 0; axis < 3; ++axis)
         v_shift_korr.k[axis] = fp.store_double(fp.subtract(fp.load(mb->vv.k[axis]), fp.load(vv.k[axis])));
     ivp_vmult3_extended<true>(fp, this, &v_shift_korr, &m_out->vv);
-    ivp_matrix_product<false, true>(fp, this, mb, m_out);
+    ivp_matrix_product<false, true>(fp, control, this, mb, m_out);
 #else
     inline_mimult4(mb, m_out);
 #endif
@@ -1369,8 +1714,9 @@ void IVP_U_Matrix::mimult4(const IVP_U_Matrix *mb, IVP_U_Matrix *m_out) const
 void IVP_U_Matrix3::mmult3(const IVP_U_Matrix3 *mb, IVP_U_Matrix3 *m_out) const
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    ivp_matrix_product<false, false>(fp, this, mb, m_out);
+    const IVP_X87_Control control = IVP_X87_Control::current();
+    IVP_X87_Arithmetic fp(control);
+    ivp_matrix_product<false, false>(fp, control, this, mb, m_out);
 #else
     inline_mmult3(mb,m_out);
 #endif
@@ -1379,8 +1725,9 @@ void IVP_U_Matrix3::mmult3(const IVP_U_Matrix3 *mb, IVP_U_Matrix3 *m_out) const
 void IVP_U_Matrix3::mimult3(const IVP_U_Matrix3 *mb, IVP_U_Matrix3 *m_out) const
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    ivp_matrix_product<false, true>(fp, this, mb, m_out);
+    const IVP_X87_Control control = IVP_X87_Control::current();
+    IVP_X87_Arithmetic fp(control);
+    ivp_matrix_product<false, true>(fp, control, this, mb, m_out);
 #else
     inline_mimult3(mb, m_out);
 #endif
@@ -1390,8 +1737,9 @@ void IVP_U_Matrix::mi2mult4(const IVP_U_Matrix *mb, IVP_U_Matrix *m_out) const
 {
     /* m_out = this * mb^T */
 #if IVP_ENABLE_X87_EMULATION && !defined(IVP_NO_DOUBLE)
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    ivp_matrix_product<true, false>(fp, this, mb, m_out);
+    const IVP_X87_Control control = IVP_X87_Control::current();
+    IVP_X87_Arithmetic fp(control);
+    ivp_matrix_product<true, false>(fp, control, this, mb, m_out);
     IVP_U_Point v_shift_korr;
     ivp_vmult3_extended<false>(fp, m_out, &mb->vv, &v_shift_korr);
 #else
@@ -1405,8 +1753,9 @@ void IVP_U_Matrix::mi2mult4(const IVP_U_Matrix *mb, IVP_U_Matrix *m_out) const
 void IVP_U_Matrix3::mi2mult3(const IVP_U_Matrix3 *mb, IVP_U_Matrix3 *m_out) const
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    ivp_matrix_product<true, false>(fp, this, mb, m_out);
+    const IVP_X87_Control control = IVP_X87_Control::current();
+    IVP_X87_Arithmetic fp(control);
+    ivp_matrix_product<true, false>(fp, control, this, mb, m_out);
 #else
     IVP_U_Point row[3];
     for(int r=0;r<3;++r) mb->inline_vmult3(&rows[r],&row[r]);
@@ -1483,12 +1832,7 @@ void IVP_U_Matrix::set_transpose(const IVP_U_Matrix *in)
 void IVP_U_Matrix::vimult4(const IVP_U_Point *p_in, IVP_U_Float_Point *p_out) const
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    IVP_U_Float80 translated[3];
-    for (int axis = 0; axis < 3; ++axis)
-        translated[axis] = fp.subtract(fp.load(p_in->k[axis]), fp.load(vv.k[axis]));
-    for (int axis = 0; axis < 3; ++axis)
-        p_out->k[axis] = fp.store_float(ivp_matrix_projection<true, 2, 1, 0>(fp, this, translated, axis));
+    ivp_transform<IVP_Inverse_Position>(this, rows, p_in, p_out);
 #else
     inline_vimult4(p_in, p_out);
 #endif
@@ -1496,12 +1840,7 @@ void IVP_U_Matrix::vimult4(const IVP_U_Point *p_in, IVP_U_Float_Point *p_out) co
 void IVP_U_Matrix::vimult4(const IVP_U_Point *p_in, IVP_U_Point *p_out) const
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    IVP_U_Float80 translated[3];
-    for (int axis = 0; axis < 3; ++axis)
-        translated[axis] = fp.subtract(fp.load(p_in->k[axis]), fp.load(vv.k[axis]));
-    for (int axis = 0; axis < 3; ++axis)
-        p_out->k[axis] = fp.store_double(ivp_matrix_projection<true, 2, 1, 0>(fp, this, translated, axis));
+    ivp_transform<IVP_Inverse_Position>(this, rows, p_in, p_out);
 #else
     inline_vimult4(p_in, p_out);
 #endif
@@ -1522,7 +1861,7 @@ void IVP_U_Matrix::vmult4(const IVP_U_Float_Point *p_in, IVP_U_Float_Point *p_ou
 void IVP_U_Matrix::vmult4(const IVP_U_Point *p_in, IVP_U_Point *p_out) const
 {
 #if IVP_ENABLE_X87_EMULATION
-    ivp_matrix_transform_position(this, p_in, p_out);
+    ivp_transform<IVP_Position>(this, rows, p_in, p_out);
 #else
     inline_vmult4(p_in,p_out);
 #endif
@@ -1531,7 +1870,7 @@ void IVP_U_Matrix::vmult4(const IVP_U_Point *p_in, IVP_U_Point *p_out) const
 void IVP_U_Matrix::vmult4(const IVP_U_Float_Point *p_in, IVP_U_Point *p_out) const
 {
 #if IVP_ENABLE_X87_EMULATION
-    ivp_matrix_transform_position(this, p_in, p_out);
+    ivp_transform<IVP_Position>(this, rows, p_in, p_out);
 #else
     inline_vmult4(p_in,p_out);
 #endif
@@ -1541,7 +1880,7 @@ void IVP_U_Matrix::vmult4(const IVP_U_Float_Point *p_in, IVP_U_Point *p_out) con
 void IVP_U_Matrix3::vmult3(const IVP_U_Float_Point *p_in, IVP_U_Float_Point *p_out) const
 {
 #if IVP_ENABLE_X87_EMULATION
-    ivp_matrix_transform_direction<false>(this, p_in, p_out);
+    ivp_transform<IVP_Direction<false> >(this, rows, p_in, p_out);
 #else
     inline_vmult3(p_in,p_out);
 #endif
@@ -1553,21 +1892,15 @@ template <bool Inverse>
 static void ivp_vmult3_extended(IVP_X87_Arithmetic &fp, const IVP_U_Matrix3 *matrix,
     const IVP_U_Point *p_in, IVP_U_Point *p_out)
 {
-    const IVP_U_Float80 point[3] = { fp.load(p_in->k[0]), fp.load(p_in->k[1]), fp.load(p_in->k[2]) };
-    const IVP_U_Float80 y = ivp_matrix_projection<Inverse, 0, 2, 1>(fp, matrix, point, 1);
-    const IVP_DOUBLE z = fp.store_double(ivp_matrix_projection<Inverse, 0, 2, 1>(fp, matrix, point, 2));
-    const IVP_U_Float80 x = ivp_matrix_projection<Inverse, 2, 1, 0>(fp, matrix, point, 0);
-    p_out->k[0] = fp.store_double(x);
-    p_out->k[1] = fp.store_double(y);
-    p_out->k[2] = z;
+    IVP_Eval::Borrowed eval(fp);
+    IVP_Direction<Inverse>::apply(eval, matrix, p_in, p_out);
 }
 #endif
 
 void IVP_U_Matrix3::vmult3(const IVP_U_Point *p_in, IVP_U_Point *p_out) const
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    ivp_vmult3_extended<false>(fp, this, p_in, p_out);
+    ivp_transform<IVP_Direction<false> >(this, rows, p_in, p_out);
 #else
     inline_vmult3(p_in,p_out);
 #endif
@@ -1576,8 +1909,7 @@ void IVP_U_Matrix3::vmult3(const IVP_U_Point *p_in, IVP_U_Point *p_out) const
 void IVP_U_Matrix3::vimult3(const IVP_U_Point *p_in, IVP_U_Point *p_out) const
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    ivp_vmult3_extended<true>(fp, this, p_in, p_out);
+    ivp_transform<IVP_Direction<true> >(this, rows, p_in, p_out);
 #else
     inline_vimult3(p_in,p_out);
 #endif
@@ -1587,7 +1919,7 @@ void IVP_U_Matrix3::vimult3(const IVP_U_Point *p_in, IVP_U_Point *p_out) const
 void IVP_U_Matrix3::vimult3(const IVP_U_Float_Point *p_in, IVP_U_Float_Point *p_out) const
 {
 #if IVP_ENABLE_X87_EMULATION
-    ivp_matrix_transform_direction<true>(this, p_in, p_out);
+    ivp_transform<IVP_Direction<true> >(this, rows, p_in, p_out);
 #else
     inline_vimult3(p_in,p_out);
 #endif
