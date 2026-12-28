@@ -57,12 +57,34 @@ static void ivp_add_row_model(double *target, const double *source, int count, d
         target[i] = fp.store_double(fp(source[i]) * scale + fp(target[i]));
 }
 
+// Both rows in a constraint update have the same scale and control
+// word. Keep this decision local to one operation.
+struct IVP_Row_Update
+{
+    IVP_X87_Control control;
+    double factor;
+    bool enabled;
+#if IVP_X87_ROW_LANES
+    bool lanes;
+#endif
+
+    explicit IVP_Row_Update(double scale) : control(IVP_X87_Control::current()), factor(scale),
+        enabled(ivp_x87_can_certify(control))
+    {
+#if IVP_X87_ROW_LANES
+        lanes = enabled && IVP_X87_Control::has_lanes()
+             && fabs(scale) >= 6.372367644529809e-58 && fabs(scale) <= 2.6584559915698315e36;
+#endif
+    }
+
+    void add(double *target, const double *source, int count, bool eliminate = false) const;
+};
+
 // Each row entry ends in a double store. An uncertain entry only needs
 // its own model evaluation, even when source and destination overlap.
-static void ivp_add_scaled_row(double *target, const double *source, int count, double factor, bool eliminate = false)
+void IVP_Row_Update::add(double *target, const double *source, int count, bool eliminate) const
 {
-    const IVP_X87_Control control = IVP_X87_Control::current();
-    if (!ivp_x87_can_certify(control))
+    if (!enabled)
     {
         ivp_add_row_model(target, source, count, factor, control);
         return;
@@ -74,15 +96,14 @@ static void ivp_add_scaled_row(double *target, const double *source, int count, 
 #endif
 #if IVP_X87_ROW_LANES
     // A forward overlap can consume an earlier write in the same group.
-    const bool lanes = IVP_X87_Control::has_lanes()
-        && fabs(factor) >= 6.372367644529809e-58 && fabs(factor) <= 2.6584559915698315e36
+    const bool grouped = lanes
         && (uintptr_t(target) <= uintptr_t(source) ||
             uintptr_t(target) - uintptr_t(source) >= uintptr_t(count) * sizeof(double));
 #endif
     for (int i = 0; i < count; ++i)
     {
 #if IVP_X87_ROW_LANES
-        if (lanes)
+        if (grouped)
         {
 #if IVP_X87_CERTIFICATES == 2
             // Limit each checked prefix to the available reference buffer.
@@ -133,7 +154,7 @@ inline void IVP_VecFPU::fpu_add_multiple_row(IVP_DOUBLE *target_adress, IVP_DOUB
 {
 #if IVP_ENABLE_X87_EMULATION && IVP_VECFPU_SIZE == 1 && !defined(IVP_USE_PS2_VU0)
 #if IVP_X87_CERTIFICATES
-    ivp_add_scaled_row(target_adress, source_adress, size, factor);
+    IVP_Row_Update(factor).add(target_adress, source_adress, size);
 #else
     // A scalar row has no preceding SIMD lanes to include.
     IVP_Row_Evaluation fp;
@@ -669,8 +690,9 @@ void IVP_Great_Matrix_Many_Zero::add_multiple_line(int first, int second, IVP_DO
 	IVP_DOUBLE *second_line = &matrix_values[second * this->aligned_row_len + first];
 
 #if IVP_X87_CERTIFICATES && IVP_VECFPU_SIZE == 1
-    ivp_add_scaled_row(second_line, first_line, columns - first, factor, true);
-    ivp_add_scaled_row(desired_vector + second, desired_vector + first, 1, factor, true);
+    const IVP_Row_Update update(factor);
+    update.add(second_line, first_line, columns - first, true);
+    update.add(desired_vector + second, desired_vector + first, 1, true);
 #else
     IVP_VecFPU::fpu_add_multiple_row(second_line, first_line, factor, columns - first, IVP_FALSE);
     IVP_Row_Evaluation fp;
@@ -2184,8 +2206,9 @@ void IVP_Linear_Constraint_Solver::update_step_vars(IVP_DOUBLE step_size)
 #if IVP_X87_CERTIFICATES && IVP_VECFPU_SIZE == 1
     // These vectors have independent storage. Finish both updates
     // before the inactive entries are clamped.
-    ivp_add_scaled_row(accel, delta_accel, n_variables, step_size);
-    ivp_add_scaled_row(full_x, delta_f, n_variables, step_size);
+    const IVP_Row_Update update(step_size);
+    update.add(accel, delta_accel, n_variables);
+    update.add(full_x, delta_f, n_variables);
 #endif
 	IVP_IF(debug_lcs)
 	{

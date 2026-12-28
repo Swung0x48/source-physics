@@ -1520,6 +1520,15 @@ static void ivp_matrix_product(IVP_X87_Arithmetic &fp, const IVP_X87_Control &co
             output->set_elem(row, col, values[row][col]);
 }
 
+#if IVP_X87_CERTIFICATES && !defined(IVP_NO_DOUBLE)
+void ivp_subtract_stored_points(IVP_DOUBLE *out, const float *left, const float *right, IVP_X87_Control control)
+{
+    IVP_X87_Arithmetic fp(control);
+    for (int i = 0; i < 3; ++i)
+        out[i] = fp.store_double(fp.subtract(fp.load(left[i]), fp.load(right[i])));
+}
+#endif
+
 #if IVP_POINT_MULTIPLE_LANES
 template <class By, class Start, class Out>
 static IVP_X87_LANES_OP bool lanes_multiple(const By *by, double scale, const Start *start, Out *out)

@@ -6,6 +6,14 @@
 #include <libx87/x87.h>
 #include <assert.h>
 
+// Keep the libx87 load/store in the same frame as its consumer. An
+// out-of-line wrapper otherwise materializes the full register in memory.
+#if IVP_X87_CERTIFICATES && defined(_MSC_VER) && defined(_M_X64)
+#define IVP_X87_ACCESS __forceinline
+#else
+#define IVP_X87_ACCESS inline
+#endif
+
 #pragma pack(push, 8)
 
 class IVP_U_Float80
@@ -13,10 +21,30 @@ class IVP_U_Float80
     friend class IVP_X87_Arithmetic;
     x87_float80_t value;
 
+#if defined(_MSC_VER) && !defined(__clang__) && defined(_M_X64)
+    // MSVC can reload an entire 16-byte temporary after separate 8-byte
+    // and 2-byte stores. Copy the register fields directly instead.
+    void set(const x87_float80_t &input)
+    {
+        value.sig = input.sig;
+        value.se = input.se;
+    }
+    IVP_U_Float80(const x87_float80_t &input) { set(input); }
+
+public:
+    IVP_U_Float80() { set(x87_from_bits(0, 0)); }
+    IVP_U_Float80(const IVP_U_Float80 &input) { set(input.value); }
+    IVP_U_Float80 &operator=(const IVP_U_Float80 &input)
+    {
+        set(input.value);
+        return *this;
+    }
+#else
     IVP_U_Float80(x87_float80_t input) : value(input) {}
 
 public:
     IVP_U_Float80() : value(x87_from_bits(0, 0)) {}
+#endif
     static IVP_U_Float80 from_bits(uint16_t exponent, uint64_t significand)
     {
         return x87_from_bits(exponent, significand);
@@ -66,13 +94,13 @@ public:
     void clear_exception_flags() { x87_state_clear_exceptions(&state); }
     void raise_exception_flags(unsigned flags) { x87_state_raise_exceptions(&state, flags); }
 
-    IVP_U_Float80 load(float v) { return x87_state_load_f32(&state, v); }
-    IVP_U_Float80 load(double v) { return x87_state_load_f64(&state, v); }
-    IVP_U_Float80 load(int32_t v) { return x87_state_load_i32(&state, v); }
-    float store_float(const IVP_U_Float80 &v) { return x87_state_store_f32(&state, v.value); }
-    double store_double(const IVP_U_Float80 &v) { return x87_state_store_f64(&state, v.value); }
-    float return_float(const IVP_U_Float80 &v) { return x87_state_return_f32(&state, v.value); }
-    double return_double(const IVP_U_Float80 &v) { return x87_state_return_f64(&state, v.value); }
+    IVP_X87_ACCESS IVP_U_Float80 load(float v) { return x87_state_load_f32(&state, v); }
+    IVP_X87_ACCESS IVP_U_Float80 load(double v) { return x87_state_load_f64(&state, v); }
+    IVP_X87_ACCESS IVP_U_Float80 load(int32_t v) { return x87_state_load_i32(&state, v); }
+    IVP_X87_ACCESS float store_float(const IVP_U_Float80 &v) { return x87_state_store_f32(&state, v.value); }
+    IVP_X87_ACCESS double store_double(const IVP_U_Float80 &v) { return x87_state_store_f64(&state, v.value); }
+    IVP_X87_ACCESS float return_float(const IVP_U_Float80 &v) { return x87_state_return_f32(&state, v.value); }
+    IVP_X87_ACCESS double return_double(const IVP_U_Float80 &v) { return x87_state_return_f64(&state, v.value); }
 
     IVP_U_Float80 add(const IVP_U_Float80 &a, const IVP_U_Float80 &b)
     {
@@ -232,5 +260,6 @@ struct IVP_X87_Control
 };
 
 #pragma pack(pop)
+#undef IVP_X87_ACCESS
 
 #endif

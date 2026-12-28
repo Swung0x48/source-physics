@@ -259,7 +259,10 @@ int main()
             big.matrix_values[j] = 1 - d;
             big.matrix_values[big.aligned_row_len + j] = -1;
         }
+        big.desired_vector[0] = 1 - d;
+        big.desired_vector[1] = -1;
         big.add_multiple_line(0, 1, 1 + d);
+        CHECK(big.desired_vector[1] == 0);
         for (int j = 0; j < 5; ++j) CHECK(big.matrix_values[big.aligned_row_len + j] == 0);
         destroy_matrix(&big);
     }

@@ -54,7 +54,7 @@ inline bool ivp_x87_can_certify(const IVP_X87_Control &control)
 // A difference with a gap below 40 bits needs at most 24 + 39 + 1
 // significant bits. Above 55, even a second rounding cannot reach the
 // nearest double midpoint. Conservatively group subnormals with zeros.
-inline bool ivp_direct_float_difference(float left, float right)
+inline bool ivp_direct_float_difference(const float &left, const float &right)
 {
     uint32_t a, b;
     memcpy(&a, &left, sizeof(a));

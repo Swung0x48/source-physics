@@ -522,6 +522,14 @@ int main()
         difference.subtract(&left, &right);
         const double negative_zero = -0.0;
         CHECK(memcmp(&difference.k[0], &negative_zero, sizeof(double)) == 0);
+#if IVP_X87_CERTIFICATES
+        reads = 0;
+        const IVP_X87_Control control = IVP_X87_Control::current();
+        IVP_U_Point reverse;
+        ivp_subtract_points(difference.k, left.k, right.k, control);
+        ivp_subtract_points(reverse.k, right.k, left.k, control);
+        CHECK(reads == 1 && reverse.k[2] == -difference.k[2]);
+#endif
         IVP_X87_Arithmetic arithmetic(IVP_X87_Control::current());
         for (int gap = 0; gap <= 149; ++gap)
         {

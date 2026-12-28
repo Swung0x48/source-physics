@@ -16,13 +16,15 @@ struct IVP_Contact_Speed
     enum Operation { INITIAL, ADD, SUBTRACT };
 
 #if IVP_X87_CERTIFICATES
-    static IVP_X87_Sum dot(IVP_X87_Certified &fp, const IVP_U_Float_Point *a, const IVP_U_Float_Point *b)
+    static IVP_CERT_INLINE IVP_X87_Sum dot(IVP_X87_Certified &fp, const IVP_U_Float_Point *a, const IVP_U_Float_Point *b)
     {
-        // The product of finite binary32 inputs fits in binary64. Retain
-        // exact low bits through each sum, including opposite signs.
-        const double z = fp.multiply(fp.load(a->k[2]), fp.load(b->k[2]));
-        const double y = fp.multiply(fp.load(a->k[1]), fp.load(b->k[1]));
-        const double x = fp.multiply(fp.load(a->k[0]), fp.load(b->k[0]));
+        // The product has at most 48 significant bits. All nonzero
+        // terms are multiples of 2^-298 and smaller than 2^256, so
+        // even a canceled sum and its rounding bound fit in binary64.
+        // Nonfinite inputs propagate to the mandatory store check.
+        const double z = fp.multiply(a->k[2], b->k[2]);
+        const double y = fp.multiply(a->k[1], b->k[1]);
+        const double x = fp.multiply(a->k[0], b->k[0]);
         return fp.add(fp.add(z, y), x);
     }
 
@@ -46,10 +48,30 @@ struct IVP_Contact_Speed
         return fp.store_double(op == ADD ? fp(base) + speed : fp(base) - speed);
     }
 
+    // One arithmetic environment covers a column. No callbacks or
+    // changes to the rounding mode occur between its elements.
+    struct Column
+    {
+        IVP_X87_Control control;
+#if IVP_X87_CERTIFICATES
+        bool enabled;
+#endif
+        explicit Column(const IVP_X87_Control &mode) : control(mode)
+#if IVP_X87_CERTIFICATES
+            , enabled(ivp_x87_can_certify(mode))
+#endif
+        {}
+    };
+
     double update(const IVP_X87_Control &control, Operation op, double base) const
     {
+        return update(Column(control), op, base);
+    }
+    double update(const Column &column, Operation op, double base) const
+    {
+        const IVP_X87_Control &control = column.control;
 #if IVP_X87_CERTIFICATES
-        if (ivp_x87_can_certify(control))
+        if (column.enabled)
         {
             IVP_X87_Certified fast;
             double result = candidate(fast, op, base);

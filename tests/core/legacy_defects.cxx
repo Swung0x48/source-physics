@@ -145,6 +145,20 @@ static int test_contact_speed()
     CHECK(change.update(control, IVP_Contact_Speed::INITIAL, 0) == tiny);
     CHECK(change.update(control, IVP_Contact_Speed::ADD, tiny) == 2 * tiny);
     CHECK(change.update(control, IVP_Contact_Speed::SUBTRACT, tiny) == 0);
+#if IVP_X87_CERTIFICATES
+    const IVP_Contact_Speed::Column column(control);
+    spin.set(1.e-38f, 0, 1);
+    arm.set(1.e-38f, 0, 1);
+    CHECK(change.update(column, IVP_Contact_Speed::INITIAL, 0) == 0);
+    speed.set(0, 0, 0);
+    spin.set(1.e-38f, 0, 0);
+    CHECK(change.update(column, IVP_Contact_Speed::INITIAL, 0) == double(spin.k[0]) * arm.k[0]);
+    const uint32_t infinity = 0x7f800000u;
+    memcpy(&spin.k[0], &infinity, sizeof(infinity));
+    IVP_X87_Certified trial;
+    change.candidate(trial, IVP_Contact_Speed::INITIAL, 0);
+    CHECK(!trial.decided());
+#endif
 #endif
     return 0;
 }

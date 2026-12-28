@@ -495,8 +495,14 @@ void IVP_Compact_Ledge_Solver::calc_unscaled_qr_vals_F_space(const IVP_Compact_L
     const IVP_U_Float_Point *tp_prev = give_object_coords(triangle->get_edge(2), c_ledge);
 
     IVP_U_Point R, Q, Pvec;
+#if IVP_X87_CERTIFICATES && !defined(IVP_NO_DOUBLE)
+    const IVP_X87_Control control = IVP_X87_Control::current();
+    ivp_subtract_points(Q.k, tp->k, tp_next->k, control);
+    ivp_subtract_points(R.k, tp_prev->k, tp_next->k, control);
+#else
     Q.subtract(tp, tp_next);
     R.subtract(tp_prev, tp_next);
+#endif
 
     IVP_DOUBLE QQ = Q.quad_length();
     IVP_DOUBLE RR = R.quad_length();

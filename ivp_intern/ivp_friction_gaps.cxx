@@ -997,6 +997,9 @@ void IVP_Friction_Solver::calc_distance_matrix_column(int current_contact_point_
 
     IVP_ASSERT(!core->physical_unmoveable);
 
+#if IVP_ENABLE_X87_EMULATION
+    const IVP_Contact_Speed::Column column(IVP_X87_Control::current());
+#endif
     for (int col = 0; col < fr_info->friction_springs.n_elems; col++)
     {
         IVP_Contact_Point *distance = fr_info->friction_springs.element_at(col);
@@ -1030,7 +1033,7 @@ void IVP_Friction_Solver::calc_distance_matrix_column(int current_contact_point_
             const IVP_Contact_Speed speed = {rotation_vec, &info->contact_cross_nomal_cs[which_obj],
                                                translation_vec, &info->surf_normal, spill_rotation_dot};
             IVP_DOUBLE &element = dist_change_mat.matrix_values[line_num * dist_change_mat.aligned_row_len + current_contact_point_index];
-            element = speed.update(IVP_X87_Control::current(),
+            element = speed.update(column,
                 factor < 0 ? IVP_Contact_Speed::SUBTRACT : IVP_Contact_Speed::ADD, element);
 #else
             const IVP_DOUBLE speed_change = factor * get_closing_speed_core_i(info, which_obj, rotation_vec, translation_vec);

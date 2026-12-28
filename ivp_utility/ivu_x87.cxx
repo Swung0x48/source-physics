@@ -35,23 +35,30 @@ struct IVP_X87_Thread_Control
 {
     bool selected;
     unsigned short saved;
-    const bool lanes;
-    IVP_X87_Thread_Control() : selected(false), saved(0), lanes(ivp_has_lanes()) {}
+    enum Dispatch { UNKNOWN, SCALAR, LANES } dispatch;
 };
 
-static thread_local IVP_X87_Thread_Control ivp_thread;
+// Constant initialization keeps a TLS constructor check off every
+// dispatch. Probe once per thread, before the first use of a lane.
+static thread_local IVP_X87_Thread_Control ivp_thread = {};
+
+// Keep the environment lookup and processor probe in the cold call.
+// Saving their registers on each access costs more than the TLS read.
+#if defined(_MSC_VER)
+__declspec(noinline)
+#endif
+static bool ivp_probe_lanes()
+{
+    const bool available = ivp_has_lanes();
+    ivp_thread.dispatch = available ? IVP_X87_Thread_Control::LANES : IVP_X87_Thread_Control::SCALAR;
+    return available;
+}
 
 bool IVP_X87_Control::has_lanes()
 {
-    return ivp_thread.lanes;
-}
-
-IVP_X87_Control IVP_X87_Control::current()
-{
-    const x87_ctx_t control = x87_ctx_from_cw(ivp_get_fpu_control_word());
-    IVP_X87_Control result = {static_cast<IVP_X87_Arithmetic::Precision>(control.prec),
-        static_cast<IVP_X87_Arithmetic::Rounding>(control.round)};
-    return result;
+    const IVP_X87_Thread_Control::Dispatch mode = ivp_thread.dispatch;
+    if (mode == IVP_X87_Thread_Control::UNKNOWN) return ivp_probe_lanes();
+    return mode == IVP_X87_Thread_Control::LANES;
 }
 
 void IVP_X87_Control::set(const IVP_X87_Control &control)

@@ -50,6 +50,25 @@ unsigned short ivp_get_fpu_control_word()
 #endif
 }
 
+#if (IVP_ENABLE_X87_EMULATION || IVP_X87_ARITHMETIC_TRANSCENDENTAL != IVP_X87_OFF)
+// Decode in the same translation unit as the provider dispatch. The
+// host still owns the word, including changes between operations.
+IVP_X87_Control IVP_X87_Control::current()
+{
+    const unsigned short word = ivp_get_fpu_control_word();
+    // The private certificates require precisely these two fields.
+    if ((word & 0x0f00) == 0x0300)
+    {
+        const IVP_X87_Control extended = {IVP_X87_Arithmetic::PRECISION_64, IVP_X87_Arithmetic::ROUND_NEAREST};
+        return extended;
+    }
+    const x87_ctx_t control = x87_ctx_from_cw(word);
+    IVP_X87_Control result = {static_cast<IVP_X87_Arithmetic::Precision>(control.prec),
+        static_cast<IVP_X87_Arithmetic::Rounding>(control.round)};
+    return result;
+}
+#endif
+
 void ivp_set_fpu_control_word(unsigned short control_word)
 {
 #if (IVP_ENABLE_X87_EMULATION || IVP_X87_ARITHMETIC_TRANSCENDENTAL != IVP_X87_OFF)
