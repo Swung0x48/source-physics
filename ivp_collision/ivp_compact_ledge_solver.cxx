@@ -643,7 +643,24 @@ void IVP_Compact_Ledge_Solver::calc_hesse_vec_object_not_normized(const IVP_Comp
     const IVP_U_Float_Point *p0 = IVP_CLS.give_object_coords(edge, ledge);
     const IVP_U_Float_Point *p1 = IVP_CLS.give_object_coords(edge->get_next(), ledge);
     const IVP_U_Float_Point *p2 = IVP_CLS.give_object_coords(edge->get_prev(), ledge);
+#if IVP_ENABLE_X87_EMULATION && !defined(IVP_NO_DOUBLE)
+    // The first edge spills to double. Keep the other edge and both
+    // products in extended precision until the component is stored.
+    IVP_Eval fp;
+    IVP_Eval::Vector first, second;
+    for (int i = 0; i < 3; ++i)
+    {
+        first[i] = fp.store_extended(fp.spill_double(fp(p2->k[i]) - fp(p0->k[i])));
+        second[i] = fp.store_extended(fp(p1->k[i]) - fp(p0->k[i]));
+    }
+    for (int i = 0; i < 3; ++i)
+    {
+        const int j = (i + 1) % 3, k = (i + 2) % 3;
+        out_vec->k[i] = fp.store_double(ivp_cross_component(fp(second[j]), fp(second[k]), fp(first[j]), fp(first[k])));
+    }
+#else
     out_vec->inline_set_vert_to_area_defined_by_three_points(p0, p2, p1);
+#endif
 }
 
 void IVP_Compact_Ledge_Solver::calc_hesse_vec_object_not_normized(const IVP_Compact_Edge *edge, const IVP_Compact_Ledge *ledge, IVP_U_Float_Point *out_vec)

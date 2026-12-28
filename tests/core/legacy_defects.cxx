@@ -26,6 +26,7 @@
 #include <ivp_surman_polygon.hxx>
 #include <ivp_surbuild_ledge_soup.hxx>
 #include <ivp_surbuild_pointsoup.hxx>
+#include <ivp_compact_ledge_solver.hxx>
 #include <ivp_templates.hxx>
 #include <ivp_time.hxx>
 #include <ivu_memory.hxx>
@@ -1242,6 +1243,41 @@ static int test_unordered_compares()
     return 0;
 }
 
+static int test_triangle_normal()
+{
+#if IVP_ENABLE_X87_EMULATION && !defined(IVP_NO_DOUBLE)
+    IVP_U_Point vertices[3];
+    vertices[0].set(0, 0, 0);
+    vertices[1].set(1, 0, 0);
+    vertices[2].set(0, 1, 0);
+    IVP_U_Vector<IVP_U_Point> points;
+    for (int i = 0; i < 3; ++i) points.add(&vertices[i]);
+    IVP_Compact_Ledge *ledge = IVP_SurfaceBuilder_Pointsoup::convert_pointsoup_to_compact_ledge(&points);
+    CHECK(ledge);
+    const IVP_Compact_Edge *edge = ledge->get_first_triangle()->get_first_edge();
+    IVP_Compact_Poly_Point *array = ledge->get_point_array();
+    const float tiny = 1.0f / (1u << 27) / (1u << 28);
+    array[edge->get_start_point_index()].set(tiny, 0, 0);
+    array[edge->get_next()->get_start_point_index()].set(1, 1, 0);
+    array[edge->get_prev()->get_start_point_index()].set(1, 1, 1);
+
+    // 1 - 2^-55 rounds to one only on the edge spilled to double.
+    IVP_U_Point result;
+    {
+        IVP_FPU_Precision_Scope precision(64);
+        IVP_Compact_Ledge_Solver::calc_hesse_vec_object_not_normized(edge, ledge, &result);
+        CHECK(result.k[0] == 1 && result.k[1] == -1 && result.k[2] == -tiny);
+    }
+    {
+        IVP_FPU_Precision_Scope precision(53);
+        IVP_Compact_Ledge_Solver::calc_hesse_vec_object_not_normized(edge, ledge, &result);
+        CHECK(result.k[2] == 0);
+    }
+    ivp_free_aligned(ledge);
+#endif
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2)
@@ -1249,6 +1285,7 @@ int main(int argc, char **argv)
         std::fprintf(stderr, "usage: %s <defect>\n", argv[0]);
         return 2;
     }
+    if (std::strcmp(argv[1], "triangle_normal") == 0) return test_triangle_normal();
     if (std::strcmp(argv[1], "movement_check_seed") == 0) return test_movement_check_seed();
     if (std::strcmp(argv[1], "time_event") == 0) return test_time_event();
     if (std::strcmp(argv[1], "hull_check_budget") == 0) return test_hull_check_budget();
