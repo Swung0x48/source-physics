@@ -18,6 +18,49 @@
 #include <ivu_memory.hxx>
 #include <ivu_evaluation.hxx>
 
+struct IVP_Contact_Position
+{
+    const IVP_U_Matrix *matrix;
+    const IVP_U_Point *point;
+
+    template <class Eval>
+    void operator()(Eval &fp, IVP_FLOAT *out) const
+    {
+        typename Eval::Vector translated;
+        for (int axis = 0; axis < 3; ++axis)
+            translated[axis] = fp.store_extended(fp(point->k[axis]) - fp(matrix->vv.k[axis]));
+        // Preserve the contact projection's Y, Z, X accumulation order.
+        for (int axis = 0; axis < 3; ++axis)
+            out[axis] = fp.store_float(fp.template project<true, 1, 2, 0>(matrix, translated, axis));
+    }
+};
+
+#if IVP_ENABLE_X87_EMULATION
+struct IVP_Normal_Cross
+{
+    const IVP_U_Matrix *matrix;
+    const IVP_U_Float_Point *normal;
+    const IVP_U_Float_Point *point;
+    bool second_core;
+
+    template <class Eval>
+    void operator()(Eval &fp, IVP_FLOAT *out) const
+    {
+        typename Eval::Vector n;
+        n[0] = fp.store_extended(second_core ? fp.template project<true, 0, 1, 2>(matrix, normal->k, 0) :
+                                                fp.template project<true, 2, 1, 0>(matrix, normal->k, 0));
+        for (int axis = 1; axis < 3; ++axis)
+            n[axis] = fp.store_extended(fp.spill_float(fp(matrix->get_elem(1, axis)) * fp(normal->k[1]) +
+                fp(normal->k[0]) * fp(matrix->get_elem(0, axis)) + fp(matrix->get_elem(2, axis)) * fp(normal->k[2])));
+        const typename Eval::Value y_times_x = fp.spill_double(fp(n[1]) * fp(point->k[0]));
+        const typename Eval::Value x_times_y = fp.spill_double(fp(n[0]) * fp(point->k[1]));
+        out[0] = fp.store_float(fp(n[2]) * fp(point->k[1]) - fp(n[1]) * fp(point->k[2]));
+        out[1] = fp.store_float(fp(n[0]) * fp(point->k[2]) - fp(n[2]) * fp(point->k[0]));
+        out[2] = fp.store_float(y_times_x - x_times_y);
+    }
+};
+#endif
+
 // Inverse-rotate the contact normal before forming its moment arm. X stays
 // extended, Y/Z are float writes, and the Z cross component uses double products.
 static void contact_normal_cross(const IVP_U_Matrix *matrix,
@@ -25,18 +68,8 @@ static void contact_normal_cross(const IVP_U_Matrix *matrix,
     IVP_U_Float_Point *cross, bool second_core)
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_Eval fp;
-    IVP_Eval::Vector n;
-    n[0] = fp.store_extended(second_core ? fp.project<true, 0, 1, 2>(matrix, normal->k, 0) :
-                                            fp.project<true, 2, 1, 0>(matrix, normal->k, 0));
-    for (int axis = 1; axis < 3; ++axis)
-        n[axis] = fp.store_extended(fp.spill_float(fp(matrix->get_elem(1, axis)) * fp(normal->k[1]) +
-            fp(normal->k[0]) * fp(matrix->get_elem(0, axis)) + fp(matrix->get_elem(2, axis)) * fp(normal->k[2])));
-    const IVP_Eval::Value y_times_x = fp.spill_double(fp(n[1]) * fp(point->k[0]));
-    const IVP_Eval::Value x_times_y = fp.spill_double(fp(n[0]) * fp(point->k[1]));
-    cross->k[0] = fp.store_float(fp(n[2]) * fp(point->k[1]) - fp(n[1]) * fp(point->k[2]));
-    cross->k[1] = fp.store_float(fp(n[0]) * fp(point->k[2]) - fp(n[2]) * fp(point->k[0]));
-    cross->k[2] = fp.store_float(y_times_x - x_times_y);
+    const IVP_Normal_Cross operation = {matrix, normal, point, second_core};
+    ivp_evaluate_floats<3>("contact normal", operation, cross->k);
 #else
     IVP_U_Float_Point n;
     matrix->inline_vimult3(normal, &n);
@@ -207,15 +240,26 @@ void IVP_Contact_Point::p_calc_friction_s_PP(const IVP_U_Point *pp0, const IVP_U
 static void contact_cross(IVP_U_Float_Point *out, const IVP_U_Float_Point *a, const IVP_U_Float_Point *b)
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_Eval fp;
-    IVP_Eval::Vector cross;
-    fp.cross(a->k, b->k, cross);
-    for (int i = 0; i < 3; ++i)
-        out->k[i] = fp.store_float(fp(cross[i]));
+    out->calc_cross_product(a, b);
 #else
     out->inline_calc_cross_product(a, b);
 #endif
 }
+
+#if IVP_ENABLE_X87_EMULATION
+struct IVP_Edge_Gap
+{
+    const float *perpendicular;
+    IVP_DOUBLE inverse;
+
+    template <class Eval>
+    void operator()(Eval &fp, IVP_DOUBLE *out) const
+    {
+        const typename Eval::Value square = fp.template square<0, 1, 2>(perpendicular);
+        *out = fp.store_double(fp.square_root(square) * fp(inverse));
+    }
+};
+#endif
 
 void IVP_Contact_Point::p_calc_friction_s_PK(const IVP_U_Point *pp, const IVP_Compact_Edge *K,
                                              IVP_Cache_Ledge_Point *m_cache_K, IVP_Impact_Solver_Long_Term *info, IVP_U_Float_Point *diff_contact_vec)
@@ -231,13 +275,18 @@ void IVP_Contact_Point::p_calc_friction_s_PK(const IVP_U_Point *pp, const IVP_Co
     vec1.subtract(&tp_next, &tp);
     vec2.subtract(pp, &tp);
     // Win32 accumulates both squared lengths before rounding to the scalar result.
-    IVP_Eval fp;
-    IVP_DOUBLE vec1_ql = fp.store_double(fp.quad_length(&vec1));
+    const IVP_DOUBLE vec1_ql = vec1.quad_length();
     IVP_DOUBLE i_len = (vec1_ql > P_DOUBLE_EPS) ? IVP_Inline_Math::isqrt_double(vec1_ql) : 0.0;
 
     IVP_U_Float_Point vert_12;
     contact_cross(&vert_12, &vec1, &vec2);
-    IVP_DOUBLE distance = fp.store_double(fp.real_length(&vert_12) * fp(i_len));
+#if IVP_ENABLE_X87_EMULATION
+    const IVP_Edge_Gap gap = {vert_12.k, i_len};
+    IVP_DOUBLE distance;
+    ivp_evaluate_stores<1>("edge gap", gap, &distance);
+#else
+    const IVP_DOUBLE distance = vert_12.real_length() * i_len;
+#endif
     last_gap_len = distance;
 
     if (distance * distance > P_DOUBLE_EPS)
@@ -282,15 +331,39 @@ void IVP_Contact_Point::p_calc_friction_s_PK(const IVP_U_Point *pp, const IVP_Co
 #endif
 }
 
+#if IVP_ENABLE_X87_EMULATION
+struct IVP_Contact_Fraction
+{
+    const IVP_U_Point *area, *first, *last, *point;
+
+    template <class Eval>
+    void operator()(Eval &fp, IVP_DOUBLE *out) const
+    {
+        const typename Eval::Value a = fp.template dot<2, 1, 0>(area->k, first->k);
+        const typename Eval::Value b = fp.template dot<2, 1, 0>(area->k, last->k);
+        const typename Eval::Value reciprocal = fp(1.0) / (a - b);
+        const typename Eval::Value x = fp.template dot<2, 1, 0>(area->k, point->k);
+        *out = fp.store_double((a - x) * reciprocal);
+    }
+};
+#endif
+
 static IVP_DOUBLE ivp_kk_contact_fraction(const IVP_U_Point *area, const IVP_U_Point *first,
     const IVP_U_Point *last, const IVP_U_Point *point)
 {
+#if IVP_ENABLE_X87_EMULATION
+    const IVP_Contact_Fraction fraction = {area, first, last, point};
+    IVP_DOUBLE result;
+    ivp_evaluate_with<1, IVP_Rounded_Eval>("edge contact fraction", fraction, &result);
+    return result;
+#else
     IVP_Eval fp;
     const IVP_Eval::Value a = fp.dot_product(area, first);
     const IVP_Eval::Value b = fp.dot_product(area, last);
     const IVP_Eval::Value reciprocal = fp(1.0) / (a - b);
     const IVP_Eval::Value x = fp.dot_product(area, point);
     return fp.store_double((a - x) * reciprocal);
+#endif
 }
 
 void IVP_Contact_Point::p_calc_friction_ss_KK(const IVP_Compact_Edge *K, const IVP_Compact_Edge *L,
@@ -523,13 +596,8 @@ void IVP_Contact_Point::recalc_friction_s_vals()
         {                                        // && !core0->pinned){ //@@CBPIN
 
             const IVP_U_Matrix *m_world_f_core = core0->get_m_world_f_core_PSI();
-            IVP_Eval fp;
-            IVP_Eval::Vector translated;
-            for (int axis = 0; axis < 3; ++axis)
-                translated[axis] = fp.store_extended(fp(info->contact_point_ws.k[axis]) - fp(m_world_f_core->vv.k[axis]));
-            // Preserve the contact projection's Y, Z, X accumulation order.
-            for (int axis = 0; axis < 3; ++axis)
-                info->contact_point_cs[0].k[axis] = fp.store_float(fp.project<true, 1, 2, 0>(m_world_f_core, translated, axis));
+            const IVP_Contact_Position position = {m_world_f_core, &info->contact_point_ws};
+            ivp_evaluate_floats<3>("contact position", position, info->contact_point_cs[0].k);
 
             // RVA 0x1F860 keeps the transformed normal's x component in x87;
             // y/z are float spills. Rounding x first cancels the small torque

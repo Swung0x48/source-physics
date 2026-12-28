@@ -9,9 +9,14 @@
 #include <ivu_matrix_macros.hxx>
 #include <ivu_float.hxx>
 #include <ivu_evaluation.hxx>
+#if IVP_X87_CERTIFICATES && (defined(__x86_64__) || defined(_M_X64)) && !defined(IVP_NO_DOUBLE)
+#define IVP_SPEED_LANES 1
+#include <ivu_x87_cross.hxx>
+#endif
 #include <ivu_memory.hxx>
 
 #include <ivp_core_macros.hxx>
+#include <ivp_virtual_mass.hxx>
 #include <ivp_sim_unit.hxx>
 #include <ivp_hull_manager.hxx>
 
@@ -56,37 +61,156 @@
 #define MAX_PLAUSIBLE_LEN 100000.0f // slower than meter/sec  //XXX 0 added by chris!
 
 #if IVP_ENABLE_X87_EMULATION
-static void ivp_core_cross_extended(IVP_Eval &fp, const IVP_U_Float_Point *first,
-    const IVP_U_Float_Point *second, IVP_Eval::Vector &cross)
+template <class Eval>
+static void ivp_core_cross_extended(Eval &fp, const IVP_U_Float_Point *first,
+    const IVP_U_Float_Point *second, typename Eval::Vector &cross)
 {
     fp.cross(first->k, second->k, cross);
     cross[2] = fp.store_extended(fp.spill_float(fp(cross[2])));
 }
 
-static void ivp_core_linear_impulse(IVP_Eval &fp,
+template <class Eval>
+static void ivp_core_linear_impulse(Eval &fp,
     const IVP_U_Float_Point *impulse, IVP_FLOAT inverse_mass,
     const IVP_U_Float_Point *previous, IVP_U_Float_Point *output)
 {
     IVP_FLOAT values[3];
     for (int axis = 0; axis < 3; ++axis)
     {
-        IVP_Eval::Value value = fp(impulse->k[axis]) * fp(inverse_mass);
+        typename Eval::Value value = fp(impulse->k[axis]) * fp(inverse_mass);
         if (previous) value = value + fp(previous->k[axis]);
         if (axis != 0) value = fp.spill_double(value);
         values[axis] = fp.store_float(value);
     }
     output->set(values[0], values[1], values[2]);
 }
+
+struct IVP_Angular_Impulse
+{
+    const IVP_U_Float_Point *point;
+    const IVP_U_Float_Point *impulse;
+    const IVP_U_Float_Point *inverse;
+
+    template <class Eval>
+    void operator()(Eval &fp, IVP_FLOAT *out) const
+    {
+        typename Eval::Vector cross;
+        ivp_core_cross_extended(fp, point, impulse, cross);
+        for (int axis = 0; axis < 3; ++axis)
+        {
+            typename Eval::Value scaled = fp(cross[axis]) * fp(inverse->k[axis]);
+            if (axis == 2) scaled = fp.spill_double(scaled);
+            out[axis] = fp.store_float(scaled);
+        }
+    }
+};
+
+struct IVP_World_Turn
+{
+    const IVP_U_Matrix *matrix;
+    const IVP_U_Float_Point *cross, *inverse, *previous;
+
+    template <class Eval>
+    void operator()(Eval &fp, IVP_FLOAT *out) const
+    {
+        for (int axis = 0; axis < 3; ++axis)
+        {
+            typename Eval::Value projected = fp.template project<true, 2, 1, 0>(matrix, cross->k, axis);
+            projected = axis == 2 ? fp.spill_double(projected) : fp.spill_float(projected);
+            projected = projected * fp(inverse->k[axis]);
+            if (axis != 2) projected = fp.spill_float(projected);
+            out[axis] = fp.store_float(projected + fp(previous->k[axis]));
+        }
+    }
+};
+
+struct IVP_Linear_Impulse
+{
+    const IVP_U_Float_Point *impulse;
+    IVP_FLOAT inverse_mass;
+    const IVP_U_Float_Point *previous;
+
+    template <class Eval>
+    void operator()(Eval &fp, IVP_FLOAT *out) const
+    {
+        IVP_U_Float_Point result;
+        ivp_core_linear_impulse(fp, impulse, inverse_mass, previous, &result);
+        for (int axis = 0; axis < 3; ++axis) out[axis] = result.k[axis];
+    }
+};
 #endif
 
-// get surface speed; take rotation speed and center speed as input
+#if IVP_SPEED_LANES
+namespace
+{
+static IVP_X87_LANES_OP void lanes_spill_float(IVP_X87_Lanes &hi, IVP_X87_Lanes &lo, IVP_X87_Lanes &error, IVP_X87_Lane_Mask spill, IVP_X87_Lane_Mask *decided)
+{
+    IVP_X87_Lane_Mask stored = _mm256_castsi256_pd(_mm256_set1_epi64x(-1));
+    const IVP_X87_Lanes narrow = _mm256_cvtps_pd(lanes_store_float(hi, lo, error, &stored));
+    *decided = _mm256_andnot_pd(_mm256_andnot_pd(stored, spill), *decided);
+    hi = lanes_select(spill, narrow, hi);
+    lo = _mm256_andnot_pd(spill, lo);
+    error = _mm256_andnot_pd(spill, error);
+}
+// IVP_Core::get_surface_speed_on_test: rows * (rotation x point) + center, z of the cross product and x and y of the
+// product with the matrix stored as floats
+static IVP_X87_ROW_FN bool ivp_x87_surface_speed_lanes(const double *const rows[3], const float *rotation, const float *point, const float *center, float *out)
+{
+    const __m256i third = _mm256_set_epi64x(0, -1, 0, 0), first_two = _mm256_set_epi64x(0, 0, -1, -1);
+    IVP_X87_Lanes column[3], lo, error, rest0, rest1;
+    lanes_columns(rows, column);
+    IVP_X87_Lane_Mask decided = lanes_and(lanes_and(lanes_loaded(column[0]), lanes_loaded(column[1])), lanes_loaded(column[2]));
+    const IVP_X87_Lanes spin = lanes_three(rotation), offset = lanes_three(point);
+    decided = lanes_and(decided, lanes_and(lanes_loaded(spin), lanes_loaded(offset)));
+    IVP_X87_Lanes speed = lanes_cross(spin, offset, &lo, &error);
+    lanes_spill_float(speed, lo, error, _mm256_castsi256_pd(third), &decided);
+    const IVP_X87_Lanes speed0 = _mm256_permute4x64_pd(speed, 0x00), speed1 = _mm256_permute4x64_pd(speed, 0x55), speed2 = _mm256_permute4x64_pd(speed, 0xaa),
+        product0 = lanes_mul(column[0], speed0), product1 = lanes_mul(column[1], speed1), product2 = lanes_mul(column[2], speed2);
+    const IVP_X87_Lanes part = lanes_two_sum(product2, product1, &rest1), size = lanes_add(lanes_add(lanes_abs(product0), lanes_abs(product1)), lanes_abs(product2));
+    IVP_X87_Lanes sum = lanes_two_sum(part, product0, &rest0),
+        low = lanes_add(lanes_add(lanes_add(lanes_fms(column[0], speed0, product0), lanes_mul(column[0], _mm256_permute4x64_pd(lo, 0x00))),
+                            lanes_add(lanes_fms(column[1], speed1, product1), lanes_mul(column[1], _mm256_permute4x64_pd(lo, 0x55)))),
+            lanes_add(lanes_fms(column[2], speed2, product2), lanes_add(rest0, rest1))),
+        bound = lanes_add(lanes_mul(size, lanes_all(3.03 / 18446744073709551616.0)),
+            lanes_mul(lanes_all(1.01), lanes_add(lanes_mul(lanes_abs(column[0]), _mm256_permute4x64_pd(error, 0x00)), lanes_mul(lanes_abs(column[1]), _mm256_permute4x64_pd(error, 0x55)))));
+    lanes_spill_float(sum, low, bound, _mm256_castsi256_pd(first_two), &decided);
+    sum = lanes_two_sum(sum, lanes_three(center), &rest0);
+    lanes_sum_rest(sum, rest0, low, bound);
+    return lanes_finish(out, sum, low, bound, decided);
+}
+}
+#endif
+
+// get surface speed from the rotation and center speeds
 void IVP_Core::get_surface_speed_on_test(const IVP_U_Float_Point *point_cs,
                                          const IVP_U_Float_Point *center_speed_ws,
                                          const IVP_U_Float_Point *rot_speed_cs,
                                          IVP_U_Float_Point *speed_out_ws) const
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_Eval fp;
+    const IVP_X87_Control control = IVP_X87_Control::current();
+#if IVP_SPEED_LANES
+    IVP_FLOAT candidate[3];
+    bool decided = false;
+    if (ivp_x87_can_certify(control) && IVP_X87_Control::has_lanes())
+    {
+        double axes[3][3];
+        for (int r = 0; r < 3; ++r)
+            for (int c = 0; c < 3; ++c)
+                axes[r][c] = m_world_f_core_last_psi.get_elem(r, c);
+        const double *rows[3] = {axes[0], axes[1], axes[2]};
+        decided = ivp_x87_surface_speed_lanes(rows, rot_speed_cs->k, point_cs->k, center_speed_ws->k, candidate);
+#if IVP_X87_CERTIFICATES != 2
+        if (decided)
+        {
+            speed_out_ws->set(candidate[0], candidate[1], candidate[2]);
+            return;
+        }
+#endif
+    }
+#endif
+    IVP_X87_Arithmetic model(control);
+    IVP_Eval::Borrowed fp(model);
     IVP_Eval::Vector cross;
     ivp_core_cross_extended(fp, rot_speed_cs, point_cs, cross);
     IVP_FLOAT world[3];
@@ -97,6 +221,9 @@ void IVP_Core::get_surface_speed_on_test(const IVP_U_Float_Point *point_cs,
         value = value + fp(center_speed_ws->k[axis]);
         if (axis == 2) value = fp.spill_double(value);
         world[axis] = fp.store_float(value);
+#if IVP_SPEED_LANES && IVP_X87_CERTIFICATES == 2
+        if (decided) ivp_x87_check_store("surface speed", candidate[axis], world[axis]);
+#endif
     }
     speed_out_ws->set(world[0], world[1], world[2]);
 #else
@@ -171,19 +298,7 @@ IVP_U_Float80 IVP_Core::calc_virt_mass_worst_case_extended(IVP_X87_Arithmetic &c
     const IVP_U_Float_Point *core_point) const
 {
     IVP_Eval::Borrowed fp(context);
-    const IVP_U_Float_Point *inverse = get_inv_rot_inertia();
-    const IVP_Eval::Value x = fp(core_point->k[0]), y = fp(core_point->k[1]), z = fp(core_point->k[2]);
-    const IVP_Eval::Value xx = fp.spill_float(x * x), yy = fp.spill_float(y * y), zz = z * z;
-
-    // X and Y spill before inertia scaling. All three products spill before comparison.
-    const IVP_Eval::Value sums[3] = { fp.spill_float(yy + zz), fp.spill_float(xx + zz), xx + yy };
-    IVP_Eval::Value maximum = fp.spill_float(sums[0] * fp(inverse->k[0]));
-    for (int axis = 1; axis < 3; ++axis)
-    {
-        const IVP_Eval::Value value = fp.spill_float(sums[axis] * fp(inverse->k[axis]));
-        if (value > maximum) maximum = value;
-    }
-    return fp.store_extended(fp(1.0) / (maximum + fp(pinned ? 1.0f : get_inv_mass())));
+    return fp.store_extended(ivp_virtual_mass(fp, this, core_point));
 }
 #endif
 
@@ -383,6 +498,19 @@ void IVP_Core::values_changed_recalc_redundants()
     // environment->sim_unit_mem->end_memory_transaction();
 }
 
+#if IVP_ENABLE_X87_EMULATION
+struct IVP_Impulse_Mass
+{
+    const float *velocity;
+
+    template <class Eval>
+    void operator()(Eval &fp, double *out) const
+    {
+        *out = fp.return_double(fp(1.0) / fp.square_root(fp.template square<0, 1, 2>(velocity)));
+    }
+};
+#endif
+
 IVP_DOUBLE IVP_Core::calc_correct_virt_mass(const IVP_U_Float_Point *core_point, const IVP_U_Float_Point *direction_core, const IVP_U_Float_Point *direction_world) const
 {
     if (!pinned) //@@CBPIN
@@ -392,8 +520,14 @@ IVP_DOUBLE IVP_Core::calc_correct_virt_mass(const IVP_U_Float_Point *core_point,
 
         IVP_U_Float_Point ret_world_speed;
         this->get_surface_speed_on_test(core_point, &ret_center_speed, &ret_rot_speed, &ret_world_speed);
-        IVP_Eval fp;
-        return fp.return_double(fp(1.0f) / fp.real_length(&ret_world_speed));
+#if IVP_ENABLE_X87_EMULATION
+        const IVP_Impulse_Mass mass = {ret_world_speed.k};
+        double result;
+        ivp_evaluate_stores<1>("impulse mass", mass, &result);
+        return result;
+#else
+        return 1.0f / ret_world_speed.real_length();
+#endif
     }
     else
     {
@@ -582,30 +716,66 @@ void IVP_Core::async_center_push_core_multiple_ws(const IVP_U_Float_Point *delta
     this->speed_change.add_multiple(delta_speed, factor * get_inv_mass());
 }
 
+#if IVP_ENABLE_X87_EMULATION
+struct IVP_Damping
+{
+    IVP_DOUBLE delta_time_;
+    const IVP_U_Float_Point *rotation_factor;
+    IVP_DOUBLE speed_factor;
+    const IVP_FLOAT *spin;
+    const IVP_FLOAT *velocity;
+
+    template <class Eval>
+    static bool below(Eval &fp, const typename Eval::Value &v, double limit) { return !(v >= fp(limit)); }
+    template <class Eval>
+    static typename Eval::Value exponential(Eval &fp, const typename Eval::Value &x) { return fp.exponential(-x); }
+#if IVP_X87_CERTIFICATES
+    static bool below(IVP_Float_Bounds &fp, IVP_Float_Bounds::Value v, double limit)
+    {
+        return fp.below(v, limit);
+    }
+    // below already declined the expression. Only the model evaluates exp.
+    static IVP_Float_Bounds::Value exponential(IVP_Float_Bounds &fp, IVP_Float_Bounds::Value) { return fp(0.0); }
+#endif
+
+    template <class Eval>
+    void operator()(Eval &fp, IVP_FLOAT *out) const
+    {
+        const typename Eval::Value dt = fp(delta_time_);
+        typename Eval::Value scaled[3] = {
+            fp(rotation_factor->k[0]) * dt, fp(rotation_factor->k[1]) * dt, fp(rotation_factor->k[2]) * dt
+        };
+        // Unordered comparisons take the linear path. Only Y and Z spill before damping.
+        const bool linear = below(fp, ivp_square3(scaled[2], scaled[1], scaled[0]), 0.5);
+        scaled[1] = fp.spill_float(scaled[1]);
+        scaled[2] = fp.spill_float(scaled[2]);
+        IVP_FLOAT factors[3];
+        for (int axis = 0; axis < 3; ++axis)
+            factors[axis] = fp.store_float(linear ? fp(1.0) - scaled[axis] : exponential(fp, scaled[axis]));
+        const typename Eval::Value translation = dt * fp(speed_factor);
+        const typename Eval::Value speed_scale = below(fp, translation, 0.25) ?
+            fp(1.0) - translation : exponential(fp, translation);
+        for (int axis = 0; axis < 3; ++axis)
+        {
+            typename Eval::Value angular = fp(factors[axis]) * fp(spin[axis]);
+            if (axis == 2) angular = fp.spill_double(angular);
+            out[axis] = fp.store_float(angular);
+            out[axis + 3] = fp.store_float(fp(velocity[axis]) * speed_scale);
+        }
+    }
+};
+#endif
+
 void IVP_Core::damp_object(IVP_DOUBLE delta_time_, const IVP_U_Float_Point *rotation_factor, IVP_DOUBLE speed_factor)
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_Eval fp;
-    const IVP_Eval::Value dt = fp(delta_time_);
-    IVP_Eval::Value scaled[3] = {
-        fp(rotation_factor->k[0]) * dt, fp(rotation_factor->k[1]) * dt, fp(rotation_factor->k[2]) * dt
-    };
-    // Unordered comparisons take the linear path. Only Y and Z spill before damping.
-    const bool linear = !(ivp_square3(scaled[2], scaled[1], scaled[0]) >= fp(0.5));
-    scaled[1] = fp.spill_float(scaled[1]);
-    scaled[2] = fp.spill_float(scaled[2]);
-    IVP_FLOAT factors[3];
-    for (int axis = 0; axis < 3; ++axis)
-        factors[axis] = fp.store_float(linear ? fp(1.0) - scaled[axis] : fp.exponential(-scaled[axis]));
-    const IVP_Eval::Value translation = dt * fp(speed_factor);
-    const IVP_Eval::Value speed_scale = translation >= fp(0.25) ?
-        fp.exponential(-translation) : fp(1.0) - translation;
+    const IVP_Damping operation = {delta_time_, rotation_factor, speed_factor, rot_speed.k, speed.k};
+    IVP_FLOAT values[6];
+    ivp_evaluate_floats<6>("core damping", operation, values);
     for (int axis = 0; axis < 3; ++axis)
     {
-        IVP_Eval::Value angular = fp(factors[axis]) * fp(rot_speed.k[axis]);
-        if (axis == 2) angular = fp.spill_double(angular);
-        rot_speed.k[axis] = fp.store_float(angular);
-        speed.k[axis] = fp.store_float(fp(speed.k[axis]) * speed_scale);
+        rot_speed.k[axis] = values[axis];
+        speed.k[axis] = values[axis + 3];
     }
 #else
     IVP_U_Float_Point rot;
@@ -715,21 +885,18 @@ void IVP_Core::async_push_core_ws(const IVP_U_Point *world_point,
                                   const IVP_U_Float_Point *impulse_in_world)
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_Eval fp;
+    const IVP_X87_Control control = IVP_X87_Control::current();
     const IVP_U_Matrix *matrix = get_m_world_f_core_PSI();
     IVP_U_Float_Point offset, cross;
     offset.subtract(world_point, matrix->get_position());
     cross.calc_cross_product(&offset, impulse_in_world);
-    const IVP_U_Float_Point *inverse = get_inv_rot_inertia();
-    for (int axis = 0; axis < 3; ++axis)
-    {
-        IVP_Eval::Value projected = fp.project<true, 2, 1, 0>(matrix, cross.k, axis);
-        projected = axis == 2 ? fp.spill_double(projected) : fp.spill_float(projected);
-        projected = projected * fp(inverse->k[axis]);
-        if (axis != 2) projected = fp.spill_float(projected);
-        rot_speed_change.k[axis] = fp.store_float(projected + fp(rot_speed_change.k[axis]));
-    }
-    ivp_core_linear_impulse(fp, impulse_in_world, get_inv_mass(), &speed_change, &speed_change);
+    const IVP_World_Turn rotation = {matrix, &cross, get_inv_rot_inertia(), &rot_speed_change};
+    float values[3];
+    ivp_evaluate_with<3, IVP_Float_Bounds>("world impulse", rotation, values, control);
+    rot_speed_change.set(values[0], values[1], values[2]);
+    const IVP_Linear_Impulse linear = {impulse_in_world, get_inv_mass(), &speed_change};
+    ivp_evaluate_with<3, IVP_Float_Bounds>("world translation", linear, values, control);
+    speed_change.set(values[0], values[1], values[2]);
 #else
 
     const IVP_U_Matrix *m_world_f_core = get_m_world_f_core_PSI();
@@ -772,17 +939,11 @@ void IVP_Core::test_push_core(const IVP_U_Float_Point *point_cs,
                               IVP_U_Float_Point *speed_out, IVP_U_Float_Point *rot_out) const
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_Eval fp;
-    IVP_Eval::Vector cross;
-    ivp_core_cross_extended(fp, point_cs, impulse_in_core, cross);
-    const IVP_U_Float_Point *inverse = get_inv_rot_inertia();
-    for (int axis = 0; axis < 3; ++axis)
-    {
-        IVP_Eval::Value scaled = fp(cross[axis]) * fp(inverse->k[axis]);
-        if (axis == 2) scaled = fp.spill_double(scaled);
-        rot_out->k[axis] = fp.store_float(scaled);
-    }
-    ivp_core_linear_impulse(fp, impulse_in_world, get_inv_mass(), 0, speed_out);
+    const IVP_X87_Control control = IVP_X87_Control::current();
+    const IVP_Angular_Impulse angular = {point_cs, impulse_in_core, get_inv_rot_inertia()};
+    ivp_evaluate_with<3, IVP_Float_Bounds>("angular impulse", angular, rot_out->k, control);
+    const IVP_Linear_Impulse linear = {impulse_in_world, get_inv_mass(), 0};
+    ivp_evaluate_with<3, IVP_Float_Bounds>("linear impulse", linear, speed_out->k, control);
 #else
     IVP_U_Float_Point distances_2d;
     distances_2d.inline_calc_cross_product(point_cs, impulse_in_core);
@@ -1263,27 +1424,46 @@ IVP_Core_Merged::IVP_Core_Merged(IVP_Core *core0, IVP_Core *core1) : IVP_Core(co
     nps.calc_next_PSI_matrix(&es, NULL);
 }
 
+#if IVP_ENABLE_X87_EMULATION
+struct IVP_Calm_Check
+{
+    const IVP_U_Point &pos;
+    const IVP_U_Float_Point &pos_ref;
+    const IVP_U_Quat &q;
+    const IVP_U_Float_Quat &q_ref;
+    IVP_FLOAT radius, trans_limit, rot_limit;
+
+    template <class Eval>
+    void operator()(Eval &fp, int *out) const
+    {
+        typename Eval::Vector delta;
+        for (int axis = 0; axis < 3; ++axis)
+            delta[axis] = fp.store_extended(fp(pos.k[axis]) - fp(pos_ref.k[axis]));
+        const typename Eval::Value qdist = fp.template square<0, 1, 2>(delta);
+        const typename Eval::Value trans_sq = fp(trans_limit) * fp(trans_limit);
+        if (qdist > trans_sq)
+            { *out = 1; return; }
+
+        const typename Eval::Value cosom2 = fp(q.x) * fp(q_ref.x) + fp(q.y) * fp(q_ref.y) +
+                                       fp(q.z) * fp(q_ref.z) + fp(q.w) * fp(q_ref.w);
+        const typename Eval::Value qsin2 = fp(1.0) - cosom2 * cosom2;
+        const typename Eval::Value qrot_sum = qsin2 + qsin2;
+        const typename Eval::Value rad = fp(radius);
+        const typename Eval::Value rot_sq = fp(rot_limit) * fp(rot_limit);
+        *out = (qrot_sum * rad) * rad > rot_sq;
+    }
+};
+#endif
+
 static bool calm_reference_exceeded(const IVP_U_Point &pos, const IVP_U_Float_Point &pos_ref,
                                     const IVP_U_Quat &q, const IVP_U_Float_Quat &q_ref,
                                     IVP_FLOAT radius, IVP_FLOAT trans_limit, IVP_FLOAT rot_limit)
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_Eval fp;
-    IVP_Eval::Vector delta;
-    for (int axis = 0; axis < 3; ++axis)
-        delta[axis] = fp.store_extended(fp(pos.k[axis]) - fp(pos_ref.k[axis]));
-    const IVP_Eval::Value qdist = fp.square<0, 1, 2>(delta);
-    const IVP_Eval::Value trans_sq = fp(trans_limit) * fp(trans_limit);
-    if (qdist > trans_sq)
-        return true;
-
-    const IVP_Eval::Value cosom2 = fp(q.x) * fp(q_ref.x) + fp(q.y) * fp(q_ref.y) +
-                                   fp(q.z) * fp(q_ref.z) + fp(q.w) * fp(q_ref.w);
-    const IVP_Eval::Value qsin2 = fp(1.0) - cosom2 * cosom2;
-    const IVP_Eval::Value qrot_sum = qsin2 + qsin2;
-    const IVP_Eval::Value rad = fp(radius);
-    const IVP_Eval::Value rot_sq = fp(rot_limit) * fp(rot_limit);
-    return (qrot_sum * rad) * rad > rot_sq;
+    const IVP_Calm_Check check = {pos, pos_ref, q, q_ref, radius, trans_limit, rot_limit};
+    int exceeded;
+    ivp_evaluate_stores<1>("calm thresholds", check, &exceeded);
+    return exceeded != 0;
 #else
     if (pos.quad_distance_to(&pos_ref) > trans_limit * trans_limit)
         return true;

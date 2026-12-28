@@ -47,7 +47,9 @@ public:
 
     // setup
     static inline IVP_DOUBLE calc_desired_gap_speed(IVP_DOUBLE closing_speed, IVP_DOUBLE gap_diff, IVP_FLOAT speedup_factor);
-    static inline IVP_Eval::Value calc_desired_gap_speed(IVP_Eval &fp, const IVP_Eval::Value &closing_speed, const IVP_Eval::Value &gap_diff, IVP_FLOAT speedup_factor);
+    template <class Eval>
+    static inline typename Eval::Value calc_desired_gap_speed(Eval &fp, const typename Eval::Value &closing_speed,
+                                                              const typename Eval::Value &gap_diff, IVP_FLOAT speedup_factor);
     void setup_coords_mindists(IVP_Friction_System *fs);
     inline void calc_distance_matrix_column(int current_contact_point_index, IVP_Core *core_to_test, IVP_Friction_Info_For_Core *fr_info, IVP_U_Float_Point *rotation_vec, IVP_U_Float_Point *translation_vec, bool spill_rotation_dot = false);
     int calc_solver_PSI(IVP_Friction_System *fs, int *original_pos_of_active);
@@ -110,6 +112,22 @@ void IVP_Friction_Solver::apply_impulse(const IVP_Impact_Solver_Long_Term *info,
     }
 }
 
+struct IVP_Delayed_Turn
+{
+    const float *before, *inertia;
+    float normal_x, scale_x;
+    IVP_DOUBLE impulse;
+
+    template <class Eval>
+    void operator()(Eval &fp, float *out) const
+    {
+        const typename Eval::Value x = fp(normal_x) * fp(scale_x);
+        out[0] = fp.store_float(fp(before[0]) + x * fp(impulse));
+        for (int j = 1; j < 3; ++j)
+            out[j] = fp.store_float(fp(before[j]) + fp(inertia[j]) * fp(impulse));
+    }
+};
+
 void IVP_Friction_Solver::async_apply_impulse(const IVP_Impact_Solver_Long_Term *info, IVP_DOUBLE impulse)
 {
     IVP_Core *c0;
@@ -127,11 +145,11 @@ void IVP_Friction_Solver::async_apply_impulse(const IVP_Impact_Solver_Long_Term 
         IVP_U_Float_Point hp;
         hp.set_pairwise_mult(&info->contact_cross_nomal_cs[1], c1->get_inv_rot_inertia());
         // RVA 0x364C0 retains the second core's X inertia product in x87.
-        IVP_Eval fp;
-        const IVP_Eval::Value x = fp(info->contact_cross_nomal_cs[1].k[0]) * fp(c1->get_inv_rot_inertia()->k[0]);
-        c1->rot_speed_change.k[0] = fp.store_float(fp(c1->rot_speed_change.k[0]) + x * fp(impulse));
-        c1->rot_speed_change.k[1] = fp.store_float(fp(c1->rot_speed_change.k[1]) + fp(hp.k[1]) * fp(impulse));
-        c1->rot_speed_change.k[2] = fp.store_float(fp(c1->rot_speed_change.k[2]) + fp(hp.k[2]) * fp(impulse));
+        const IVP_Delayed_Turn turn = {c1->rot_speed_change.k, hp.k,
+            info->contact_cross_nomal_cs[1].k[0], c1->get_inv_rot_inertia()->k[0], impulse};
+        float changed[3];
+        ivp_evaluate_floats<3>("delayed turn", turn, changed);
+        for (int j = 0; j < 3; ++j) c1->rot_speed_change.k[j] = changed[j];
         c1->speed_change.add_multiple(&info->surf_normal, impulse * c1->get_inv_mass());
     }
 }
@@ -158,14 +176,31 @@ IVP_DOUBLE IVP_Friction_Solver::calc_desired_gap_speed(IVP_DOUBLE closing_speed,
     return gap_diff * use_delay + closing_speed;
 };
 
-inline IVP_Eval::Value IVP_Friction_Solver::calc_desired_gap_speed(IVP_Eval &fp, const IVP_Eval::Value &closing_speed, const IVP_Eval::Value &gap_diff, IVP_FLOAT speedup_factor)
+template <class Eval>
+inline typename Eval::Value IVP_Friction_Solver::calc_desired_gap_speed(Eval &fp, const typename Eval::Value &closing_speed,
+                                                                       const typename Eval::Value &gap_diff, IVP_FLOAT speedup_factor)
 {
-    IVP_Eval::Value use_delay = fp(speedup_factor);
+    typename Eval::Value use_delay = fp(speedup_factor);
     if (gap_diff < fp(0.0))
     {
         use_delay = use_delay * fp(IVP_DESCENDING_SPEEDUP);
     }
     return gap_diff * use_delay + closing_speed;
+};
+
+struct IVP_Static_Impulse
+{
+    const IVP_Impact_Solver_Long_Term *info;
+    IVP_FLOAT desired, actual, speedup;
+
+    template <class Eval>
+    void operator()(Eval &fp, IVP_DOUBLE *out) const
+    {
+        const typename Eval::Value closing = info->get_closing_speed(fp);
+        const typename Eval::Value gap = fp(desired) - fp(actual);
+        const typename Eval::Value change = IVP_Friction_Solver::calc_desired_gap_speed(fp, closing, gap, speedup);
+        *out = fp.store_double(change * fp(info->virtual_mass));
+    }
 };
 
 #endif // IVP_FRICTION_SOLVER_INCLUDED

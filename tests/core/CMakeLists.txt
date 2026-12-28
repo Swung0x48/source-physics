@@ -60,7 +60,9 @@ set_target_properties(ivp_legacy_defects_test PROPERTIES
 foreach(defect
     time_event
     contact_projection
+    contact_speed
     edge_ascent
+    surface_speed
     triangle_normal
     movement_check_seed
     hull_check_budget

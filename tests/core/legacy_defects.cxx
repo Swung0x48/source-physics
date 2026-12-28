@@ -7,6 +7,7 @@
 #include <ivp_mindist_event.hxx>
 #include <ivp_edge_ascent.hxx>
 #include <ivp_range_manager.hxx>
+#include <ivp_contact_speed.hxx>
 #include <ivp_mindist_minimize.hxx>
 #include <ivp_ball.hxx>
 #include <ivp_clustering_longrange.hxx>
@@ -98,6 +99,56 @@ public:
     }
 };
 
+static int test_contact_speed()
+{
+#if IVP_ENABLE_X87_EMULATION
+    {
+        IVP_FPU_Precision_Scope precision(64);
+        IVP_U_Float_Point normal, a, b;
+        normal.set(1, 0, 0);
+        a.set(1, 1, 1);
+        b.set(3, 1, 1);
+        IVP_Eased_Pair pair = {normal, a, b, 1, 0.5};
+        float change[6];
+        ivp_evaluate_floats<6>("tangent pair", pair, change);
+        CHECK(change[0] == 0.5f && change[3] == -0.5f && change[5] == 0);
+        IVP_Delayed_Turn turn = {a.k, b.k, 2, 4, -0.5};
+        ivp_evaluate_floats<3>("delayed turn", turn, change);
+        CHECK(change[0] == -3 && change[1] == 0.5f && change[2] == 0.5f);
+    }
+#endif
+#if IVP_ENABLE_X87_EMULATION && !defined(IVP_NO_DOUBLE)
+    {
+        IVP_FPU_Precision_Scope precision(64);
+        const float span[] = {3, 4}, velocity[] = {0, 0};
+        IVP_Tangential_Impulse solve = {span, velocity, 1, 1, 0, 1, 2.5};
+        IVP_Tangential_Impulse::Result result;
+        ivp_evaluate_stores<1>("tangent limit", solve, &result);
+        CHECK(result.square == 25 && result.x == 1.5f && result.y == 2.0f);
+        solve.m01 = 1;
+        ivp_evaluate_stores<1>("singular tangent", solve, &result);
+        CHECK(result.square < 0);
+    }
+#endif
+#if IVP_ENABLE_X87_EMULATION
+    IVP_FPU_Precision_Scope precision(64);
+    const IVP_X87_Control control = IVP_X87_Control::current();
+    IVP_U_Float_Point spin, arm, speed, normal;
+    const float tiny = 1.0f / (1u << 27) / (1u << 28);
+    spin.set(tiny, 0, 1);
+    arm.set(1, 0, 1);
+    speed.set(0, 0, -1);
+    normal.set(0, 0, 1);
+    IVP_Contact_Speed change = {&spin, &arm, &speed, &normal, true};
+    CHECK(change.update(control, IVP_Contact_Speed::INITIAL, 0) == 0);
+    change.spill_rotation = false;
+    CHECK(change.update(control, IVP_Contact_Speed::INITIAL, 0) == tiny);
+    CHECK(change.update(control, IVP_Contact_Speed::ADD, tiny) == 2 * tiny);
+    CHECK(change.update(control, IVP_Contact_Speed::SUBTRACT, tiny) == 0);
+#endif
+    return 0;
+}
+
 static int test_edge_ascent()
 {
 #if IVP_ENABLE_X87_EMULATION
@@ -159,6 +210,50 @@ static int test_edge_ascent()
         CHECK(edge.better(fp, stored, enabled) == (i > 257));
     }
 #endif
+    return 0;
+}
+
+static int test_surface_speed()
+{
+    IVP_Material_Simple material(0.5, 0.0);
+    IVP_Environment *environment = make_environment("surface-speed");
+    IVP_Ball *ball = make_ball(environment, &material, 0, 0, 0, IVP_TRUE);
+    IVP_Core *core = ball->get_core();
+    IVP_U_Float_Point point, spin, center;
+    IVP_FPU_Precision_Scope precision(64);
+    IVP_Ball *other = make_ball(environment, &material, 5, 0, 0, IVP_TRUE);
+    IVP_DOUBLE first, second;
+    environment->get_range_manager()->get_coll_range_intra_objects(ball, other, &first, &second);
+    CHECK(first > 0 && second > first);
+    CHECK(fabs(first + second - environment->get_range_manager()->look_ahead_min_distance_intra) < 1e-5);
+    point.set(1, 2, 3);
+    spin.set(-1, 4, 2);
+    center.set(0, 1, 2);
+    core->get_surface_speed_on_test(&point, &center, &spin, &point);
+    CHECK(point.k[0] == 8 && point.k[1] == 6 && point.k[2] == -4);
+    point.set(1, 2, 3);
+    IVP_U_Float_Point linear, angular;
+    core->test_push_core(&point, &spin, &spin, &linear, &angular);
+    CHECK(linear.k[0] == -core->get_inv_mass());
+    CHECK(angular.k[0] == -8 * core->get_inv_rot_inertia()->k[0]);
+    CHECK(angular.k[2] == 6 * core->get_inv_rot_inertia()->k[2]);
+    core->test_push_core(&point, &spin, &spin, &spin, &point);
+    for (int i = 0; i < 3; ++i)
+        CHECK(spin.k[i] == linear.k[i] && point.k[i] == angular.k[i]);
+    IVP_U_Point center_of_mass(0, 0, 0);
+    IVP_U_Float_Point force;
+    force.set(1, 0, 0);
+    core->speed_change.set_to_zero();
+    core->rot_speed_change.set_to_zero();
+    core->async_push_core_ws(&center_of_mass, &force);
+    CHECK(core->speed_change.k[0] == core->get_inv_mass());
+    CHECK(core->rot_speed_change.quad_length() == 0);
+    IVP_U_Float_Point zero, axis;
+    zero.set_to_zero();
+    axis.set(1, 0, 0);
+    CHECK(core->calc_correct_virt_mass(&zero, &axis, &axis) == 1);
+    CHECK(core->calc_virt_mass_worst_case(&zero) == 1);
+    delete environment;
     return 0;
 }
 
@@ -769,6 +864,18 @@ static int test_collision_speed()
     environment->simulate_dtime(0.02);
     // Rounding the squared speed before the root delays or advances queued impacts.
     CHECK(core->current_speed == 0.33585897088050842f);
+#if IVP_ENABLE_X87_EMULATION && !defined(IVP_NO_DOUBLE)
+    IVP_FPU_Precision_Scope precision(64);
+    IVP_Core *other = make_ball(environment, &material, 3, 0, 0, IVP_FALSE)->get_core();
+    core->current_speed = 1;
+    other->current_speed = 0;
+    core->max_surface_rot_speed = 1.0f / (1u << 24);
+    other->max_surface_rot_speed = 1.0f / (1u << 24);
+    IVP_Mindist_Event_Solver solver;
+    solver.calculate_speed_bounds(core, other);
+    CHECK(solver.sum_max_surface_rot_speed == 1.0 / (1u << 23));
+    CHECK(solver.worst_case_speed == 1.0 + 1.0 / (1u << 23));
+#endif
     delete environment;
     return 0;
 }
@@ -795,6 +902,15 @@ static int test_gyroscopic_step()
 
 static int test_slow_damping()
 {
+#if IVP_ENABLE_X87_EMULATION
+    {
+        IVP_FPU_Precision_Scope precision(64);
+        const IVP_Damped_Energy damping = {1.0 + 1.0 / (1u << 27), 1.0f};
+        IVP_Damped_Energy::Result result;
+        ivp_evaluate_stores<1>("energy cache", damping, &result);
+        CHECK(result.positive && result.cached == 1 && result.amount > result.cached);
+    }
+#endif
     IVP_Environment *environment = make_environment("slow-damping-test");
     IVP_Material_Simple material(0.5, 0.0);
     IVP_Core *core = make_ball(environment, &material, 0.0, 0.0, 0.0, IVP_FALSE)->get_core();
@@ -895,6 +1011,15 @@ static int test_friction_pressure()
         result[1] = 1;
         desired[0] = 0;
         CHECK(matrix.matrix_check_unequation_line(0) == IVP_FAULT);
+        row[0] = 4;
+        row[1] = -2;
+        row[2] = -2;
+        row[3] = 1;
+        desired[0] = 8;
+        desired[1] = -2;
+        solver.normize_constraint_equ();
+        CHECK(solver.correct_x_factor == 2 && row[1] == -0.5);
+        CHECK(desired[0] == 1 && desired[1] == -0.25);
 
         IVP_FLOAT impulse = 0.75f, tension = 0.4f;
         const volatile IVP_FLOAT residual = solver.do_penalty_step(&impulse, &tension, 0.41f, 0.87f);
@@ -909,6 +1034,10 @@ static int test_friction_pressure()
         info.virtual_mass = 1.8999999761581421f;
         const IVP_FLOAT desired_gap = 0.019999999552965164f;
         const IVP_FLOAT gap_len = 0.019999980926513672f;
+        const IVP_Static_Impulse single = {&info, desired_gap, gap_len, 1.0f};
+        IVP_DOUBLE stored;
+        ivp_evaluate_stores<1>("static friction", single, &stored);
+        CHECK(stored == 0.57575842275679978);
         {
             IVP_Eval fp;
             const IVP_Eval::Value cs = info.get_closing_speed(fp);
@@ -1028,8 +1157,15 @@ static int test_contact_reaction()
     CHECK(matrix.get_elem(0, 0) == 1.78125);
     CHECK(matrix.get_elem(0, 1) == -1.25);
     CHECK(matrix.get_elem(1, 1) == 3.65625);
+    reaction.init_reaction_solver_translation_ws(core, core, point, &y, 0, 0);
+    CHECK(matrix.get_elem(0, 0) == 7.3125);
+    reaction.init_reaction_solver_translation_ws(core, 0, point, &y, &x, 0);
+    CHECK(matrix.get_elem(1, 1) == 1.78125);
+    CHECK(matrix.get_elem(0, 1) == -1.25);
     delete environment;
 
+    CHECK(IVP_Mutual_Energizer::calc_energy_potential(-4, 1, 1, 1, 1) == 4);
+    CHECK(IVP_Mutual_Energizer::calc_energy_potential(0, 1, 2, 1, 0.5) == 0);
     CHECK(IVP_Mutual_Energizer::calc_energy_potential(3, 1, 2, 1, 0.5) == 3);
 #if IVP_ENABLE_X87_EMULATION && !defined(IVP_NO_DOUBLE)
     IVP_FPU_Precision_Scope precision(64);
@@ -1077,6 +1213,10 @@ static int test_virtual_mass()
     const IVP_FLOAT masses[4] = {2, 3, 4, 5};
     offset.set(1, 2, 3);
     CHECK(ivp_contact_inverse_mass(&offset, masses, 0.5f) == 55.5f);
+    // Preserve the previous contact's contribution through cancellation.
+    offset.set(1, 0, 0);
+    const float edge_masses[4] = {1, 0, 0, 1.0f / (1u << 25)};
+    CHECK(ivp_contact_inverse_mass(&offset, edge_masses, -1) == edge_masses[3]);
     Test_Penetration_Manager custom;
     CHECK(fp.store_float(custom.get_push_speed_penetration_extended(fp, ball, 0)) == 0.375f);
 #endif
@@ -1395,7 +1535,9 @@ int main(int argc, char **argv)
         return 2;
     }
     if (std::strcmp(argv[1], "contact_projection") == 0) return Projection_Test::run();
+    if (std::strcmp(argv[1], "contact_speed") == 0) return test_contact_speed();
     if (std::strcmp(argv[1], "edge_ascent") == 0) return test_edge_ascent();
+    if (std::strcmp(argv[1], "surface_speed") == 0) return test_surface_speed();
     if (std::strcmp(argv[1], "triangle_normal") == 0) return test_triangle_normal();
     if (std::strcmp(argv[1], "movement_check_seed") == 0) return test_movement_check_seed();
     if (std::strcmp(argv[1], "time_event") == 0) return test_time_event();

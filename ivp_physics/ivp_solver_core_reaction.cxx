@@ -5,18 +5,100 @@
 // IVP_EXPORT_PRIVATE
 
 #if IVP_ENABLE_X87_EMULATION
-static IVP_Eval::Value ivp_translation_cross(IVP_Eval &fp, const IVP_U_Matrix *matrix,
+template <class Eval>
+static typename Eval::Value ivp_translation_cross(Eval &fp, const IVP_U_Matrix *matrix,
     const IVP_U_Float_Point &point, const IVP_U_Float_Point *direction, IVP_U_Point_4 *output)
 {
-    IVP_Eval::Vector cross;
+    typename Eval::Vector cross;
     fp.cross(point.k, direction->k, cross);
     cross[2] = fp.store_extended(fp.spill_float(fp(cross[2])));
-    const IVP_Eval::Value x = fp.project<true, 2, 1, 0>(matrix, cross, 0);
-    const IVP_Eval::Value y = fp.project<true, 2, 1, 0>(matrix, cross, 1);
-    const IVP_Eval::Value z = fp.project<true, 2, 1, 0>(matrix, cross, 2);
+    const typename Eval::Value x = fp.template project<true, 2, 1, 0>(matrix, cross, 0);
+    const typename Eval::Value y = fp.template project<true, 2, 1, 0>(matrix, cross, 1);
+    const typename Eval::Value z = fp.template project<true, 2, 1, 0>(matrix, cross, 2);
     output->set(fp.store_float(x), fp.store_float(y), fp.store_float(z));
     return z;
 }
+
+// The second direction has no user for the unrounded Z component.
+// Use its three float outputs as the boundary for the certificate.
+struct IVP_Secondary_Arm
+{
+    const IVP_U_Matrix *matrix;
+    const IVP_U_Float_Point &point;
+    const IVP_U_Float_Point *direction;
+
+    template <class Eval>
+    void operator()(Eval &fp, IVP_FLOAT *out) const
+    {
+        IVP_U_Point_4 arm;
+        ivp_translation_cross(fp, matrix, point, direction, &arm);
+        for (int axis = 0; axis < 3; ++axis) out[axis] = arm.k[axis];
+    }
+};
+
+struct IVP_Translation_Arm
+{
+    const IVP_U_Matrix *matrix;
+    const IVP_U_Float_Point &point;
+    const IVP_U_Float_Point *direction;
+    const IVP_U_Point_4 *im;
+    IVP_DOUBLE previous;
+
+    template <class Eval>
+    IVP_DOUBLE evaluate(Eval &fp, IVP_U_Point_4 &cross, IVP_U_Point_4 &scaled) const
+    {
+        const typename Eval::Value raw_z = ivp_translation_cross(fp, matrix, point, direction, &cross);
+        cross.hesse_val = 1.0f;
+        scaled.set_line_wise_mult4(&cross, im);
+
+        // Retain the transformed Z through the inverse inertia multiply.
+        const typename Eval::Value inertia_z = raw_z * fp(im->k[2]);
+        scaled.k[2] = fp.store_float(inertia_z);
+        const typename Eval::Value y = fp(cross.k[1]);
+        const typename Eval::Value diagonal = y * fp(im->k[1]) * y + fp(im->hesse_val)
+            + inertia_z * fp(cross.k[2])
+            + fp(cross.k[0]) * fp(scaled.k[0]);
+        return fp.store_double(diagonal + fp(previous));
+    }
+
+    IVP_DOUBLE diagonal(const IVP_X87_Control &control, IVP_U_Point_4 &cross, IVP_U_Point_4 &scaled) const
+    {
+#if IVP_X87_CERTIFICATES
+        if (ivp_x87_can_certify(control))
+        {
+            IVP_Certified_Eval fast;
+            IVP_U_Point_4 arm, product;
+            double result = evaluate(fast, arm, product);
+            bool known = fast.decided();
+            if (!known)
+            {
+                IVP_Rounded_Eval retry;
+                result = evaluate(retry, arm, product);
+                known = retry.decided();
+            }
+            if (known)
+            {
+#if IVP_X87_CERTIFICATES == 2
+                IVP_X87_Arithmetic model(control);
+                IVP_Eval::Borrowed check(model);
+                ivp_x87_check_store("reaction diagonal", result, evaluate(check, cross, scaled));
+                for (int i = 0; i < 3; ++i)
+                {
+                    ivp_x87_check_store("reaction arm", arm.k[i], cross.k[i]);
+                    ivp_x87_check_store("weighted reaction", product.k[i], scaled.k[i]);
+                }
+#endif
+                cross = arm;
+                scaled = product;
+                return result;
+            }
+        }
+#endif
+        IVP_X87_Arithmetic model(control);
+        IVP_Eval::Borrowed fp(model);
+        return evaluate(fp, cross, scaled);
+    }
+};
 #else
 // RVA 0x33560 keeps cross_ws.x/y wide until the inverse rotation; z spills
 // to float. Return the last transformed component before its float store.
@@ -46,25 +128,15 @@ void IVP_Solver_Core_Reaction::init_trans_ws(const IVP_U_Point *pos_ws, IVP_Core
 
     const IVP_U_Point_4 *im = core->get_inv_masses();
 #if IVP_ENABLE_X87_EMULATION
-    IVP_Eval fp;
+    const IVP_X87_Control control = IVP_X87_Control::current();
 #endif
 
     // direction_ws[0]
     {
 #if IVP_ENABLE_X87_EMULATION
-        const IVP_Eval::Value raw_z = ivp_translation_cross(fp, m_world_f_core, pos_rel_core,
-            direction_ws[0], &cross_direction_position_cs[0]);
-        cross_direction_position_cs[0].hesse_val = 1.0f;
-        cr_mult_inv[0].set_line_wise_mult4(&cross_direction_position_cs[0], im);
-
-        // Retain the transformed Z through the inverse inertia multiply.
-        const IVP_Eval::Value inertia_z = raw_z * fp(im->k[2]);
-        cr_mult_inv[0].k[2] = fp.store_float(inertia_z);
-        const IVP_Eval::Value y = fp(cross_direction_position_cs[0].k[1]);
-        const IVP_Eval::Value diagonal = y * fp(im->k[1]) * y + fp(im->hesse_val)
-            + inertia_z * fp(cross_direction_position_cs[0].k[2])
-            + fp(cross_direction_position_cs[0].k[0]) * fp(cr_mult_inv[0].k[0]);
-        const IVP_DOUBLE val = fp.store_double(diagonal + fp(m_velocity_ds_f_impulse_ds.get_elem(0, 0)));
+        const IVP_Translation_Arm arm = {m_world_f_core, pos_rel_core, direction_ws[0], im,
+                                         m_velocity_ds_f_impulse_ds.get_elem(0, 0)};
+        const IVP_DOUBLE val = arm.diagonal(control, cross_direction_position_cs[0], cr_mult_inv[0]);
 #else
         const IVP_DOUBLE raw_z=ivp_translation_cross(m_world_f_core,pos_rel_core,direction_ws[0],&cross_direction_position_cs[0]);
         cross_direction_position_cs[0].hesse_val = 1.0f;
@@ -88,7 +160,8 @@ void IVP_Solver_Core_Reaction::init_trans_ws(const IVP_U_Point *pos_ws, IVP_Core
     if (direction_ws[1])
     {
 #if IVP_ENABLE_X87_EMULATION
-        ivp_translation_cross(fp, m_world_f_core, pos_rel_core, direction_ws[1], &cross_direction_position_cs[1]);
+        const IVP_Secondary_Arm arm = {m_world_f_core, pos_rel_core, direction_ws[1]};
+        ivp_evaluate_with<3, IVP_Float_Bounds>("second arm", arm, cross_direction_position_cs[1].k, control);
 #else
         ivp_translation_cross(m_world_f_core, pos_rel_core, direction_ws[1], &cross_direction_position_cs[1]);
 #endif

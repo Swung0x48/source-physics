@@ -250,6 +250,24 @@ void IVP_Impact_Solver::undo_push()
 
 // push_dir_norm: normized push pointer, points to first core
 // rescue push gives rotation free pushes when needed, to assure that objects are moving away from from each other
+struct IVP_Rescue_Speed
+{
+    const IVP_U_Float_Point &first, &last, &direction;
+    IVP_FLOAT target;
+    bool panic;
+
+    template <class Eval>
+    void operator()(Eval &fp, IVP_DOUBLE *out) const
+    {
+        typename Eval::Value speed =
+            (fp(last.k[2]) - fp(first.k[2])) * fp(direction.k[2])
+            + (fp(last.k[1]) - fp(first.k[1])) * fp(direction.k[1])
+            + (fp(last.k[0]) - fp(first.k[0])) * fp(direction.k[0]);
+        if (panic && speed > fp(0.0)) speed = fp(0.0);
+        *out = fp.store_double(fp(target) - speed);
+    }
+};
+
 void IVP_Impact_Solver::do_rescue_push(IVP_U_Float_Point *push_dir_norm, IVP_BOOL panic_mode)
 {
 	// printf("rescuepush\n\n");
@@ -278,14 +296,15 @@ void IVP_Impact_Solver::do_rescue_push(IVP_U_Float_Point *push_dir_norm, IVP_BOO
 	translation.set(&trans_speed[1]);
 	core[1]->get_surface_speed_on_test(obj_point[1], &translation, &rotation, &world_speed1);
 
+    const IVP_Rescue_Speed rescue = {world_speed0, world_speed1, diff_vec_world,
+                                     rescue_speed_impact_solver, panic_mode == IVP_TRUE};
+    IVP_DOUBLE desired_velo_change;
+#if IVP_ENABLE_X87_EMULATION
+    ivp_evaluate_stores<1>("rescue speed", rescue, &desired_velo_change);
+#else
     IVP_Eval fp;
-    IVP_Eval::Value velocity =
-        (fp(world_speed1.k[2]) - fp(world_speed0.k[2])) * fp(diff_vec_world.k[2])
-        + (fp(world_speed1.k[1]) - fp(world_speed0.k[1])) * fp(diff_vec_world.k[1])
-        + (fp(world_speed1.k[0]) - fp(world_speed0.k[0])) * fp(diff_vec_world.k[0]);
-    if (panic_mode == IVP_TRUE && velocity > fp(0.0))
-        velocity = fp(0.0);
-    IVP_DOUBLE desired_velo_change = fp.store_double(fp(rescue_speed_impact_solver) - velocity);
+    rescue(fp, &desired_velo_change);
+#endif
 
 	if (desired_velo_change < 0.0f)
 	{
@@ -420,6 +439,22 @@ void IVP_Impact_Solver::do_push_on_core(IVP_U_Float_Point *push_vec_world, int n
 
 // first_push and second_push are pointers to cores that are pushed instantly (if not set to NULL)
 // when allow_delaying is TRUE, one core may rest untouched and is changed in next PSI
+#if IVP_ENABLE_X87_EMULATION
+struct IVP_Impact_Conservation
+{
+    int pushes;
+    IVP_FLOAT retained;
+
+    template <class Eval>
+    void operator()(Eval &fp, IVP_DOUBLE *out) const
+    {
+        const typename Eval::Value one = fp(1.0f);
+        const typename Eval::Value steps = fp(pushes) * fp(IVP_INV_HALF_CONSERVATION_STEPS) + one;
+        *out = fp.store_double(one - (one / steps) * (one - fp(retained)));
+    }
+};
+#endif
+
 void IVP_Impact_Solver::do_impact(IVP_Core *pushed_cores[2], IVP_BOOL allow_delaying, int pushes_while_system, IVP_FLOAT rescue_speed_addon)
 {
 	// impact of surface (obj0) and point (obj1)
@@ -438,12 +473,10 @@ void IVP_Impact_Solver::do_impact(IVP_Core *pushed_cores[2], IVP_BOOL allow_dela
 	}
 
 #if IVP_ENABLE_X87_EMULATION
-    // Win32 keeps the energy loss extended until the final subtraction.
-    IVP_Eval fp;
-    const IVP_Eval::Value one = fp(1.0f);
-    const IVP_Eval::Value steps = (fp(pushes_while_system) * fp(IVP_INV_HALF_CONSERVATION_STEPS)) + one;
-    const IVP_Eval::Value loss = one - fp(percent_energy_conservation);
-    used_conservation = fp.store_double(one - (one / steps) * loss);
+    const IVP_Impact_Conservation conservation = {pushes_while_system, percent_energy_conservation};
+    IVP_DOUBLE retained;
+    ivp_evaluate_stores<1>("impact conservation", conservation, &retained);
+    used_conservation = retained;
 #else
 	used_conservation = 1.0f - (1.0f / (pushes_while_system * IVP_INV_HALF_CONSERVATION_STEPS + 1.0f)) * (1.0f - percent_energy_conservation);
 #endif
@@ -1039,17 +1072,38 @@ void IVP_Contact_Point::recompute_friction()
 	env->sim_unit_mem->end_memory_transaction();
 }
 
+#if IVP_ENABLE_X87_EMULATION
+struct IVP_Impact_Angle
+{
+    IVP_FLOAT friction_val;
+    IVP_FLOAT percent_energy_conservation;
+    template <class Eval>
+    void operator()(Eval &fp, IVP_FLOAT *values) const
+    {
+        const typename Eval::Value one = fp(1.0f);
+        const typename Eval::Value friction = (fp.square_root(fp(percent_energy_conservation)) + one) * fp(friction_val);
+        const typename Eval::Value angle = fp.arctangent(friction, one);
+        const typename Eval::Value square = angle * angle;
+        const typename Eval::Value cosine = one - square * fp(0.5f) + square * square * fp(1.0f / 24.0f);
+        values[0] = fp.store_float(cosine);
+        values[1] = fp.store_float(cosine * friction);
+    }
+};
+#endif
+
 void IVP_Impact_Solver::get_cos_sin_for_impact(IVP_FLOAT friction_val, IVP_FLOAT percent_energy_conservation, IVP_FLOAT *cos_val, IVP_FLOAT *sin_val)
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_Eval fp;
-    const IVP_Eval::Value one = fp(1.0f);
-    const IVP_Eval::Value friction = (fp.square_root(fp(percent_energy_conservation)) + one) * fp(friction_val);
-    const IVP_Eval::Value angle = fp.arctangent(friction, one);
-    const IVP_Eval::Value square = angle * angle;
-    const IVP_Eval::Value cosine = one - square * fp(0.5f) + square * square * fp(1.0f / 24.0f);
-    *cos_val = fp.store_float(cosine);
-    *sin_val = fp.store_float(cosine * friction);
+    const IVP_Impact_Angle angle = {friction_val, percent_energy_conservation};
+    IVP_FLOAT values[2];
+#if IVP_X87_ARITHMETIC_TRANSCENDENTAL == IVP_X87_SOFT
+    ivp_evaluate_stores<2>("impact angle", angle, values);
+#else
+    IVP_Eval model;
+    angle(model, values);
+#endif
+    *cos_val = values[0];
+    *sin_val = values[1];
 #else
 	IVP_DOUBLE impact_fri_fact = friction_val * (1.0f + IVP_Inline_Math::ivp_sqrtf(percent_energy_conservation));
 	IVP_DOUBLE fri_angle = IVP_Inline_Math::atand(impact_fri_fact); // #+# bitter, kill,
