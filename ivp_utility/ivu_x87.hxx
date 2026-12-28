@@ -478,6 +478,7 @@ struct IVP_X87_Control
     IVP_X87_Arithmetic::Rounding rounding;
 
     static IVP_X87_Control current();
+    static bool is_explicit(); // false means a host must leave with reset(), even at 64 bits
     static bool is_extended_nearest(); // current() is 64-bit precision, nearest rounding
     static void set(const IVP_X87_Control &control);
     static void reset();

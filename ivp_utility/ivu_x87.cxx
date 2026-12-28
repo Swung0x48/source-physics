@@ -64,6 +64,11 @@ IVP_X87_Control IVP_X87_Control::current()
 }
 #endif
 
+bool IVP_X87_Control::is_explicit()
+{
+    return ivp_x87_control_is_explicit;
+}
+
 bool IVP_X87_Control::is_extended_nearest()
 {
     const IVP_X87_Control control = current();
