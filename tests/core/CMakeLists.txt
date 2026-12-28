@@ -18,13 +18,17 @@ set_target_properties(ivp_deferred_deletion_test PROPERTIES
 add_test(NAME ivp_deferred_deletion COMMAND ivp_deferred_deletion_test)
 
 add_executable(ivp_matrix_copy_test matrix_copy.cxx)
-target_link_libraries(ivp_matrix_copy_test PRIVATE ivp_physics)
+target_link_libraries(ivp_matrix_copy_test PRIVATE ivp_physics ivp_controller ivp_compact_builder)
 set_target_properties(ivp_matrix_copy_test PROPERTIES
     CXX_STANDARD 98
     CXX_STANDARD_REQUIRED ON
     CXX_EXTENSIONS OFF
 )
 add_test(NAME ivp_matrix_copy COMMAND ivp_matrix_copy_test)
+if(IVP_X87_CERTIFICATES AND IVP_X87_ARITHMETIC_VALUE EQUAL 1 AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+    add_test(NAME ivp_matrix_portable COMMAND ivp_matrix_copy_test)
+    set_tests_properties(ivp_matrix_portable PROPERTIES ENVIRONMENT "IVP_X87_PORTABLE=1")
+endif()
 
 add_executable(ivp_matrix_precision_test matrix_precision.cxx)
 target_link_libraries(ivp_matrix_precision_test PRIVATE ivp_physics)

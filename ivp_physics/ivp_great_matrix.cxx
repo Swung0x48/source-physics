@@ -12,6 +12,7 @@
 #include <alloca.h>
 #endif
 #include <ivp_great_matrix.hxx>
+#include "ivp_scale_rows.hxx"
 #include <ivp_debug_manager.hxx>
 #include <ivu_memory.hxx>
 
@@ -39,14 +40,107 @@ static inline IVP_DOUBLE ivp_constraint_step(IVP_DOUBLE value, IVP_DOUBLE delta)
     return fp.store_double(fp(-value) / fp(delta));
 }
 
+#if IVP_X87_CERTIFICATES && IVP_VECFPU_SIZE == 1
+#include "ivp_x87_rows.hxx"
+#include "ivp_residual.hxx"
+#include <ivu_x87_rounded.hxx>
+
+// A row rejected by the control word uses one model context. A single
+// inconclusive store uses the same path with just the affected entry.
+static void ivp_add_row_model(double *target, const double *source, int count, double factor,
+                              IVP_X87_Control control)
+{
+    IVP_X87_Arithmetic model(control);
+    IVP_Eval::Borrowed fp(model);
+    const IVP_Eval::Value scale = fp(factor);
+    for (int i = 0; i < count; ++i)
+        target[i] = fp.store_double(fp(source[i]) * scale + fp(target[i]));
+}
+
+// Each row entry ends in a double store. An uncertain entry only needs
+// its own model evaluation, even when source and destination overlap.
+static void ivp_add_scaled_row(double *target, const double *source, int count, double factor, bool eliminate = false)
+{
+    const IVP_X87_Control control = IVP_X87_Control::current();
+    if (!ivp_x87_can_certify(control))
+    {
+        ivp_add_row_model(target, source, count, factor, control);
+        return;
+    }
+#if IVP_X87_CERTIFICATES == 2
+    IVP_X87_Arithmetic model(control);
+    IVP_Eval::Borrowed fp(model);
+    const IVP_Eval::Value scale = fp(factor);
+#endif
+#if IVP_X87_ROW_LANES
+    // A forward overlap can consume an earlier write in the same group.
+    const bool lanes = IVP_X87_Control::has_lanes()
+        && fabs(factor) >= 6.372367644529809e-58 && fabs(factor) <= 2.6584559915698315e36
+        && (uintptr_t(target) <= uintptr_t(source) ||
+            uintptr_t(target) - uintptr_t(source) >= uintptr_t(count) * sizeof(double));
+#endif
+    for (int i = 0; i < count; ++i)
+    {
+#if IVP_X87_ROW_LANES
+        if (lanes)
+        {
+#if IVP_X87_CERTIFICATES == 2
+            // Limit each checked prefix to the available reference buffer.
+            const int active = count - i < 64 ? count - i : 64;
+            double expected[64];
+            for (int j = 0; j < active; ++j)
+                expected[j] = fp.store_double(fp(source[i+j]) * scale + fp(target[i+j]));
+#else
+            const int active = count - i;
+#endif
+            const int done = ivp_try_add_row(target + i, source + i, factor, active, eliminate);
+#if IVP_X87_CERTIFICATES == 2
+            for (int j = 0; j < done; ++j)
+                ivp_x87_check_store("add lanes", target[i+j], expected[j]);
+#endif
+            i += done;
+            if (done == active)
+            {
+                --i;
+                continue;
+            }
+        }
+#endif
+        IVP_X87_Certified fast;
+        const IVP_X87_Pair product = fast.multiply(fast.load(source[i]), fast.load(factor));
+        double value = fast.store_double(fast.add(product, fast.load(target[i])));
+        bool known = fast.decided();
+        if (!known)
+        {
+            IVP_Rounded retry;
+            value = retry.store_double(retry.add(retry.product(source[i], factor), retry.load(target[i])));
+            known = retry.decided();
+        }
+        if (known)
+        {
+#if IVP_X87_CERTIFICATES == 2
+            ivp_x87_check_store("scaled row", value, fp.store_double(fp(source[i]) * scale + fp(target[i])));
+#endif
+            target[i] = value;
+            continue;
+        }
+        ivp_add_row_model(target + i, source + i, 1, factor, control);
+    }
+}
+#endif
+
 inline void IVP_VecFPU::fpu_add_multiple_row(IVP_DOUBLE *target_adress, IVP_DOUBLE *source_adress, IVP_DOUBLE factor, int size, IVP_BOOL adress_aligned)
 {
 #if IVP_ENABLE_X87_EMULATION && IVP_VECFPU_SIZE == 1 && !defined(IVP_USE_PS2_VU0)
+#if IVP_X87_CERTIFICATES
+    ivp_add_scaled_row(target_adress, source_adress, size, factor);
+#else
     // A scalar row has no preceding SIMD lanes to include.
     IVP_Row_Evaluation fp;
     const IVP_Row_Value scale = fp(factor);
     for (int i = 0; i < size; ++i)
         target_adress[i] = ivp_add_scaled(fp, target_adress[i], source_adress[i], scale);
+#endif
 #else
 	if (adress_aligned == IVP_FALSE)
 	{
@@ -124,21 +218,101 @@ inline void IVP_VecFPU::fpu_add_multiple_row(IVP_DOUBLE *target_adress, IVP_DOUB
 }
 
 #if IVP_ENABLE_X87_EMULATION && IVP_VECFPU_SIZE == 1
-static IVP_Row_Value ivp_reverse_dot(IVP_Row_Evaluation &fp, const IVP_DOUBLE *a, const IVP_DOUBLE *b, int size)
+template <class Eval>
+static typename Eval::Value ivp_reverse_dot(Eval &fp, const IVP_DOUBLE *a, const IVP_DOUBLE *b, int size)
 {
-    IVP_Row_Value sum = fp(0.0);
+    typename Eval::Value sum = fp(0.0);
     for (int i = size - 1; i >= 0; --i)
         sum = sum + fp(a[i]) * fp(b[i]);
     return sum;
 }
+#if IVP_X87_CERTIFICATES
+// A forward row, a reversed row, or backward substitution. The subtraction
+// in the last form precedes the only store. Do not subtract a rounded dot.
+class IVP_Row_Sums
+{
+    const IVP_X87_Control control;
+    const bool enabled;
+    IVP_X87_Arithmetic model;
+    IVP_Eval::Borrowed fp;
+
+public:
+    enum Order { FORWARD, REVERSE, SUBSTITUTE };
+
+    IVP_Row_Sums() : control(IVP_X87_Control::current()), enabled(ivp_x87_can_certify(control)),
+                     model(control), fp(model) {}
+
+    template <Order order>
+    double value(const double *a, const double *b, int size, double base = 0)
+    {
+        if (enabled)
+        {
+            x87_cert_dd_t sum;
+            const bool ok = order == FORWARD ? x87_cert_dd_dot_forward(a, b, size, &sum)
+                                             : x87_cert_dd_dot_backward(a, b, size, &sum);
+            if (ok)
+            {
+                if (order == SUBSTITUTE) sum = x87_cert_dd_add_f64(x87_cert_dd_neg(sum), base);
+                double stored;
+                if (x87_cert_dd_to_double(sum, &stored))
+                {
+#if IVP_X87_CERTIFICATES == 2
+                    ivp_x87_check_store("solver product", stored, reference<order>(a, b, size, base));
+#endif
+                    return stored;
+                }
+            }
+            // Cancellation often defeats the absolute product bound.
+            // Resolve just this row on the model's 64-bit grid.
+            IVP_Rounded precise;
+            IVP_Rounded::Register total = precise.pair(0);
+            for (int i = 0; i < size; ++i)
+            {
+                const int j = order == FORWARD ? i : size - 1 - i;
+                total = precise.add(total, precise.product(a[j], b[j]));
+            }
+            if (order == SUBSTITUTE)
+                total = precise.add(precise.pair(precise.load(base)), precise.negate(total));
+            if (precise.decided())
+            {
+                const double result = precise.store_double(total);
+#if IVP_X87_CERTIFICATES == 2
+                ivp_x87_check_store("rounded row", result, reference<order>(a, b, size, base));
+#endif
+                return result;
+            }
+        }
+        return reference<order>(a, b, size, base);
+    }
+
+private:
+    template <Order order>
+    double reference(const double *a, const double *b, int size, double base)
+    {
+        if (order == FORWARD)
+        {
+            IVP_Eval::Value sum = fp(0.0);
+            for (int i = 0; i < size; ++i) sum = sum + fp(a[i]) * fp(b[i]);
+            return fp.store_double(sum);
+        }
+        const IVP_Eval::Value dot = ivp_reverse_dot(fp, a, b, size);
+        return order == SUBSTITUTE ? fp.store_double(fp(base) - dot) : fp.return_double(dot);
+    }
+};
+#endif
 #endif
 
 // Retail 0x35F40 and 0x34340 accumulate from the last column.
 inline IVP_DOUBLE IVP_VecFPU::fpu_large_dot_product(IVP_DOUBLE *base_a, IVP_DOUBLE *base_b, int size, IVP_BOOL adress_aligned)
 {
 #if IVP_ENABLE_X87_EMULATION && IVP_VECFPU_SIZE == 1
+#if IVP_X87_CERTIFICATES
+    IVP_Row_Sums rows;
+    return rows.value<IVP_Row_Sums::REVERSE>(base_a, base_b, size);
+#else
     IVP_Row_Evaluation fp;
     return fp.return_double(ivp_reverse_dot(fp, base_a, base_b, size));
+#endif
 #else
 	if (adress_aligned == IVP_FALSE)
 	{
@@ -411,12 +585,43 @@ inline void IVP_VecFPU::fpu_set_row_to_zero(IVP_DOUBLE *target_adress, int size,
 IVP_RETURN_TYPE IVP_Great_Matrix_Many_Zero::matrix_check_unequation_line(int linenum)
 {
 	IVP_DOUBLE *dline = &matrix_values[aligned_row_len * linenum];
+#if IVP_X87_CERTIFICATES && IVP_VECFPU_SIZE == 1
+    const IVP_X87_Control control = IVP_X87_Control::current();
+    bool known = false;
+    bool satisfies = false;
+    if (ivp_x87_can_certify(control) && columns <= 4096)
+    {
+        // As for the stability test, the absolute product sum bounds
+        // each partial sum and therefore the rounding at each addition.
+        const double target = desired_vector[linenum];
+        double sum = 0, size = fabs(target);
+        for (int i = 0; i < columns; ++i)
+        {
+            const double product = result_vector[i] * dline[i];
+            sum += product;
+            size += fabs(product);
+        }
+        const double difference = (sum + fabs(target * IVP_STATIC_FRICTION_TEST_EPS)) - target;
+        const double limit = size * ((columns + 6) / 1125899906842624.0) + 1e-280;
+        known = size < 1e200 && fabs(difference) > limit;
+        satisfies = difference >= 0;
+#if IVP_X87_CERTIFICATES == 1
+        if (known) return satisfies ? IVP_OK : IVP_FAULT;
+#endif
+    }
+    IVP_X87_Arithmetic model(control);
+    IVP_Eval::Borrowed fp(model);
+#else
     IVP_Row_Evaluation fp;
+#endif
     IVP_Row_Value left = fp(0.0);
     for (int i = 0; i < columns; ++i)
         left = left + fp(result_vector[i]) * fp(*dline++);
     const IVP_Row_Value desired = fp(desired_vector[linenum]);
     const IVP_Row_Value eps = fp.absolute(desired * fp(IVP_STATIC_FRICTION_TEST_EPS));
+#if IVP_X87_CERTIFICATES == 2 && IVP_VECFPU_SIZE == 1
+    if (known) ivp_x87_check_store("friction threshold", satisfies, bool(left + eps >= desired));
+#endif
     if (left + eps >= desired)
 	{
 		return IVP_OK;
@@ -463,9 +668,14 @@ void IVP_Great_Matrix_Many_Zero::add_multiple_line(int first, int second, IVP_DO
 	IVP_DOUBLE *first_line = &matrix_values[first * this->aligned_row_len + first];
 	IVP_DOUBLE *second_line = &matrix_values[second * this->aligned_row_len + first];
 
-	IVP_VecFPU::fpu_add_multiple_row(second_line, first_line, factor, columns - first, IVP_FALSE);
+#if IVP_X87_CERTIFICATES && IVP_VECFPU_SIZE == 1
+    ivp_add_scaled_row(second_line, first_line, columns - first, factor, true);
+    ivp_add_scaled_row(desired_vector + second, desired_vector + first, 1, factor, true);
+#else
+    IVP_VecFPU::fpu_add_multiple_row(second_line, first_line, factor, columns - first, IVP_FALSE);
     IVP_Row_Evaluation fp;
     desired_vector[second] = ivp_add_scaled(fp, desired_vector[second], desired_vector[first], fp(factor));
+#endif
 }
 
 void IVP_Great_Matrix_Many_Zero::debug_fill_zero()
@@ -583,10 +793,61 @@ void IVP_Great_Matrix_Many_Zero::exchange_rows(int a, int b)
 	desired_vector[b] = h;
 }
 
+#if IVP_X87_CERTIFICATES && IVP_VECFPU_SIZE == 1
+class IVP_Elimination_Scale
+{
+    const IVP_X87_Control control;
+    const bool enabled;
+    IVP_X87_Arithmetic model;
+    IVP_Eval::Borrowed fp;
+
+    template <bool Reciprocal>
+    double reference(double a, double b)
+    {
+        return fp.store_double(Reciprocal ? fp(a) / fp(b) : fp(a) * fp(b));
+    }
+
+public:
+    IVP_Elimination_Scale() : control(IVP_X87_Control::current()), enabled(ivp_x87_can_certify(control)),
+                             model(control), fp(model) {}
+
+    template <bool Reciprocal>
+    double value(double a, double b)
+    {
+        if (enabled)
+        {
+            IVP_X87_Certified fast;
+            double result = fast.store_double(Reciprocal ?
+                fast.divide(fast.load(a), fast.load(b)) : fast.multiply(fast.load(a), fast.load(b)));
+            bool known = fast.decided();
+            if (!known)
+            {
+                IVP_Rounded retry;
+                result = retry.store_double(Reciprocal ? retry.divide(retry.pair(retry.load(a)), retry.pair(retry.load(b)))
+                                                       : retry.product(a, b));
+                known = retry.decided();
+            }
+            if (known)
+            {
+#if IVP_X87_CERTIFICATES == 2
+                ivp_x87_check_store("elimination scale", result, reference<Reciprocal>(a, b));
+#endif
+                return result;
+            }
+        }
+        return reference<Reciprocal>(a, b);
+    }
+};
+#endif
+
 // solve with Gauss-Algo. : upper triangle matrix with nulls in lower part
 void IVP_Great_Matrix_Many_Zero::transform_to_lower_null_triangle()
 {
+#if IVP_X87_CERTIFICATES && IVP_VECFPU_SIZE == 1
+    IVP_Elimination_Scale scale;
+#else
     IVP_Row_Evaluation fp;
+#endif
 	// matrix_out_before_gauss();
 	int i, j;
 
@@ -617,14 +878,22 @@ void IVP_Great_Matrix_Many_Zero::transform_to_lower_null_triangle()
 			goto column_done;
 		}
 
+#if IVP_X87_CERTIFICATES && IVP_VECFPU_SIZE == 1
+        negativ_inv_diagonal = scale.value<true>(-1.0, diagonal_elem);
+#else
         negativ_inv_diagonal = fp.store_double(fp(-1.0) / fp(diagonal_elem));
+#endif
 		// walk through lines
 		for (i = j + 1; i < columns; i++)
 		{
 			IVP_DOUBLE col_down_elem = matrix_values[i * aligned_row_len + j];
 			if (IVP_Inline_Math::fabsd(col_down_elem) > MATRIX_EPS)
 			{
+#if IVP_X87_CERTIFICATES && IVP_VECFPU_SIZE == 1
+                add_multiple_line(j, i, scale.value<false>(col_down_elem, negativ_inv_diagonal));
+#else
                 add_multiple_line(j, i, fp.store_double(fp(col_down_elem) * fp(negativ_inv_diagonal)));
+#endif
 			}
 		}
 	column_done:;
@@ -672,14 +941,65 @@ void IVP_Great_Matrix_Many_Zero::plausible_input_check()
 #endif
 
 // matrix values are in upper triangle form, solve from bottom to top
+#if IVP_X87_CERTIFICATES && IVP_VECFPU_SIZE == 1
+// Start with the right side and subtract products in reverse order.
+// A stored dot product would lose bits before division. Include the
+// right side in the magnitude bound for every subsequent subtraction.
+static bool ivp_bound_back_substitution(const double *row, const double *values, int count, double *out)
+{
+    if (count < 1 || count > X87_CERT_DOT_MAX_COUNT || !x87_cert_input_safe(values[0])) return false;
+    // libx87 skips zero terms in a dot that starts at positive zero.
+    // Here a negative zero minus a negative zero must become positive.
+    // Keep the original subtractions when the initial value is zero.
+    if (count > 1 && values[0] == 0.0) return false;
+    x87_cert_dot_t sum = {values[0], 0, fabs(values[0])};
+    for (int j = count - 1; j > 0; --j)
+        if (!x87_cert_dot_add(&sum, -row[j], values[j])) return false;
+    const x87_cert_dd_t result = x87_cert_dd_div_f64(x87_cert_dot_finish(&sum, count), row[0]);
+    return x87_cert_dd_to_double(result, out);
+}
+
+static bool ivp_try_back_substitution(const double *row, const double *values, int count, double *out)
+{
+    if (ivp_bound_back_substitution(row, values, count, out)) return true;
+    if (count < 1) return false;
+    IVP_Rounded fp;
+    IVP_Rounded::Register value = fp.pair(fp.load(values[0]));
+    for (int i = count - 1; i > 0; --i)
+        value = fp.subtract(value, fp.product(row[i], values[i]));
+    *out = fp.store_double(fp.divide(value, fp.pair(fp.load(row[0]))));
+    return fp.decided();
+}
+#endif
+
 IVP_RETURN_TYPE IVP_Great_Matrix_Many_Zero::solve_lower_null_matrix()
 {
+#if IVP_X87_CERTIFICATES && IVP_VECFPU_SIZE == 1
+    const IVP_X87_Control control = IVP_X87_Control::current();
+    const bool enabled = ivp_x87_can_certify(control);
+    IVP_X87_Arithmetic model(control);
+    IVP_Eval::Borrowed fp(model);
+#else
     IVP_Row_Evaluation fp;
+#endif
 	int i;
 	for (i = columns - 1; i >= 0; i--)
 	{
 		IVP_DOUBLE *pointer_in_line = &matrix_values[i * aligned_row_len + columns - 1];
 
+#if IVP_X87_CERTIFICATES && IVP_VECFPU_SIZE == 1
+        const double *row = &matrix_values[i * aligned_row_len + i];
+        double result;
+        const bool solved = enabled && fabs(row[0]) >= MATRIX_EPS &&
+            ivp_try_back_substitution(row, desired_vector + i, columns - i, &result);
+#if IVP_X87_CERTIFICATES == 1
+        if (solved && result <= 10E11f)
+        {
+            desired_vector[i] = result;
+            continue;
+        }
+#endif
+#endif
         IVP_Row_Value right_side = fp(desired_vector[i]);
         for (int j = columns - 1; j > i; --j)
             right_side = right_side - fp(desired_vector[j]) * fp(*pointer_in_line--);
@@ -716,6 +1036,9 @@ IVP_RETURN_TYPE IVP_Great_Matrix_Many_Zero::solve_lower_null_matrix()
 		else
 		{
             desired_vector[i] = fp.store_double(right_side / fp(left_side));
+#if IVP_X87_CERTIFICATES == 2 && IVP_VECFPU_SIZE == 1
+            if (solved) ivp_x87_check_store("back substitution", result, desired_vector[i]);
+#endif
 			if (desired_vector[i] > 10E11f)
 			{
 				IVP_IF(1) { printf("\ngauss_failure\n\n"); }
@@ -902,14 +1225,22 @@ int IVP_Great_Matrix_Many_Zero::print_great_matrix(const char *comment) const
 // #+# use vector FPU
 void IVP_Great_Matrix_Many_Zero::mult_aligned()
 {
+#if IVP_X87_CERTIFICATES && IVP_VECFPU_SIZE == 1
+    IVP_Row_Sums rows;
+#else
     IVP_Row_Evaluation fp;
+#endif
     for (int j = 0; j < columns; ++j)
     {
         const IVP_DOUBLE *row = &matrix_values[j * aligned_row_len];
+#if IVP_X87_CERTIFICATES && IVP_VECFPU_SIZE == 1
+        result_vector[j] = rows.value<IVP_Row_Sums::FORWARD>(row, desired_vector, columns);
+#else
         IVP_Row_Value sum = fp(0.0);
         for (int i = 0; i < columns; ++i)
             sum = sum + fp(row[i]) * fp(desired_vector[i]);
         result_vector[j] = fp.store_double(sum);
+#endif
     }
 }
 
@@ -937,25 +1268,65 @@ void IVP_Great_Matrix_Many_Zero::mult()
 // can not be vector optimized because of indexed access
 void IVP_Linear_Constraint_Solver::mult_active_x_for_accel()
 {
+#if IVP_X87_CERTIFICATES && IVP_VECFPU_SIZE == 1
+    const IVP_X87_Control control = IVP_X87_Control::current();
+    const bool enabled = ivp_x87_can_certify(control);
+    IVP_X87_Arithmetic model(control);
+    IVP_Eval::Borrowed fp(model);
+#else
     IVP_Row_Evaluation fp;
+#endif
     for (int i = r_actives; i < n_variables; ++i)
     {
         const int row = actives_inactives_ignored[i];
         const IVP_DOUBLE *values = &full_solver_mat.matrix_values[row * aligned_size];
+        const int ignored = actives_inactives_ignored[ignored_pos];
+#if IVP_X87_CERTIFICATES && IVP_VECFPU_SIZE == 1
+        double result;
+        const bool known = enabled && ivp_try_active_sum(delta_f, values, actives_inactives_ignored,
+                                                        r_actives, values[ignored], &result);
+#if IVP_X87_CERTIFICATES == 1
+        if (known)
+        {
+            delta_accel[row] = result;
+            continue;
+        }
+#endif
+#endif
         IVP_Row_Value sum = fp(0.0);
         for (int j = 0; j < r_actives; ++j)
         {
             const int column = actives_inactives_ignored[j];
             sum = sum + fp(delta_f[column]) * fp(values[column]);
         }
-        const int ignored = actives_inactives_ignored[ignored_pos];
         delta_accel[row] = fp.store_double(sum + fp(values[ignored]));
+#if IVP_X87_CERTIFICATES == 2 && IVP_VECFPU_SIZE == 1
+        if (known) ivp_x87_check_store("active forces", result, delta_accel[row]);
+#endif
     }
 }
 
-void IVP_Linear_Constraint_Solver::mult_x_with_full_A_minus_b()
+IVP_BOOL IVP_Linear_Constraint_Solver::numerical_stability_ok()
 {
+#if IVP_X87_CERTIFICATES && IVP_VECFPU_SIZE == 1
+    const IVP_X87_Control control = IVP_X87_Control::current();
+    bool stable = ivp_x87_can_certify(control);
+    for (int k = 0; stable && k < n_variables; ++k)
+    {
+        const int row = actives_inactives_ignored[k];
+        stable = ivp_small_residual(full_A + row * aligned_size, full_x, n_variables,
+                                   full_b[row], k < r_actives ? 0.0 : accel[row], TEST_EPS);
+    }
+    // Only this test reads these residuals. The LU solver fills its
+    // temporary vector from L before each use.
+#if IVP_X87_CERTIFICATES != 2
+    if (stable) return IVP_TRUE;
+#endif
+    IVP_X87_Arithmetic model(control);
+    IVP_Eval::Borrowed fp(model);
+#else
     IVP_Row_Evaluation fp;
+#endif
 	for (int i = 0; i < n_variables; i++)
 	{
 		IVP_DOUBLE *base_a = &full_A[i * aligned_size];
@@ -967,11 +1338,17 @@ void IVP_Linear_Constraint_Solver::mult_x_with_full_A_minus_b()
 		temp[i] = sum - full_b[i];
 #endif
 	}
-}
-
-IVP_BOOL IVP_Linear_Constraint_Solver::numerical_stability_ok()
-{
-	mult_x_with_full_A_minus_b();
+#if IVP_X87_CERTIFICATES == 2 && IVP_VECFPU_SIZE == 1
+    if (stable)
+    {
+        for (int k = 0; k < n_variables; ++k)
+        {
+            const int row = actives_inactives_ignored[k];
+            const double expected = k < r_actives ? 0.0 : accel[row];
+            ivp_x87_check_store("constraint residual", true, fabs(temp[row] - expected) <= TEST_EPS);
+        }
+    }
+#endif
 	int k;
 	IVP_DOUBLE val;
 	IVP_DOUBLE worst_error = 0.0f;
@@ -1784,8 +2161,10 @@ void IVP_Linear_Constraint_Solver::update_step_vars(IVP_DOUBLE step_size)
 	// Preserve the binary64 call argument even when the method is inlined.
 	const volatile IVP_DOUBLE stored_step = step_size;
 	step_size = stored_step;
+#if !(IVP_X87_CERTIFICATES && IVP_VECFPU_SIZE == 1)
     IVP_Row_Evaluation fp;
     const IVP_Row_Value step = fp(step_size);
+#endif
 	int i;
 	IVP_IF(debug_lcs)
 	{
@@ -1797,9 +2176,17 @@ void IVP_Linear_Constraint_Solver::update_step_vars(IVP_DOUBLE step_size)
 		{
 			printf("%f ", delta_accel[i]);
 		}
+#if !(IVP_X87_CERTIFICATES && IVP_VECFPU_SIZE == 1)
         accel[i] = ivp_add_scaled(fp, accel[i], delta_accel[i], step);
         full_x[i] = ivp_add_scaled(fp, full_x[i], delta_f[i], step);
+#endif
 	}
+#if IVP_X87_CERTIFICATES && IVP_VECFPU_SIZE == 1
+    // These vectors have independent storage. Finish both updates
+    // before the inactive entries are clamped.
+    ivp_add_scaled_row(accel, delta_accel, n_variables, step_size);
+    ivp_add_scaled_row(full_x, delta_f, n_variables, step_size);
+#endif
 	IVP_IF(debug_lcs)
 	{
 		printf("\n");
@@ -2593,10 +2980,89 @@ IVP_RETURN_TYPE IVP_Great_Matrix_Many_Zero::invert(IVP_Great_Matrix_Many_Zero *d
 #endif
 
 #if IVP_ENABLE_X87_EMULATION
-static inline void ivp_scale_row(IVP_Eval &fp, IVP_DOUBLE *row, int size, const IVP_Eval::Value &scale)
+void ivp_scale_rows(IVP_DOUBLE divisor, IVP_DOUBLE *first, int first_count,
+                    IVP_DOUBLE *second, int second_count, IVP_X87_Control control)
 {
-    for (int i = 0; i < size; ++i)
-        row[i] = fp.store_double(scale * fp(row[i]));
+    IVP_X87_Arithmetic model(control);
+    IVP_Eval::Borrowed fp(model);
+#if IVP_X87_CERTIFICATES == 1 && IVP_VECFPU_SIZE == 1
+    IVP_Eval::Value scale = fp(0.0);
+    bool have_scale = false;
+#else
+    const IVP_Eval::Value scale = fp(1.0) / fp(divisor);
+#endif
+#if IVP_X87_CERTIFICATES && IVP_VECFPU_SIZE == 1
+    IVP_X87_Certified trial;
+    IVP_X87_Pair reciprocal = {};
+    if (ivp_x87_can_certify(control))
+        reciprocal = trial.divide(1.0, trial.load(divisor));
+    else
+        trial.give_up();
+#if IVP_X87_ROW_LANES
+    IVP_X87_Certified::normalize(&reciprocal);
+    const bool lanes = trial.decided() && IVP_X87_Control::has_lanes();
+#endif
+#endif
+    for (int part = 0; part < 2; ++part)
+    {
+        IVP_DOUBLE *row = part ? second : first;
+        const int size = part ? second_count : first_count;
+        for (int i = 0; i < size; ++i)
+        {
+#if IVP_X87_CERTIFICATES && IVP_VECFPU_SIZE == 1
+#if IVP_X87_ROW_LANES
+            if (lanes)
+            {
+                const int active = size - i < IVP_X87_LANE_COUNT ? size - i : IVP_X87_LANE_COUNT;
+#if IVP_X87_CERTIFICATES == 2
+                double expected[IVP_X87_LANE_COUNT];
+                for (int j = 0; j < active; ++j)
+                    expected[j] = fp.store_double(scale * fp(row[i+j]));
+#endif
+                if (ivp_try_scale_row(row + i, reciprocal, active))
+                {
+#if IVP_X87_CERTIFICATES == 2
+                    for (int j = 0; j < active; ++j)
+                        ivp_x87_check_store("scale lanes", row[i+j], expected[j]);
+#endif
+                    i += active - 1;
+                    continue;
+                }
+            }
+#endif
+            if (trial.decided())
+            {
+                IVP_X87_Certified fast;
+                double result = fast.store_double(fast.multiply(reciprocal, fast.load(row[i])));
+                bool known = fast.decided();
+                if (!known)
+                {
+                    IVP_Rounded retry;
+                    const IVP_Rounded::Register inv = retry.divide(retry.pair(1), retry.pair(retry.load(divisor)));
+                    result = retry.store_double(retry.multiply(inv, retry.load(row[i])));
+                    known = retry.decided();
+                }
+                if (known)
+                {
+#if IVP_X87_CERTIFICATES == 2
+                    ivp_x87_check_store("scale row", result, fp.store_double(scale * fp(row[i])));
+#endif
+                    row[i] = result;
+                    continue;
+                }
+            }
+#endif
+#if IVP_X87_CERTIFICATES == 1 && IVP_VECFPU_SIZE == 1
+            // Only the first unresolved entry needs the model reciprocal.
+            if (!have_scale)
+            {
+                scale = fp(1.0) / fp(divisor);
+                have_scale = true;
+            }
+#endif
+            row[i] = fp.store_double(scale * fp(row[i]));
+        }
+    }
 }
 #endif
 
@@ -2609,8 +3075,7 @@ IVP_RETURN_TYPE IVP_Incr_L_U_Matrix::normize_row_L(int row_nr)
 		return IVP_FAULT;
 	}
 #if IVP_ENABLE_X87_EMULATION
-    IVP_Eval fp;
-    ivp_scale_row(fp, base, n_sub, fp(1.0) / fp(val));
+    ivp_scale_rows(val, base, n_sub);
 #else
 	IVP_DOUBLE inv_val = 1.0f / val;
 
@@ -2630,10 +3095,8 @@ IVP_RETURN_TYPE IVP_Incr_L_U_Matrix::normize_row(int row_nr)
 		return IVP_FAULT;
 	}
 #if IVP_ENABLE_X87_EMULATION
-    IVP_Eval fp;
-    const IVP_Eval::Value reciprocal = fp(1.0) / fp(val);
-    ivp_scale_row(fp, L_matrix + row_base, n_sub, reciprocal);
-    ivp_scale_row(fp, U_matrix + row_base + row_nr + 1, n_sub - row_nr - 1, reciprocal);
+    ivp_scale_rows(val, L_matrix + row_base, n_sub,
+                   U_matrix + row_base + row_nr + 1, n_sub - row_nr - 1);
 #else
 	IVP_DOUBLE inv_val = 1.0f / val;
 	IVP_VecFPU::fpu_multiply_row(&L_matrix[row_base], inv_val, n_sub, IVP_FALSE);
@@ -2956,14 +3419,23 @@ void IVP_Incr_L_U_Matrix::mult_vec_with_L()
 
 void IVP_Incr_L_U_Matrix::solve_vec_with_U()
 {
+#if IVP_X87_CERTIFICATES && IVP_VECFPU_SIZE == 1
+    IVP_Row_Sums rows;
+#else
     IVP_Row_Evaluation fp;
+#endif
 	int i;
 	for (i = n_sub - 1; i >= 0; i--)
 	{
+#if IVP_X87_CERTIFICATES && IVP_VECFPU_SIZE == 1
+        const IVP_DOUBLE res = rows.value<IVP_Row_Sums::SUBSTITUTE>(
+            U_matrix + i * aligned_row_len + i + 1, temp_vec + i + 1, n_sub - i - 1, temp_vec[i]);
+#else
         IVP_Row_Value leftsum = fp(0.0);
         for (int j = n_sub - 1; j > i; --j)
             leftsum = leftsum + fp(U_matrix[i * aligned_row_len + j]) * fp(temp_vec[j]);
         const IVP_DOUBLE res = fp.store_double(fp(temp_vec[i]) - leftsum);
+#endif
 		temp_vec[i] = res;
 		out_vec[i] = res;
 	}
