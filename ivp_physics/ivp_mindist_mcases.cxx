@@ -5,6 +5,7 @@
 #include <ivu_evaluation.hxx>
 
 #include <ivp_mindist.hxx>
+#include "ivp_edge_ascent.hxx"
 #include <ivp_mindist_minimize.hxx>
 
 #include <ivp_cache_ledge_point.hxx>
@@ -12,15 +13,47 @@
 #include <ivp_compact_ledge.hxx>
 #include <ivp_compact_ledge_solver.hxx>
 
+#if IVP_ENABLE_X87_EMULATION
+struct IVP_Center_Projection
+{
+    const IVP_U_Point *a;
+    const IVP_U_Point *b;
+    const IVP_U_Float_Point *normal;
+
+    template <class Eval>
+    void operator()(Eval &fp, IVP_FLOAT *out) const
+    {
+        typename Eval::Vector differences;
+        for (int i = 0; i < 3; ++i)
+            differences[i] = fp.store_extended(fp(a->k[i]) - fp(b->k[i]));
+        *out = fp.store_float(fp.template dot<1, 2, 0>(differences, normal->k));
+    }
+};
+
+struct IVP_Face_Distance
+{
+    const IVP_U_Point *normal;
+    const IVP_U_Point *point;
+    const IVP_U_Float_Point *face_point;
+
+    template <class Eval>
+    void operator()(Eval &fp, IVP_FLOAT *out) const
+    {
+        const typename Eval::Value projection = fp.template dot<2, 0, 1>(normal->k, point->k);
+        const typename Eval::Value face = fp.template dot<1, 2, 0>(face_point->k, normal->k);
+        *out = fp.store_float(projection - face);
+    }
+};
+#endif
+
 IVP_FLOAT IVP_Mindist_Minimize_Solver::calc_contact_center_projection(const IVP_U_Point *a,
     const IVP_U_Point *b, const IVP_U_Float_Point *normal)
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_Eval fp;
-    IVP_Eval::Vector differences;
-    for (int i = 0; i < 3; ++i)
-        differences[i] = fp.store_extended(fp(a->k[i]) - fp(b->k[i]));
-    return fp.store_float(fp.dot<1, 2, 0>(differences, normal->k));
+    const IVP_Center_Projection projection = {a, b, normal};
+    IVP_FLOAT result;
+    ivp_evaluate_floats<1>("contact projection", projection, &result);
+    return result;
 #else
     return static_cast<IVP_FLOAT>((a->k[1] - b->k[1]) * normal->k[1] +
         (a->k[2] - b->k[2]) * normal->k[2] + (a->k[0] - b->k[0]) * normal->k[0]);
@@ -154,10 +187,10 @@ static IVP_FLOAT ivp_pf_signed_distance(const IVP_U_Point *normal,
                                         const IVP_U_Float_Point *face_point)
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_Eval fp;
-    const IVP_Eval::Value projection = fp.dot<2, 0, 1>(normal->k, point->k);
-    const IVP_Eval::Value face = fp.dot<1, 2, 0>(face_point->k, normal->k);
-    return fp.store_float(projection - face);
+    const IVP_Face_Distance distance = {normal, point, face_point};
+    IVP_FLOAT result;
+    ivp_evaluate_floats<1>("face distance", distance, &result);
+    return result;
 #else
     return normal->dot_product(point)-normal->dot_product(face_point);
 #endif
@@ -225,19 +258,8 @@ IVP_MRC_TYPE IVP_Mindist_Minimize_Solver::p_minimize_Leave_PF(const IVP_Compact_
 
             vec_Pos.subtract(wenext, we);
 #if IVP_ENABLE_X87_EMULATION
-            IVP_Eval fp;
-            const IVP_Eval::Value dist = fp.dot<0, 1, 2>(hesse_vec_Pos.k, vec_Pos.k);
-            if (dist < fp(0.0))
-            {
-                const IVP_FLOAT e_qlen = fp.store_float(fp.square<0, 1, 2>(vec_Pos.k));
-                const IVP_Eval::Value scaled = dist * fp.isqrt(fp(double(e_qlen)), 2);
-                const IVP_DOUBLE stored_dist = fp.store_double(scaled);
-                if (scaled < fp(min_d_pos))
-                {
-                    min_edge = e;
-                    min_d_pos = stored_dist;
-                }
-            }
+            const IVP_Edge_Gradient gradient = {vec_Pos.k, hesse_vec_Pos.k, min_d_pos};
+            if (gradient.select<IVP_Edge_Gradient::MINIMUM>(min_d_pos)) min_edge = e;
 #else
             IVP_DOUBLE dist = hesse_vec_Pos.dot_product(&vec_Pos);
             if (dist < 0)
@@ -470,18 +492,8 @@ static bool ivp_kk_better_gradient(const IVP_U_Point *edge, const IVP_U_Point *h
                                    IVP_DOUBLE minimum, IVP_DOUBLE *gradient)
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_Eval fp;
-    const IVP_Eval::Value delta = fp.dot<1, 2, 0>(edge->k, hesse->k);
-    const IVP_DOUBLE stored_delta = fp.store_double(delta);
-    if (delta >= fp(0.0)) return false;
-    const IVP_FLOAT hesse_square = fp.store_float(fp.square<0, 2, 1>(hesse->k));
-    const IVP_DOUBLE inverse_hesse = fp.store_double(fp.isqrt(fp(double(hesse_square)), 2));
-    const IVP_FLOAT edge_square = fp.store_float(fp.square<2, 1, 0>(edge->k));
-    const IVP_Eval::Value value = (fp.isqrt(fp(double(edge_square)), 2) * fp(stored_delta)) * fp(inverse_hesse);
-    const IVP_DOUBLE stored_gradient = fp.store_double(value);
-    if (value >= fp(minimum)) return false;
-    *gradient = stored_gradient;
-    return true;
+    const IVP_Edge_Gradient candidate = {edge->k, hesse->k, minimum};
+    return candidate.select<IVP_Edge_Gradient::TWO_EDGES>(*gradient);
 #else
     const IVP_DOUBLE delta=edge->dot_product(hesse);
     if(delta>=0.0) return false;
@@ -576,8 +588,9 @@ IVP_MRC_TYPE IVP_Mindist_Minimize_Solver::p_minimize_Leave_KK(const IVP_Compact_
         {
             IVP_CLS.calc_hesse_vec_object_not_normized(c->F, c->F->get_compact_ledge(), &c->hesse_Fos);
 #if IVP_ENABLE_X87_EMULATION
-            IVP_Eval fp;
-            IVP_FLOAT side_check_dist = fp.store_float(fp.dot<0, 1, 2>(c->H_Fos->k, c->hesse_Fos.k));
+            const IVP_Edge_Side side_test = {c->H_Fos->k, c->hesse_Fos.k};
+            IVP_FLOAT side_check_dist;
+            ivp_evaluate_floats<1>("edge side", side_test, &side_check_dist);
 #else
             IVP_FLOAT side_check_dist = c->H_Fos->dot_product(&c->hesse_Fos);
 #endif
@@ -894,8 +907,17 @@ IVP_MRC_TYPE IVP_Mindist_Minimize_Solver::p_minimize_PP(const IVP_Compact_Edge *
 
         // each edge
 #if IVP_ENABLE_X87_EMULATION
-        IVP_Eval fp_pp;
-        const IVP_DOUBLE dist = fp_pp.store_double(fp_pp.dot<0, 1, 2>(Pm_P_Pmos.k, Pm_Pmos->k));
+        const IVP_X87_Control control = IVP_X87_Control::current();
+        IVP_X87_Arithmetic model(control);
+        IVP_Eval::Borrowed fp_pp(model);
+        const IVP_Edge_Origin origin = {Pm_P_Pmos.k, Pm_Pmos->k};
+        IVP_DOUBLE dist;
+        ivp_evaluate_stores<1>("edge origin", origin, &dist, control);
+#if IVP_X87_CERTIFICATES
+        const bool enabled = ivp_x87_can_certify(control);
+#else
+        const bool enabled = false;
+#endif
 #else
         IVP_DOUBLE dist = Pm_P_Pmos.dot_product(Pm_Pmos);
 #endif
@@ -908,25 +930,16 @@ IVP_MRC_TYPE IVP_Mindist_Minimize_Solver::p_minimize_PP(const IVP_Compact_Edge *
         {
             const IVP_U_Float_Point *tp_next_os = IVP_CLS.give_object_coords(e, m_cache_Pm);
 #if IVP_ENABLE_X87_EMULATION
-            const IVP_Eval::Value grad = fp_pp.dot<0, 1, 2>(Pm_P_Pmos.k, tp_next_os->k) - fp_pp(dist);
-            if (grad > fp_pp(0.0))
+            const IVP_Edge_Ascent edge = {Pm_P_Pmos.k, Pm_Pmos->k, tp_next_os->k, dist, s_grad_max};
+            IVP_DOUBLE stored;
+            if (edge.better(fp_pp, stored, enabled))
             {
-                IVP_Eval::Vector edge_diff;
-                for (int axis = 0; axis < 3; ++axis)
-                    edge_diff[axis] = fp_pp.store_extended(fp_pp(tp_next_os->k[axis]) - fp_pp(Pm_Pmos->k[axis]));
-                const IVP_FLOAT edge_qdist = fp_pp.store_float(fp_pp.square<0, 1, 2>(edge_diff));
-                const IVP_Eval::Value scaled = grad * fp_pp.isqrt(fp_pp(double(edge_qdist)), 2);
-                const IVP_DOUBLE stored_grad = fp_pp.store_double(scaled);
-                if (scaled > fp_pp(s_grad_max))
-                { // search for greatest step to walk
-                    // now we found a new smax _value, check for espilon
-                    P_Pmos_max = P_Pmos;
-                    s_grad_max = stored_grad;
-                    Kmax = e;
-                    Pmax = Point[ip];
-                    m_cache_K_max = m_cache_Pm;
-                    m_cache_P_max = m_cache[ip];
-                }
+                P_Pmos_max = P_Pmos;
+                s_grad_max = stored;
+                Kmax = e;
+                Pmax = Point[ip];
+                m_cache_K_max = m_cache_Pm;
+                m_cache_P_max = m_cache[ip];
             }
 #else
             IVP_DOUBLE grad = Pm_P_Pmos.dot_product(tp_next_os) - dist;
@@ -1280,19 +1293,8 @@ IVP_MRC_TYPE IVP_Mindist_Minimize_Solver::p_minimize_Leave_PK(const IVP_Compact_
         IVP_U_Point e_vec_Pos;
         e_vec_Pos.subtract(IVP_CLS.give_object_coords(e, m_cache_P), p_os);
 #if IVP_ENABLE_X87_EMULATION
-        IVP_Eval fp;
-        const IVP_Eval::Value angle = fp.dot<0, 1, 2>(e_vec_Pos.k, Lot2.k);
-        if (angle > fp(0.0))
-        {
-            const IVP_FLOAT edge_qlen = fp.store_float(fp.square<0, 1, 2>(e_vec_Pos.k));
-            const IVP_Eval::Value scaled = angle * fp.isqrt(fp(double(edge_qlen)), 2);
-            const IVP_DOUBLE stored_angle = fp.store_double(scaled);
-            if (scaled > fp(max_s_val))
-            {
-                max_s_val = stored_angle;
-                NKmax = e;
-            }
-        }
+        const IVP_Edge_Gradient gradient = {e_vec_Pos.k, Lot2.k, max_s_val};
+        if (gradient.select<IVP_Edge_Gradient::MAXIMUM>(max_s_val)) NKmax = e;
 #else
         IVP_DOUBLE angle = e_vec_Pos.dot_product(&Lot2);
         if (angle > 0)

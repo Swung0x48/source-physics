@@ -17,29 +17,78 @@ int IVP_U_Matrix_Cache::hits = 0;
 int IVP_U_Matrix_Cache::misses = 0;
 
 #if IVP_ENABLE_X87_EMULATION && !defined(IVP_NO_DOUBLE)
+struct IVP_Event_Steps
+{
+    IVP_DOUBLE v0, value, inv_max_dev;
+    IVP_Time t0, t_max;
+    bool first_crossing;
+
+    template <class Eval>
+    static bool greater(Eval &, const typename Eval::Value &a, const typename Eval::Value &b) { return a > b; }
+#if IVP_X87_CERTIFICATES
+    static bool greater(IVP_Float_Bounds &fp, IVP_Float_Bounds::Value a, IVP_Float_Bounds::Value b)
+    {
+        return fp.greater(a, b);
+    }
+#endif
+
+    template <class Eval>
+    int count(Eval &fp) const
+    {
+        const typename Eval::Value remaining = fp(t_max.get_seconds()) - fp(t0.get_seconds());
+        typename Eval::Value step = (fp(v0) - fp(value)) * fp(inv_max_dev);
+        if (first_crossing)
+        {
+            if (greater(fp, step, remaining))
+                return 0;
+            step = step + step;
+        }
+        if (greater(fp, step, remaining))
+            step = remaining + fp(P_RES_EPS);
+        else if (greater(fp, fp(0.0), step))
+            return 1;
+
+        // A double spill can round up to the next cache slot.
+        const int steps = fp.truncate_int(step * fp(IVP_3D_SOLVER_MAX_STEPS_PER_PSI * IVP_3D_SOLVER_PSIS_PER_SECOND));
+        return steps < 1 ? 1 : steps;
+    }
+
+    template <class Eval>
+    void operator()(Eval &fp, int *out) const { *out = count(fp); }
+};
+
 // A zero count rejects a first crossing beyond this PSI. Once inside the
 // collision distance we still sample the end of the interval.
 static int ivp_event_steps(IVP_DOUBLE v0, IVP_DOUBLE value, IVP_DOUBLE inv_max_dev,
                            IVP_Time t0, IVP_Time t_max, bool first_crossing)
 {
-    IVP_Eval fp;
-    const IVP_Eval::Value remaining = fp(t_max.get_seconds()) - fp(t0.get_seconds());
-    IVP_Eval::Value step = (fp(v0) - fp(value)) * fp(inv_max_dev);
-    if (first_crossing)
-    {
-        if (step > remaining)
-            return 0;
-        step = step + step;
-    }
-    if (step > remaining)
-        step = remaining + fp(P_RES_EPS);
-    else if (step < fp(0.0))
-        return 1;
-
-    // A double spill can round up to the next cache slot.
-    const int steps = fp.truncate_int(step * fp(IVP_3D_SOLVER_MAX_STEPS_PER_PSI * IVP_3D_SOLVER_PSIS_PER_SECOND));
-    return steps < 1 ? 1 : steps;
+    const IVP_Event_Steps query = {v0, value, inv_max_dev, t0, t_max, first_crossing};
+    int result;
+    ivp_evaluate_with<1, IVP_Float_Bounds>("event step count", query, &result);
+    return result;
 }
+#endif
+
+#if IVP_ENABLE_X87_EMULATION
+struct IVP_Crossing_Time
+{
+    double begin, end;
+    IVP_DOUBLE target, v0, v1;
+    bool adjust;
+
+    template <class Eval>
+    void operator()(Eval &fp, IVP_DOUBLE *out) const
+    {
+        const typename Eval::Value first = fp(begin), last = fp(end);
+        // The midpoint correction uses the stored secant, not the register.
+        *out = fp.store_double((last - first) * (fp(target) - fp(v0)) / (fp(v1) - fp(v0)) + first);
+        if (adjust)
+        {
+            const typename Eval::Value selected = fp(*out);
+            *out = fp.store_double(((first - selected) + (last - selected)) * fp(0.375) + selected);
+        }
+    }
+};
 #endif
 
 IVP_Time IVP_3D_Solver::calc_nullstelle(IVP_Time t0, IVP_Time t1, IVP_DOUBLE value, IVP_DOUBLE v0, IVP_DOUBLE v1, IVP_Real_Object *solver_a, IVP_Real_Object *solver_b)
@@ -59,11 +108,9 @@ IVP_Time IVP_3D_Solver::calc_nullstelle(IVP_Time t0, IVP_Time t1, IVP_DOUBLE val
 #if IVP_ENABLE_X87_EMULATION
         if ((counter & 3) == 3 && counter > 64)
             return t0;
-        IVP_Eval fp;
-        const IVP_Eval::Value first = fp(t0.get_seconds()), last = fp(t1.get_seconds());
-        IVP_DOUBLE selected = fp.store_double((last - first) * (fp(value) - fp(v0)) / (fp(v1) - fp(v0)) + first);
-        if ((counter & 3) == 3)
-            selected = fp.store_double(((first - fp(selected)) + (last - fp(selected))) * fp(0.375) + fp(selected));
+        const IVP_Crossing_Time crossing = {t0.get_seconds(), t1.get_seconds(), value, v0, v1, (counter & 3) == 3};
+        IVP_DOUBLE selected;
+        ivp_evaluate_stores<1>("crossing time", crossing, &selected);
         tt = IVP_Time(selected);
 #else
         IVP_DOUBLE dv = v1 - v0;

@@ -31,35 +31,55 @@ void IVP_Range_Manager::environment_will_be_deleted(IVP_Environment *)
 
 IVP_Range_Manager::~IVP_Range_Manager() {}
 
+#if IVP_ENABLE_X87_EMULATION
+struct IVP_Collision_Ranges
+{
+    const IVP_Core *core0, *core1;
+    const IVP_Range_Manager *limits;
+    IVP_DOUBLE delta;
+
+    // Clamp the wide prediction before subtracting this step. The sum
+    // used for the minimum time is stored before that multiplication.
+    template <class Eval>
+    void operator()(Eval &fp, IVP_DOUBLE *out) const
+    {
+        const typename Eval::Value initial0 = fp(core0->max_surface_rot_speed) + fp(core0->current_speed) + fp(P_DOUBLE_EPS);
+        const typename Eval::Value initial1 = fp(core1->max_surface_rot_speed) + fp(core1->current_speed) + fp(P_DOUBLE_EPS);
+        IVP_DOUBLE speed0 = fp.store_double(initial0), speed1 = fp.store_double(initial1);
+        const typename Eval::Value sum = initial0 + initial1;
+        const IVP_DOUBLE stored_sum = fp.store_double(sum);
+        typename Eval::Value distance = sum * fp(limits->look_ahead_time_intra);
+        const IVP_DOUBLE radius = core0->upper_limit_radius < core1->upper_limit_radius ? core0->upper_limit_radius : core1->upper_limit_radius;
+        const typename Eval::Value radius_limit = fp(radius) * fp(limits->look_ahead_max_radius_intra);
+        const IVP_DOUBLE stored_radius = fp.store_double(radius_limit);
+        if (!(radius_limit >= distance)) distance = fp(stored_radius);
+        if (!(distance >= fp(limits->look_ahead_min_distance_intra))) distance = fp(limits->look_ahead_min_distance_intra);
+        if (distance > fp(limits->look_ahead_max_distance_intra)) distance = fp(limits->look_ahead_max_distance_intra);
+        distance = distance - sum * fp(delta);
+        const IVP_DOUBLE minimum = fp.store_double(fp(stored_sum) * fp(limits->look_ahead_min_seconds_intra));
+        if (!(distance >= fp(minimum))) distance = fp(minimum);
+        const typename Eval::Value adjusted0 = fp(speed1) * fp(0.2f) + fp(speed0);
+        speed0 = fp.store_double(adjusted0);
+        const typename Eval::Value adjusted1 = adjusted0 * fp(0.18f) + fp(speed1);
+        speed1 = fp.store_double(adjusted1);
+        const typename Eval::Value factor = distance * (fp(1.0) / (adjusted0 + adjusted1));
+        out[0] = fp.store_double(factor * fp(speed0));
+        out[1] = fp.store_double(factor * fp(speed1));
+    }
+};
+#endif
+
 void IVP_Range_Manager::get_coll_range_intra_objects(const IVP_Real_Object *obj0, const IVP_Real_Object *obj1, IVP_DOUBLE *range0, IVP_DOUBLE *range1)
 {
     IVP_Core *core0 = obj0->get_core();
     IVP_Core *core1 = obj1->get_core();
 
 #if IVP_ENABLE_X87_EMULATION
-    IVP_Eval fp;
-    const IVP_Eval::Value initial0 = fp(core0->max_surface_rot_speed) + fp(core0->current_speed) + fp(P_DOUBLE_EPS);
-    const IVP_Eval::Value initial1 = fp(core1->max_surface_rot_speed) + fp(core1->current_speed) + fp(P_DOUBLE_EPS);
-    IVP_DOUBLE speed0 = fp.store_double(initial0), speed1 = fp.store_double(initial1);
-    const IVP_Eval::Value sum = initial0 + initial1;
-    const IVP_DOUBLE stored_sum = fp.store_double(sum);
-    IVP_Eval::Value distance = sum * fp(look_ahead_time_intra);
-    const IVP_DOUBLE radius = core0->upper_limit_radius < core1->upper_limit_radius ? core0->upper_limit_radius : core1->upper_limit_radius;
-    const IVP_Eval::Value radius_limit = fp(radius) * fp(look_ahead_max_radius_intra);
-    const IVP_DOUBLE stored_radius = fp.store_double(radius_limit);
-    if (!(radius_limit >= distance)) distance = fp(stored_radius);
-    if (!(distance >= fp(look_ahead_min_distance_intra))) distance = fp(look_ahead_min_distance_intra);
-    if (distance > fp(look_ahead_max_distance_intra)) distance = fp(look_ahead_max_distance_intra);
-    distance = distance - sum * fp(environment->get_delta_PSI_time());
-    const IVP_DOUBLE minimum = fp.store_double(fp(stored_sum) * fp(look_ahead_min_seconds_intra));
-    if (!(distance >= fp(minimum))) distance = fp(minimum);
-    const IVP_Eval::Value adjusted0 = fp(speed1) * fp(0.2f) + fp(speed0);
-    speed0 = fp.store_double(adjusted0);
-    const IVP_Eval::Value adjusted1 = adjusted0 * fp(0.18f) + fp(speed1);
-    speed1 = fp.store_double(adjusted1);
-    const IVP_Eval::Value factor = distance * (fp(1.0) / (adjusted0 + adjusted1));
-    *range0 = fp.store_double(factor * fp(speed0));
-    *range1 = fp.store_double(factor * fp(speed1));
+    const IVP_Collision_Ranges prediction = {core0, core1, this, environment->get_delta_PSI_time()};
+    IVP_DOUBLE ranges[2];
+    ivp_evaluate_stores<2>("collision ranges", prediction, ranges);
+    *range0 = ranges[0];
+    *range1 = ranges[1];
 #else
     // split max_dist to both hull_managers
     IVP_DOUBLE speed0 = core0->current_speed + core0->max_surface_rot_speed + P_DOUBLE_EPS; //

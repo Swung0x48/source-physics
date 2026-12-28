@@ -4,6 +4,9 @@
 #include <ivp_anomaly_manager.hxx>
 #include <ivp_cache_ledge_point.hxx>
 #include <ivp_mindist.hxx>
+#include <ivp_mindist_event.hxx>
+#include <ivp_edge_ascent.hxx>
+#include <ivp_range_manager.hxx>
 #include <ivp_mindist_minimize.hxx>
 #include <ivp_ball.hxx>
 #include <ivp_clustering_longrange.hxx>
@@ -95,6 +98,70 @@ public:
     }
 };
 
+static int test_edge_ascent()
+{
+#if IVP_ENABLE_X87_EMULATION
+    IVP_FPU_Precision_Scope precision(64);
+    IVP_X87_Arithmetic model(IVP_X87_Control::current());
+    IVP_Eval::Borrowed fp(model);
+    const IVP_DOUBLE offset[3] = {1, -1, 0};
+    const float origin[3] = {0, 0, 0};
+    float next[3] = {1, 0, 0};
+    const IVP_DOUBLE wide[3] = {1.0, 1.0 / (1u << 27) / (1u << 28), -1.0};
+    const float ones[3] = {1, 1, 1};
+    const IVP_Edge_Origin projection = {wide, ones};
+    IVP_DOUBLE distance;
+    ivp_evaluate_stores<1>("edge origin", projection, &distance);
+    CHECK(distance == wide[1]);
+    double precise;
+    ivp_evaluate_with<1, IVP_Rounded_Eval>("canceling projection", projection, &precise);
+    CHECK(precise == wide[1]);
+    const double outside[] = {1e150, 2.0, -1e150};
+    const IVP_Edge_Origin rejected = {outside, ones};
+    ivp_evaluate_with<1, IVP_Rounded_Eval>("large projection", rejected, &precise);
+    CHECK(precise == 0);
+    IVP_Edge_Ascent edge = {offset, origin, next, 0, 0};
+    IVP_DOUBLE stored;
+    bool enabled = false;
+#if IVP_X87_CERTIFICATES
+    enabled = ivp_x87_can_certify(IVP_X87_Control::current());
+#endif
+    CHECK(edge.better(fp, stored, enabled));
+    CHECK(stored == 1);
+    edge.best = stored;
+    CHECK(!edge.better(fp, stored, enabled));
+    next[1] = 1;
+    CHECK(!edge.better(fp, stored, enabled));
+    next[1] = 2;
+    CHECK(!edge.better(fp, stored, enabled));
+    const IVP_DOUBLE direction[3] = {1, 0, 0};
+    IVP_Edge_Gradient gradient = {direction, offset, 0};
+    CHECK(gradient.select<IVP_Edge_Gradient::MAXIMUM>(stored) && stored == 1);
+    CHECK(!gradient.select<IVP_Edge_Gradient::MINIMUM>(stored) && stored == 1);
+    const IVP_DOUBLE reverse[3] = {-1, 0, 0};
+    gradient.normal = reverse;
+    CHECK(gradient.select<IVP_Edge_Gradient::MINIMUM>(stored) && stored == -1);
+    CHECK(gradient.select<IVP_Edge_Gradient::TWO_EDGES>(stored) && stored == -1);
+    gradient.limit = -1;
+    CHECK(!gradient.select<IVP_Edge_Gradient::TWO_EDGES>(stored));
+    // A low bit retained by the dot product decides whether to replace
+    // the edge even when storing the new value gives the old limit.
+    const IVP_DOUBLE close[3] = {1, wide[1], 0};
+    const IVP_DOUBLE diagonal[3] = {1, 1, 0};
+    IVP_Edge_Gradient near_tie = {close, diagonal, 1};
+    CHECK(near_tie.select<IVP_Edge_Gradient::MAXIMUM>(stored));
+    CHECK(stored == 1);
+    edge.best = 0;
+    for (int i = 1; i < 1000; ++i)
+    {
+        next[0] = i / 257.0f;
+        next[1] = 1;
+        CHECK(edge.better(fp, stored, enabled) == (i > 257));
+    }
+#endif
+    return 0;
+}
+
 static int test_movement_check_seed()
 {
     // First draws of the original generator, starting at 1.
@@ -176,6 +243,11 @@ public:
 
 static int test_hull_check_budget()
 {
+    const IVP_Hull_Deadline<true> deadline = {{1, 0, 1, 0, 1.0 / (1u << 24)}, -1};
+    IVP_FLOAT result[2];
+    ivp_evaluate_floats<2>("hull deadline test", deadline, result);
+    CHECK(result[0] == 0 && result[1] == 1);
+
     // The retail check decrements its counter after dispatching each synapse.
     const int expected_first_pass[] = {102, 7};
     for (int scenario = 0; scenario < 2; ++scenario)
@@ -375,6 +447,7 @@ static int test_attach_self()
 class Collision_Sample : public IVP_3D_Solver
 {
 public:
+    using IVP_3D_Solver::calc_nullstelle;
     IVP_U_Matrix *sample;
     IVP_DOUBLE get_value(IVP_U_Matrix *a, IVP_U_Matrix *)
     {
@@ -401,7 +474,7 @@ static int test_collision_candidates()
     const float offset = 1.0f / 67108864.0f;
     for (int order = 0; order < 2; ++order)
     {
-        for (int step = 1; step <= 3; ++step)
+        for (int step = 0; step <= 4; ++step)
         {
             a->center.set(-step * offset, 0, 0);
             b->center.set(0.625f, step == 1 ? 1.0f / 131072.0f : 0, 0);
@@ -446,6 +519,8 @@ static int test_collision_steps()
     IVP_FPU_Precision_Scope precision(64);
     IVP_DOUBLE start = 0.01;
     IVP_Time now = cache.base_time, result;
+    const IVP_Time middle = solver.calc_nullstelle(now, now + start, 0.01, 0.02, 0, cache.object, cache.object);
+    CHECK(fabs(middle.get_seconds() - (now.get_seconds() + 0.005)) < 1e-12);
     solver.sample = NULL;
     // The first possible crossing is just past the end of this interval.
     CHECK(!solver.find_first_t_for_value_max_dev(-std::ldexp(1.0, -65), now, now + start,
@@ -1161,6 +1236,30 @@ static int test_impact_push_limit()
     return 0;
 }
 
+class Projection_Test : public IVP_Mindist_Minimize_Solver
+{
+public:
+    static int run()
+    {
+        IVP_U_Point first, second;
+        IVP_U_Float_Point normal;
+        first.set(5, 4, 3);
+        second.set(1, 2, 3);
+        normal.set(2, -1, 7);
+        if (calc_contact_center_projection(&first, &second, &normal) != 6) return 1;
+
+        // The Y and Z products must cancel before adding X.
+        first.set(1, 1e30, -1e30);
+        second.set_to_zero();
+        normal.set(1, 1, 1);
+        if (calc_contact_center_projection(&first, &second, &normal) != 1) return 1;
+        first.set(2, 3, 4);
+        second.set(1, 2, 3);
+        first.calc_cross_product(&first, &second);
+        return first.k[0] == 1 && first.k[1] == -2 && first.k[2] == 1 ? 0 : 1;
+    }
+};
+
 class Ball_Face : public IVP_Mindist_Minimize_Solver
 {
 public:
@@ -1273,6 +1372,16 @@ static int test_triangle_normal()
         IVP_Compact_Ledge_Solver::calc_hesse_vec_object_not_normized(edge, ledge, &result);
         CHECK(result.k[2] == 0);
     }
+    {
+        IVP_FPU_Precision_Scope precision(64);
+        array[edge->get_start_point_index()].set(0.5f, 0, 0);
+        IVP_Compact_Ledge_Solver::calc_hesse_vec_object_not_normized(edge, ledge, &result);
+        CHECK(result.k[0] == 1 && result.k[1] == -0.5 && result.k[2] == 0);
+        IVP_U_Point v;
+        v.set(0.5, 1, 1);
+        result.calc_cross_product(&result, &v);
+        CHECK(result.k[0] == -0.5 && result.k[1] == -1 && result.k[2] == 1.25);
+    }
     ivp_free_aligned(ledge);
 #endif
     return 0;
@@ -1285,6 +1394,8 @@ int main(int argc, char **argv)
         std::fprintf(stderr, "usage: %s <defect>\n", argv[0]);
         return 2;
     }
+    if (std::strcmp(argv[1], "contact_projection") == 0) return Projection_Test::run();
+    if (std::strcmp(argv[1], "edge_ascent") == 0) return test_edge_ascent();
     if (std::strcmp(argv[1], "triangle_normal") == 0) return test_triangle_normal();
     if (std::strcmp(argv[1], "movement_check_seed") == 0) return test_movement_check_seed();
     if (std::strcmp(argv[1], "time_event") == 0) return test_time_event();
