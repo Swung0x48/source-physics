@@ -199,9 +199,9 @@ private:
     }
 
 public:
-    // The rounded pass uses the same split as the interval pass.
-    // Its operands are zero or within 2^+-400, leaving room for the
-    // split and every significant bit of a nonzero residual.
+    // In the rounded pass and solver rows, nonzero operands are
+    // between 2^-432 and 2^432 in magnitude. The split fits and
+    // even the lowest product bit (2^-968) stays normal.
     static IVP_CERT_INLINE x87_cert_pair_t exact_product(double a, double b)
     {
         double low;
@@ -320,7 +320,7 @@ public:
     float negate(float a) { return -a; }
     // IVP_Fast_Math::isqrt_extended as one expression: the inverse root, the iteration's own error (left after two or
     // three steps from the integer seed) and three roundings of its last correction.
-    IVP_X87_Pair inverse_root(IVP_X87_Pair square, int resolution_steps)
+    IVP_CERT_INLINE IVP_X87_Pair inverse_root(IVP_X87_Pair square, int resolution_steps)
     {
         normalize(&square);
         uint64_t bits;
@@ -354,7 +354,7 @@ public:
         result.error = inverse * (3.01 * half_ulp() + 0.51 * (square.error * (inverse * inverse)));
         return result;
     }
-    IVP_X87_Pair inverse_root(double square, int resolution_steps) { return inverse_root(pair(square), resolution_steps); }
+    IVP_CERT_INLINE IVP_X87_Pair inverse_root(double square, int resolution_steps) { return inverse_root(pair(square), resolution_steps); }
 
     IVP_CERT_INLINE IVP_X87_Pair square_root(IVP_X87_Pair value)
     {
@@ -543,7 +543,7 @@ public:
             : a == b ? IVP_X87_Arithmetic::EQUAL : IVP_X87_Arithmetic::UNORDERED;
     }
     template <class A, class B>
-    Relation compare(const A &a, const B &b)
+    IVP_CERT_INLINE Relation compare(const A &a, const B &b)
     {
         const IVP_X87_Pair difference = subtract(pair(a), pair(b));
         const double reach = (magnitude(difference.lo) + difference.error) * (1.0 + 1.0 / 1048576.0);

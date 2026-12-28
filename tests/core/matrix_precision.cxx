@@ -434,6 +434,15 @@ int main()
         const IVP_DOUBLE terms[3] = {large, 1, -large}, ones[3] = {1, 1, 1};
         CHECK(eval.store_double(eval.dot<2, 0, 1>(terms, ones)) == 1);
         CHECK(eval.store_double(eval.dot<1, 2, 0>(terms, ones)) == 0);
+#if IVP_X87_CERTIFICATES
+        for (int j = 1; j <= 1024; ++j)
+        {
+            const double n = j * (1.0 / 16);
+            IVP_Rounded_Eval retry;
+            const double stored = ivp_stored_inverse_root(retry, retry(n));
+            CHECK(!retry.decided() || stored == ivp_stored_inverse_root(eval, eval(n)));
+        }
+#endif
         for (int steps = 0; steps <= 3; ++steps)
         {
             const IVP_Eval::Value x = eval(1.0) + eval(0.125);

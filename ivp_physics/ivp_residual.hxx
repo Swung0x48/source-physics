@@ -4,7 +4,40 @@
 #include <math.h>
 
 #if IVP_X87_CERTIFICATES
+#include <float.h>
 #include <ivu_x87_rounded.hxx>
+
+// Same accumulator, order and final bound as libx87's forward and
+// backward dots. Keep the exact product in this loop so each term
+// avoids a trip through the C library on targets without native fma.
+// The caller checked rounding once for the group of rows.
+template <bool Forward, bool Fused>
+#if IVP_X87_FUSED_STORES
+__declspec(noinline)
+#endif
+bool ivp_row_product(const double *a, const double *b, int count, x87_cert_dd_t *out)
+{
+    if (count < 0 || count > X87_CERT_DOT_MAX_COUNT) return false;
+    x87_cert_dot_t sum = {0, 0, 0};
+    for (int i = 0; i < count; ++i)
+    {
+        const int j = Forward ? i : count - 1 - i;
+        const double x = a[j], y = b[j];
+        if (x == 0 || y == 0)
+        {
+            if (!(fabs(x) <= DBL_MAX && fabs(y) <= DBL_MAX)) return false;
+            continue;
+        }
+        if (!x87_cert_input_safe(x) || !x87_cert_input_safe(y)) return false;
+        const x87_cert_pair_t term = IVP_X87_Certified_As<Fused>::exact_product(x, y);
+        const x87_cert_pair_t next = x87_cert_two_sum(sum.hi, term.hi);
+        sum.hi = next.hi;
+        sum.lo = (sum.lo + next.lo) + term.lo;
+        sum.mag += fabs(term.hi);
+    }
+    *out = x87_cert_dot_finish(&sum, count);
+    return true;
+}
 
 // The ignored column contributes its value without a multiplier. Include
 // it before the only store, even when no active columns precede it.

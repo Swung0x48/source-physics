@@ -623,7 +623,7 @@ struct IVP_Edge_Distance
         const typename Eval::Value distance = fp.template dot<0, 1, 2>(normal.k, first.k)
                                              - fp.template dot<0, 1, 2>(normal.k, second.k);
         const typename Eval::Value square = fp.spill_float(fp.template square<0, 1, 2>(normal.k));
-        const typename Eval::Value inverse = fp.spill_double(fp.isqrt(square, 2));
+        const typename Eval::Value inverse = fp(ivp_stored_inverse_root(fp, square));
         *out = fp.return_double(distance * inverse * fp(side));
     }
 };

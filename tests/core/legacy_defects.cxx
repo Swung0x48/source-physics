@@ -200,6 +200,32 @@ static int test_edge_ascent()
     next[1] = 2;
     CHECK(!edge.better(fp, stored, enabled));
     const IVP_DOUBLE direction[3] = {1, 0, 0};
+#if IVP_X87_CERTIFICATES
+    // A square at a float midpoint needs the full decision.
+    const float midpoint[] = {1, 1.0f / 4096, 0};
+    const IVP_Edge_Ascent tie = {offset, origin, midpoint, 0, 0};
+    float quick;
+    CHECK(!ivp_edge_square_store(1, 1.0 / 4096, 0, quick));
+    CHECK(!ivp_edge_square_store(1e-200, 0, 0, quick));
+    CHECK(ivp_edge_square_store(3, 4, 0, quick) && quick == 25);
+    IVP_Certified_Eval trial;
+    const float squared = tie.length(trial);
+    CHECK(!trial.decided() || squared == tie.length(fp));
+    const double canceled[] = {1, 1, 1};
+    const IVP_Edge_Gradient small = {canceled, wide, 0};
+    bool positive = false;
+    double candidate;
+    const IVP_Edge_Gradient::Candidate<IVP_Edge_Gradient::MAXIMUM> maximum = {small};
+    const bool known = ivp_edge_decide(maximum, candidate, positive);
+    if (known)
+    {
+        double expected;
+        CHECK(positive == small.evaluate<IVP_Edge_Gradient::MAXIMUM>(fp, expected));
+        CHECK(!positive || candidate == expected);
+    }
+    CHECK(!small.wrong_sign<IVP_Edge_Gradient::MINIMUM>());
+    CHECK(!small.wrong_sign<IVP_Edge_Gradient::MAXIMUM>());
+#endif
     IVP_Edge_Gradient gradient = {direction, offset, 0};
     CHECK(gradient.select<IVP_Edge_Gradient::MAXIMUM>(stored) && stored == 1);
     CHECK(!gradient.select<IVP_Edge_Gradient::MINIMUM>(stored) && stored == 1);

@@ -46,6 +46,20 @@ int main()
         CHECK(result == tiny);
         CHECK(ivp_try_active_sum(delta, row, order, 0, row[1], &result));
         CHECK(result == 5);
+        const double left[] = {1.0, 1e-130, -1, 1e130, 0};
+        const double right[] = {1.0, 1e130, 1, -1e-130, 1e250};
+        for (int size = 0; size <= 5; ++size)
+        {
+            x87_cert_dd_t expected, actual;
+            CHECK(x87_cert_dd_dot_backward(left, right, size, &expected));
+            CHECK((ivp_row_product<false, false>(left, right, size, &actual)));
+            CHECK(actual.hi == expected.hi && actual.lo == expected.lo && actual.err == expected.err);
+            CHECK(x87_cert_dd_dot_forward(left, right, size, &expected));
+            CHECK((ivp_row_product<true, false>(left, right, size, &actual)));
+            CHECK(actual.hi == expected.hi && actual.lo == expected.lo && actual.err == expected.err);
+        }
+        x87_cert_dd_t refused;
+        CHECK((!ivp_row_product<false, false>(left, right, X87_CERT_DOT_MAX_COUNT + 1, &refused)));
         CHECK(ivp_direct_float_difference(1, 0.25f));
         CHECK(!ivp_direct_float_difference(1, 1.0f / (1u << 20) / (1u << 20)));
         CHECK(ivp_direct_float_difference(1, 1.0f / (1u << 28) / (1u << 28)));

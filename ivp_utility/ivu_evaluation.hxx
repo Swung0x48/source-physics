@@ -135,8 +135,8 @@ public:
         IVP_CERT_INLINE Value operator-(const Value &b) const { return Value(*fp, fp->subtract(value, b.value)); }
         IVP_CERT_INLINE Value operator*(const Value &b) const { return Value(*fp, fp->multiply(value, b.value)); }
         IVP_CERT_INLINE Value operator/(const Value &b) const { return Value(*fp, fp->divide(value, b.value)); }
-        bool operator>(const Value &b) const { return fp->compare(value, b.value) == IVP_X87_Arithmetic::GREATER; }
-        bool operator>=(const Value &b) const
+        IVP_CERT_INLINE bool operator>(const Value &b) const { return fp->compare(value, b.value) == IVP_X87_Arithmetic::GREATER; }
+        IVP_CERT_INLINE bool operator>=(const Value &b) const
         {
             const IVP_X87_Arithmetic::Relation order = fp->compare(value, b.value);
             return order == IVP_X87_Arithmetic::GREATER || order == IVP_X87_Arithmetic::EQUAL;
@@ -228,6 +228,28 @@ class IVP_Eval : public IVP_X87_Evaluation<IVP_X87_Arithmetic>
 public:
     typedef IVP_X87_Evaluation<IVP_X87_Arithmetic &> Borrowed;
 };
+// These sites observe the inverse root after a double spill. The
+// surrounding projection can require a rounded retry even when this
+// independent store is easy to decide.
+template <class Eval>
+inline double ivp_stored_inverse_root(Eval &fp, const typename Eval::Value &square)
+{
+    return fp.store_double(fp.isqrt(square, 2));
+}
+
+#if IVP_X87_CERTIFICATES
+inline double ivp_stored_inverse_root(IVP_Rounded_Eval &fp, const IVP_Rounded_Eval::Value &square)
+{
+    if (square.value.lo == 0)
+    {
+        IVP_X87_Certified trial;
+        const double root = trial.store_double(trial.inverse_root(trial.load(square.value.hi), 2));
+        if (trial.decided()) return root;
+    }
+    return fp.store_double(fp.isqrt(square, 2));
+}
+#endif
+
 // Only fixed-size numeric results cross this boundary. Inputs can alias
 // the destination. The expression must have no other side effects.
 #if !IVP_X87_CERTIFICATES

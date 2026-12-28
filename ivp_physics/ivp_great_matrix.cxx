@@ -254,6 +254,9 @@ class IVP_Row_Sums
 {
     const IVP_X87_Control control;
     const bool enabled;
+#if IVP_X87_FUSED_STORES
+    const bool fused;
+#endif
     IVP_X87_Arithmetic model;
     IVP_Eval::Borrowed fp;
 
@@ -261,6 +264,9 @@ public:
     enum Order { FORWARD, REVERSE, SUBSTITUTE };
 
     IVP_Row_Sums() : control(IVP_X87_Control::current()), enabled(ivp_x87_can_certify(control)),
+#if IVP_X87_FUSED_STORES
+                     fused(enabled && IVP_X87_Control::has_lanes()),
+#endif
                      model(control), fp(model) {}
 
     template <Order order>
@@ -269,8 +275,11 @@ public:
         if (enabled)
         {
             x87_cert_dd_t sum;
-            const bool ok = order == FORWARD ? x87_cert_dd_dot_forward(a, b, size, &sum)
-                                             : x87_cert_dd_dot_backward(a, b, size, &sum);
+            const bool ok =
+#if IVP_X87_FUSED_STORES
+                fused ? ivp_row_product<order == FORWARD, true>(a, b, size, &sum) :
+#endif
+                ivp_row_product<order == FORWARD, false>(a, b, size, &sum);
             if (ok)
             {
                 if (order == SUBSTITUTE) sum = x87_cert_dd_add_f64(x87_cert_dd_neg(sum), base);
