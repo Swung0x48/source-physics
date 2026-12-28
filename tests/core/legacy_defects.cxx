@@ -94,6 +94,48 @@ public:
     }
 };
 
+static int test_movement_check_seed()
+{
+    // First draws of the original generator, starting at 1.
+    const unsigned seeds[] = {75, 5625, 421875, 31640625, 0x8d71d25bU, 0x7058a0a9U};
+    int seed = 1;
+    for (unsigned i = 0; i < sizeof(seeds) / sizeof(seeds[0]); ++i)
+    {
+        CHECK(ivp_rand(seed) == (seeds[i] & 0xffff) / 65536.0f);
+        CHECK((unsigned)seed == seeds[i]);
+    }
+
+    // One slow ball advances the movement check countdown once per step.
+    IVP_Material_Simple material(0.5, 0.0);
+    IVP_U_Point gravity(0, 0, 0);
+    IVP_Environment *first = make_environment("movement-check-first");
+    IVP_Environment *second = make_environment("movement-check-second");
+    first->set_gravity(&gravity);
+    second->set_gravity(&gravity);
+    make_ball(first, &material, 0, 0, 0, IVP_TRUE)->get_core()->speed.set(0.5f, 0, 0);
+    make_ball(second, &material, 0, 0, 0, IVP_TRUE)->get_core()->speed.set(0.5f, 0, 0);
+
+    const int intervals[] = {10, 15, 15, 17, 18, 19};
+    unsigned previous = 1;
+    for (unsigned i = 0; i < sizeof(seeds) / sizeof(seeds[0]); ++i)
+    {
+        for (int step = 0; step < intervals[i]; ++step)
+        {
+            CHECK((unsigned)first->get_movement_check_seed() == previous);
+            CHECK((unsigned)second->get_movement_check_seed() == previous);
+            first->simulate_variable_time_step(0.01f);
+            CHECK((unsigned)second->get_movement_check_seed() == previous);
+            second->simulate_variable_time_step(0.01f);
+        }
+        CHECK((unsigned)first->get_movement_check_seed() == seeds[i]);
+        CHECK((unsigned)second->get_movement_check_seed() == seeds[i]);
+        previous = seeds[i];
+    }
+    delete second;
+    delete first;
+    return 0;
+}
+
 static int test_time_event()
 {
     IVP_Environment *environment = make_environment("legacy-time-event-test");
@@ -1207,6 +1249,7 @@ int main(int argc, char **argv)
         std::fprintf(stderr, "usage: %s <defect>\n", argv[0]);
         return 2;
     }
+    if (std::strcmp(argv[1], "movement_check_seed") == 0) return test_movement_check_seed();
     if (std::strcmp(argv[1], "time_event") == 0) return test_time_event();
     if (std::strcmp(argv[1], "hull_check_budget") == 0) return test_hull_check_budget();
     if (std::strcmp(argv[1], "car_builder") == 0) return test_car_builder();

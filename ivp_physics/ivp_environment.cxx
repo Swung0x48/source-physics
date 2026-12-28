@@ -118,6 +118,7 @@ IVP_Environment::IVP_Environment(IVP_Environment_Manager *manager, IVP_Applicati
     current_time_code = 0;
     mindist_event_timestamp_reference = 0;
     next_movement_check = 0;
+    movement_check_seed = 1;
     debug_information = NULL;
     draw_vectors = NULL;
     integrated_energy_damp = 0.0;
