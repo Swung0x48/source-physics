@@ -548,6 +548,17 @@ int main()
         CHECK(difference.k[0] == 16777216.0 && difference.k[1] == -16777216.0);
     }
     {
+        IVP_FPU_Precision_Scope extended(64);
+        IVP_U_Quat unit;
+        unit.x = unit.y = unit.z = unit.w = 0.5;
+        unit.fast_normize_quat();
+        CHECK(unit.x == 0.5 && unit.y == 0.5 && unit.z == 0.5 && unit.w == 0.5);
+        unit.x = unit.y = unit.z = 0;
+        unit.w = 1 + 2 * P_DOUBLE_RES;
+        unit.fast_normize_quat();
+        CHECK(fabs(unit.w - 1) <= P_DOUBLE_RES);
+    }
+    {
         IVP_FPU_Precision_Scope scope(24);
         IVP_U_Quat q;
         q.w = 0.9995005f;
@@ -618,6 +629,35 @@ int main()
         CHECK(pt.k[0] == 1 && pt.k[1] == 4 && pt.k[2] == 3);
     }
 
+    {
+        IVP_U_Quat a, b;
+        a.x = a.y = a.z = 0;
+        a.w = 1;
+        b = a;
+        // Around the switch to spherical interpolation, both directions
+        // must follow the short arc even with an aliased destination.
+        for (int i = 1; i <= 100; ++i)
+        {
+            const double angle = i * 0.002;
+            b.x = sin(angle);
+            b.w = cos(angle);
+            b.set_interpolate_smoothly(&a, &b, 0.5);
+            CHECK(fabs(b.x - sin(angle * 0.5)) < 1e-6);
+            CHECK(fabs(b.w - cos(angle * 0.5)) < 1e-6);
+        }
+        for (int i = 0; i < 64; ++i)
+        {
+            b.w = (i & 1) ? -1 : 1;
+            b.x = i / 4096.0;
+            IVP_U_Quat out = a;
+            out.set_interpolate_smoothly(&out, &b, 0.5);
+            CHECK(out.w > 0.999 && out.y == 0 && out.z == 0);
+            CHECK((i & 1) ? out.x < 0 : out.x >= 0);
+            IVP_U_Matrix3 m;
+            out.set_matrix(&m);
+            CHECK(m.get_elem(0, 0) == 1);
+        }
+    }
     IVP_U_Quat rotation;
     a.init();
     reads = 0;
@@ -644,6 +684,28 @@ int main()
 
     IVP_U_Float_Point angles;
     angles.set(0, 0, 1);
+    {
+        IVP_U_Float_Point zero;
+        zero.set(0, 0, 0);
+        rotation.set_very_fast_multiple(&zero, -1.0);
+        CHECK(rotation.x == 0 && rotation.y == 0 && rotation.z == 0 && rotation.w == 1);
+    }
+#if IVP_ENABLE_X87_EMULATION
+    {
+        IVP_U_Quat axis;
+        axis.x = axis.w = 0.5;
+        axis.y = -0.5;
+        axis.z = 0.5;
+        axis.set_invert_mult(&axis, &axis);
+        CHECK(axis.x == 0 && axis.y == 0 && axis.z == 0 && axis.w == 1);
+        axis.x = 3; axis.w = 4;
+        axis.normize_quat();
+        CHECK(axis.x == 0.6 && axis.w == 0.8);
+        axis.x = axis.w = 0;
+        axis.normize_quat();
+        CHECK(axis.x == 0 && axis.w == 0);
+    }
+#endif
     rotation.set_very_fast_multiple(&angles, 1.0);
     CHECK(rotation.z == 0.5 - 0.125 * (1.0f / 6.0f));
 
@@ -661,6 +723,22 @@ int main()
     a.set_elem(1, 2, 1.0 - d);
     CHECK(inverse.real_invert(&a) == IVP_OK);
     CHECK(inverse.get_elem(0, 2) == -d * d);
+
+    // The small angle is eligible for the polynomial. Large angles
+    // must fall back and still follow the clipped branch.
+    angles.set(0.125f, -0.25f, 0.375f);
+    rotation.set_fast_multiple_with_clip(&angles, 1.0);
+    CHECK(rotation.x > 0 && rotation.y < 0 && rotation.z > 0 && rotation.w > 0.9);
+    angles.set(2.0f, 2.0f, 2.0f);
+    rotation.set_fast_multiple_with_clip(&angles, 1.0);
+    CHECK(rotation.w >= 0 && rotation.w < 0.01);
+
+    // A third of a turn around the body diagonal permutes the axes.
+    rotation.x = rotation.y = rotation.z = rotation.w = 0.5;
+    rotation.set_matrix(&b);
+    for (int row = 0; row < 3; ++row)
+        for (int col = 0; col < 3; ++col)
+            CHECK(b.get_elem(row, col) == (row == (col + 1) % 3 ? 1.0 : 0.0));
 
     // WZ retains the low bits of 2 * (1 + d) * (1 - d) until XY - WZ.
     rotation.x = rotation.y = 1.0;
@@ -734,6 +812,25 @@ int main()
         qf.x = 0.125f; qf.y = 0.25f; qf.z = -0.5f; qf.w = 1.0f;
         q2.x = qf.x; q2.y = qf.y; q2.z = qf.z; q2.w = qf.w;
         q_ref.set_mult_quat(&q1, &q2);
+        IVP_U_Quat in_place = q1;
+        in_place.set_mult_quat(&in_place, &q2);
+        CHECK(in_place.x == q_ref.x && in_place.y == q_ref.y &&
+              in_place.z == q_ref.z && in_place.w == q_ref.w);
+        for (int i = 1; i <= 512; ++i)
+        {
+            IVP_U_Quat v = q1;
+            v.x = i / 513.0;
+            v.y = i / -301.0;
+            v.z = i / 907.0;
+            v.w = i / -117.0;
+            IVP_U_Quat identity;
+            identity.x = identity.y = identity.z = 0;
+            identity.w = 1;
+            IVP_U_Quat r;
+            r.set_mult_quat(&v, &q2);
+            in_place.set_mult_quat(&r, &identity);
+            CHECK(in_place.x == r.x && in_place.y == r.y && in_place.z == r.z && in_place.w == r.w);
+        }
         reads = 0;
         q_inline.inline_set_mult_quat(&q1, &qf);
         CHECK(reads == 1);
