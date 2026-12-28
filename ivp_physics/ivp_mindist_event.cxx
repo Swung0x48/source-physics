@@ -135,11 +135,11 @@ struct IVP_Plane_Separation
         typename Eval::Vector normal, difference;
         for (int axis = 0; axis < 3; ++axis)
         {
-            typename Eval::Value sum = fp(B_w_f_c->get_elem(axis, 0)) * fp(point_of_area_object.k[0]);
+            typename Eval::Value sum = fp.product(B_w_f_c->get_elem(axis, 0), point_of_area_object.k[0]);
             if (axis != 2) sum = fp.spill_double(sum);
-            sum = fp(B_w_f_c->get_elem(axis, 1)) * fp(point_of_area_object.k[1]) + sum;
+            sum = fp.product(B_w_f_c->get_elem(axis, 1), point_of_area_object.k[1]) + sum;
             if (axis != 2) sum = fp.spill_double(sum);
-            sum = fp(B_w_f_c->get_elem(axis, 2)) * fp(point_of_area_object.k[2]) + sum;
+            sum = fp.product(B_w_f_c->get_elem(axis, 2), point_of_area_object.k[2]) + sum;
             typename Eval::Value plane = sum + fp(B_w_f_c->vv.k[axis]);
             if (axis != 2) plane = fp.spill_double(plane);
             const typename Eval::Value component = axis == 2 ?

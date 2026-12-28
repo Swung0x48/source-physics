@@ -136,6 +136,13 @@ static int check_float_bounds()
         const IVP_Float_Bounds::Value s = trial.spill_double(a) * trial(x[0]) + trial(x[3]);
         const IVP_X87_Value t = model.spill_double(b) * model(x[0]) + model(x[3]);
         CHECK(contains(s, t));
+        const double axis[3] = {x[3], x[2], x[1]};
+        const IVP_Float_Bounds::Value dot = trial.dot<2, 0, 1>(x, axis);
+        const IVP_X87_Value expected = model.dot<2, 0, 1>(x, axis);
+        CHECK(contains(dot, expected));
+        const IVP_Float_Bounds::Value wide[] = {a, s, dot};
+        const IVP_U_Float80 exact[] = {b.value, t.value, expected.value};
+        CHECK(contains(trial.dot<1, 2, 0>(wide, axis), model.dot<1, 2, 0>(exact, axis)));
         if (i % 2 == 0)
         {
             const IVP_Float_Bounds::Value root = trial.square_root(s * s);
@@ -262,6 +269,13 @@ int main()
         CHECK(projection.return_double(projection.absolute(negative) * negative) == -1.5625);
         CHECK(!(projection.absolute(negative) * negative >= projection(0.0)));
         CHECK(projection.decided());
+        const double step = 1.0 / 134217728;
+        const IVP_Certified_Eval::Value product = projection.product(1 + step, 1 - step);
+        const double residual = projection.store_double(product - projection(1.0));
+        CHECK(!projection.decided() || residual == -step * step);
+        IVP_Rounded_Eval refined;
+        CHECK(refined.store_double(refined.product(1 + step, 1 - step) - refined(1.0)) == -step * step);
+        CHECK(refined.decided());
         IVP_Float_Bounds simple;
         const IVP_Float_Bounds::Value projected = simple.dot_product(&normal, &speed);
         CHECK(!simple.greater(projected, simple(speed.k[0])));
@@ -291,6 +305,15 @@ int main()
         CHECK(!damping.decided());
         IVP_Float_Bounds bounds;
         const double half = 1.0 / (1u << 24);
+        const double inputs[] = {-0.0, 0.0, -1.0, 1.0 + half, 1.0 + 3 * half, 1e-38, 1e38};
+        for (unsigned k = 0; k < sizeof(inputs) / sizeof(*inputs); ++k)
+        {
+            IVP_Float_Bounds trial;
+            const float stored = trial.store_float(trial(inputs[k]));
+            float expected;
+            CHECK(trial.decided() == x87_cert_to_float(inputs[k], 0, &expected));
+            if (trial.decided()) CHECK(!memcmp(&stored, &expected, sizeof(stored)));
+        }
         CHECK(bounds.store_float(bounds(1.0) + bounds(half * 0.5)) == 1.0f);
         CHECK(bounds.decided());
         bounds.store_float(bounds(1.0) + bounds(half));
@@ -507,6 +530,18 @@ int main()
         out.add_multiple(&out, &delta, impulse);
         CHECK(reads == 1);
         CHECK(out.k[0] == -7.702435911305372e-10f);
+        IVP_U_Float_Point cancel;
+        cancel.set(1.0f, -2.0f, 1e38f);
+#if IVP_POINT_MULTIPLE_LANES
+        if (IVP_X87_Control::has_lanes())
+        {
+            const float original[] = {1.0f, -2.0f, 1e38f};
+            CHECK(!ivp_try_point_multiple(cancel.k, 1e150, cancel.k, cancel.k));
+            CHECK(!memcmp(original, cancel.k, sizeof(original)));
+        }
+#endif
+        cancel.add_multiple(&cancel, -1.0);
+        for (int i = 0; i < 3; ++i) CHECK(cancel.k[i] == 0.0f);
         IVP_FPU_Precision_Scope scope(53);
         out.add_multiple(&base, &delta, impulse);
         CHECK(out.k[0] == -7.70243535619386e-10f);
@@ -737,6 +772,13 @@ int main()
     angles.set(0.125f, -0.25f, 0.375f);
     rotation.set_fast_multiple_with_clip(&angles, 1.0);
     CHECK(rotation.x > 0 && rotation.y < 0 && rotation.z > 0 && rotation.w > 0.9);
+    angles.set(-0.0f, 0.0f, 0.125f);
+    rotation.set_fast_multiple_with_clip(&angles, 0.5);
+    CHECK(rotation.x == 0 && rotation.y == 0 && rotation.z > 0 && rotation.w > 0.99);
+    angles.set(1e-36f, -1e-36f, 0.0f);
+    rotation.set_fast_multiple_with_clip(&angles, 0.5);
+    CHECK(rotation.x == double(angles.k[0]) * 0.25 && rotation.y == -rotation.x);
+    CHECK(rotation.z == 0 && rotation.w == 1);
     angles.set(2.0f, 2.0f, 2.0f);
     rotation.set_fast_multiple_with_clip(&angles, 1.0);
     CHECK(rotation.w >= 0 && rotation.w < 0.01);

@@ -11,9 +11,14 @@ static IVP_X87_LANES_OP IVP_X87_Lanes lanes_negate(IVP_X87_Lanes a) { return _mm
 static IVP_X87_LANES_OP bool lanes_decided(IVP_X87_Lane_Mask decided) { return (lanes_bits(decided) & 7) == 7; }
 static IVP_X87_LANES_OP IVP_X87_Lanes lanes_yzx(IVP_X87_Lanes a) { return _mm256_permute4x64_pd(a, 0xc9); }
 static IVP_X87_LANES_OP IVP_X87_Lanes lanes_zxy(IVP_X87_Lanes a) { return _mm256_permute4x64_pd(a, 0xd2); }
-// a float is loaded as it is: an infinity or a NaN leaves its sums undecided
+// All finite floats fit the product range. The smallest nonzero
+// magnitude is 2^-149 and the largest is below 2^128. Even with
+// a double factor in the lane range the product is normal.
 static IVP_X87_LANES_OP IVP_X87_Lane_Mask lanes_loaded_as(const double *, IVP_X87_Lanes a) { return lanes_loaded(a); }
-static IVP_X87_LANES_OP IVP_X87_Lane_Mask lanes_loaded_as(const float *, IVP_X87_Lanes a) { return lanes_loaded(a); }
+static IVP_X87_LANES_OP IVP_X87_Lane_Mask lanes_loaded_as(const float *, IVP_X87_Lanes a)
+{
+    return lanes_less_equal(lanes_abs(a), lanes_all(3.4028234663852886e38));
+}
 
 static IVP_X87_LANES_OP void lanes_transpose(IVP_X87_Lanes row0, IVP_X87_Lanes row1, IVP_X87_Lanes row2, IVP_X87_Lanes column[3])
 {
@@ -53,15 +58,21 @@ static IVP_X87_LANES_OP __m128 lanes_store_float(IVP_X87_Lanes hi, IVP_X87_Lanes
         _mm256_castsi256_pd(_mm256_cvtepi32_epi64(_mm_castps_si128(_mm_cmpeq_ps(low, high))))));
     return _mm256_cvtpd_ps(hi);
 }
+// A refused expression leaves all three output components untouched.
+// This lets a point operation commit directly even when out aliases an input.
 static IVP_X87_LANES_OP bool lanes_finish(double *out, IVP_X87_Lanes hi, IVP_X87_Lanes lo, IVP_X87_Lanes error, IVP_X87_Lane_Mask decided)
 {
-    lanes_save_three(out, lanes_store(hi, lo, error, &decided));
-    return lanes_decided(decided);
+    const IVP_X87_Lanes result = lanes_store(hi, lo, error, &decided);
+    if (!lanes_decided(decided)) return false;
+    lanes_save_three(out, result);
+    return true;
 }
 static IVP_X87_LANES_OP bool lanes_finish(float *out, IVP_X87_Lanes hi, IVP_X87_Lanes lo, IVP_X87_Lanes error, IVP_X87_Lane_Mask decided)
 {
-    _mm_maskstore_ps(out, _mm_set_epi32(0, -1, -1, -1), lanes_store_float(hi, lo, error, &decided));
-    return lanes_decided(decided);
+    const __m128 result = lanes_store_float(hi, lo, error, &decided);
+    if (!lanes_decided(decided)) return false;
+    _mm_maskstore_ps(out, _mm_set_epi32(0, -1, -1, -1), result);
+    return true;
 }
 
 template <class T>

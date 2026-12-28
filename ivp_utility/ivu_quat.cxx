@@ -110,7 +110,7 @@ struct IVP_Small_Rotation
     void operator()(Eval &fp, IVP_DOUBLE *out) const
     {
         typedef typename Eval::Value Value;
-        const Value half = fp(factor) * fp(0.5);
+        const Value half = fp.product(factor, 0.5);
         const Value coefficient = fp(ivp_sixth);
         out[0] = fp.store_double(ivp_very_fast_sin(fp(angles[0]) * half, coefficient));
         out[1] = fp.store_double(ivp_very_fast_sin(fp(angles[1]) * half, coefficient));
@@ -149,15 +149,33 @@ struct IVP_Clipped_Rotation
     IVP_DOUBLE factor;
 
     template <class Eval>
+    typename Eval::Value angle(Eval &fp, int i) const
+    {
+        return fp(angles->k[i]);
+    }
+#if IVP_X87_CERTIFICATES
+    template <bool Fused>
+    typename IVP_Stored_Eval<Fused>::Value angle(IVP_Stored_Eval<Fused> &fp, int i) const
+    {
+        // Sine consumes a register, not a float store. Every finite
+        // float widens exactly. Check the double input range here and
+        // the polynomial domain after scaling, even for tiny angles.
+        return fp(double(angles->k[i]));
+    }
+#endif
+
+    template <class Eval>
     void operator()(Eval &fp, IVP_DOUBLE *result) const
     {
         typedef typename Eval::Value Value;
-        const Value half = fp(factor) * fp(0.5);
-        result[0] = fp.store_double(fp.sine(fp(angles->k[0]) * half));
-        result[1] = fp.store_double(fp.sine(fp(angles->k[1]) * half));
-        Value z = fp.sine(half * fp(angles->k[2]));
+        const Value half = fp.product(factor, 0.5);
+        result[0] = fp.store_double(fp.sine(angle(fp, 0) * half));
+        result[1] = fp.store_double(fp.sine(angle(fp, 1) * half));
+        Value z = fp.sine(half * angle(fp, 2));
         result[2] = fp.store_double(z);
-        Value square = ivp_square3(fp(result[0]), fp(result[1]), z);
+        // Only z retains the sine register. The other products have
+        // two stored operands, with no incoming low parts or radii.
+        Value square = fp.product(result[0], result[0]) + fp.product(result[1], result[1]) + z * z;
         if (square > fp(1.0))
         {
             const Value scale = fp(1.0 - P_RES_EPS) / fp.square_root(square);
@@ -165,7 +183,7 @@ struct IVP_Clipped_Rotation
             result[1] = fp.store_double(scale * fp(result[1]));
             z = scale * fp(result[2]);
             result[2] = fp.store_double(z);
-            square = ivp_square3(z, fp(result[1]), fp(result[0]));
+            square = z * z + fp.product(result[1], result[1]) + fp.product(result[0], result[0]);
         }
         result[3] = fp.store_double(fp.square_root(fp(1.0) - square));
     }

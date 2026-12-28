@@ -15,15 +15,15 @@ public:
         double center;
         double radius;
 
-        static Value rounded(double v, double error)
+        static IVP_CERT_INLINE Value rounded(double v, double error)
         {
             // Inflate propagated error before accumulating new rounding.
             const Value result = {v, error * (1.0 + 1e-12) + fabs(v) * (1.0 / 4503599627370496.0)};
             return result;
         }
-        Value operator+(Value b) const { return rounded(center + b.center, radius + b.radius); }
-        Value operator-(Value b) const { return rounded(center - b.center, radius + b.radius); }
-        Value operator*(Value b) const
+        IVP_CERT_INLINE Value operator+(Value b) const { return rounded(center + b.center, radius + b.radius); }
+        IVP_CERT_INLINE Value operator-(Value b) const { return rounded(center - b.center, radius + b.radius); }
+        IVP_CERT_INLINE Value operator*(Value b) const
         {
             const double product = center * b.center;
             const double error = (fabs(center) + radius) * b.radius + fabs(b.center) * radius;
@@ -69,7 +69,7 @@ public:
         return int(low);
     }
 
-    Value operator()(double x)
+    IVP_CERT_INLINE Value operator()(double x)
     {
         valid &= fabs(x) <= 1e40 && (x == 0 || fabs(x) >= 1e-60);
         const Value result = {x, 0};
@@ -98,14 +98,22 @@ public:
             out[i] = (*this)(a[j]) * (*this)(b[k]) - (*this)(a[k]) * (*this)(b[j]);
         }
     }
-    float store_float(Value x)
+    IVP_CERT_INLINE float store_float(Value x)
     {
-        float result = 0;
-        valid &= x87_cert_to_float(x.center, x.radius, &result);
+        // The expression entered through ivp_x87_can_certify. No
+        // environment changes between its stores. As in libx87,
+        // cover both endpoint roundings and use monotonicity. An
+        // exact input on a midpoint must keep the tie and its sign.
+        const double a = fabs(x.center);
+        const double reach = x.radius == 0 ? 0 : x.radius + 2.0 * X87_CERT_U53_GUARD * a;
+        const float result = float(x.center);
+        const bool range = (a >= X87_CERT_F32_MIN && a <= X87_CERT_F32_MAX)
+                        || (a == 0 && x.radius == 0);
+        valid &= range && x.radius >= 0 && float(x.center - reach) == result && float(x.center + reach) == result;
         return result;
     }
     float return_float(Value x) { return store_float(x); }
-    Value spill_float(Value x) { return (*this)(store_float(x)); }
+    IVP_CERT_INLINE Value spill_float(Value x) { return (*this)(store_float(x)); }
 
     Value square_root(Value x)
     {
@@ -121,20 +129,32 @@ public:
     }
     Value spill_double(Value x) const { return Value::rounded(x.center, x.radius); }
 
-    template <int X, int Y, int Z, class A, class B>
-    Value dot(const A *a, const B *b)
+private:
+    // The operands of a stored coordinate product have zero input
+    // radius. With the load checks above, a nonzero product is normal
+    // in both formats. Charge just its rounding, using the same product.
+    IVP_CERT_INLINE Value term(double x, double y)
     {
-        return ivp_dot3((*this)(a[X]), (*this)(a[Y]), (*this)(a[Z]),
-                        (*this)(b[X]), (*this)(b[Y]), (*this)(b[Z]));
+        const double product = (*this)(x).center * (*this)(y).center;
+        return Value::rounded(product, 0);
+    }
+    IVP_CERT_INLINE Value term(Value x, double y) { return x * (*this)(y); }
+    IVP_CERT_INLINE Value term(double x, Value y) { return (*this)(x) * y; }
+    IVP_CERT_INLINE Value term(Value x, Value y) { return x * y; }
+
+public:
+    template <int X, int Y, int Z, class A, class B>
+    IVP_CERT_INLINE Value dot(const A *a, const B *b)
+    {
+        return term(a[X], b[X]) + term(a[Y], b[Y]) + term(a[Z], b[Z]);
     }
 
     template <bool Inverse, int X, int Y, int Z, class T>
-    Value project(const IVP_U_Matrix3 *matrix, const T *v, int axis)
+    IVP_CERT_INLINE Value project(const IVP_U_Matrix3 *matrix, const T *v, int axis)
     {
-        return ivp_dot3((*this)(matrix->get_elem(Inverse ? X : axis, Inverse ? axis : X)),
-                        (*this)(matrix->get_elem(Inverse ? Y : axis, Inverse ? axis : Y)),
-                        (*this)(matrix->get_elem(Inverse ? Z : axis, Inverse ? axis : Z)),
-                        (*this)(v[X]), (*this)(v[Y]), (*this)(v[Z]));
+        return term(matrix->get_elem(Inverse ? X : axis, Inverse ? axis : X), v[X])
+             + term(matrix->get_elem(Inverse ? Y : axis, Inverse ? axis : Y), v[Y])
+             + term(matrix->get_elem(Inverse ? Z : axis, Inverse ? axis : Z), v[Z]);
     }
 };
 

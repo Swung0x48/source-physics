@@ -199,6 +199,16 @@ private:
     }
 
 public:
+    // The rounded pass uses the same split as the interval pass.
+    // Its operands are zero or within 2^+-400, leaving room for the
+    // split and every significant bit of a nonzero residual.
+    static IVP_CERT_INLINE x87_cert_pair_t exact_product(double a, double b)
+    {
+        double low;
+        const double high = two_product(a, b, &low);
+        return x87_cert_pair_make(high, low);
+    }
+
     static IVP_X87_Pair pair(double value)
     {
         IVP_X87_Pair result = {value, 0, 0};
@@ -346,7 +356,7 @@ public:
     }
     IVP_X87_Pair inverse_root(double square, int resolution_steps) { return inverse_root(pair(square), resolution_steps); }
 
-    IVP_X87_Pair square_root(IVP_X87_Pair value)
+    IVP_CERT_INLINE IVP_X87_Pair square_root(IVP_X87_Pair value)
     {
         normalize(&value);
         if (value.hi == 0 && value.error == 0) return value;
@@ -377,7 +387,7 @@ public:
     // + ... + A6 s^6), s = a * a, with the model's own coefficients (third_party/libx87/src/trans.c), evaluated
     // closer than the model does. tools/x87_trig_bounds.py derives the bound, the roundings of both sides, in units of
     // 2^-64 of the result. An error of the angle passes with a factor of at most 1.
-    IVP_X87_Pair sine(IVP_X87_Pair angle)
+    IVP_CERT_INLINE IVP_X87_Pair sine(IVP_X87_Pair angle)
     {
         static const double sine_bound = 1.8;
         static const double A[7] = {-0.16666666666666666, -9.251293849911468e-18, 0.008333333333333333, -0.0001984126984126825,

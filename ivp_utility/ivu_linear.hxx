@@ -144,11 +144,25 @@ bool ivp_try_point_multiple(const float *by, double scale, const float *base, fl
 #endif
 
 template <class Out, class Base, class Delta>
+inline void ivp_point_add_multiple_model(Out *out, const Base *base, const Delta *delta,
+                                         IVP_DOUBLE factor, IVP_X87_Control control)
+{
+    IVP_X87_Arithmetic fp(control);
+    const IVP_U_Float80 scale = fp.load(factor);
+    for (int i = 0; i < 3; ++i)
+        ivp_point_store(fp, fp.add(fp.multiply(fp.load(delta[i]), scale), fp.load(base[i])), out[i]);
+}
+
+template <class Out, class Base, class Delta>
 inline void ivp_point_add_multiple(Out *out, const Base *base, const Delta *delta, IVP_DOUBLE factor)
 {
     const IVP_X87_Control control = IVP_X87_Control::current();
 #if IVP_POINT_MULTIPLE_LANES
+#if IVP_X87_CERTIFICATES == 2
     Out candidate[3];
+#else
+    Out *candidate = out;
+#endif
     if (ivp_x87_can_certify(control) && IVP_X87_Control::has_lanes() &&
         ivp_try_point_multiple(delta, factor, base, candidate))
     {
@@ -160,15 +174,12 @@ inline void ivp_point_add_multiple(Out *out, const Base *base, const Delta *delt
             ivp_point_store(fp, fp.add(fp.multiply(fp.load(delta[i]), fp.load(factor)), fp.load(base[i])), expected);
             ivp_x87_check_store("point multiple", candidate[i], expected);
         }
-#endif
         for (int i = 0; i < 3; ++i) out[i] = candidate[i];
+#endif
         return;
     }
 #endif
-    IVP_X87_Arithmetic fp(control);
-    const IVP_U_Float80 scale = fp.load(factor);
-    for (int i = 0; i < 3; ++i)
-        ivp_point_store(fp, fp.add(fp.multiply(fp.load(delta[i]), scale), fp.load(base[i])), out[i]);
+    ivp_point_add_multiple_model(out, base, delta, factor, control);
 }
 #endif
 

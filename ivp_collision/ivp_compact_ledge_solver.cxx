@@ -583,7 +583,7 @@ struct IVP_Edge_Parameters
         return static_cast<IVP_FLOAT>(fp.store_double(value));
     }
 #if IVP_X87_CERTIFICATES
-    static IVP_FLOAT store(IVP_Float_Bounds &fp, IVP_Float_Bounds::Value value)
+    static IVP_CERT_INLINE IVP_FLOAT store(IVP_Float_Bounds &fp, IVP_Float_Bounds::Value value)
     {
         return fp.store_float(fp.spill_double(value));
     }

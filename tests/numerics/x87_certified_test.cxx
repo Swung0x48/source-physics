@@ -342,6 +342,18 @@ struct Corpus
             const Input in = input(static_cast<Kind>(i % KINDS));
             IVP_Rounded fp;
             IVP_X87_Arithmetic model;
+            const double left = in.d[0], right = in.d[1];
+            if (x87_cert_input_safe(left) && x87_cert_input_safe(right))
+            {
+                const x87_cert_pair_t product = IVP_X87_Certified::exact_product(left, right);
+                const x87_cert_pair_t expected = x87_cert_two_prod(left, right);
+                if (product.hi != expected.hi || product.lo != expected.lo)
+                {
+                    std::fprintf(stderr, "product residual at case %d\n", i);
+                    ++failures;
+                    return;
+                }
+            }
             IVP_Rounded::Register x = fp.pair(fp.load(in.d[0]));
             IVP_U_Float80 y = model.load(in.d[0]);
             for (int j = 1; j < 8 && fp.decided(); ++j)

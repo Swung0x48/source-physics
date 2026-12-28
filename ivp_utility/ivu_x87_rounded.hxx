@@ -24,7 +24,7 @@ private:
     // As in libx87's rounded product, hi is an even number of units.
     // Rounding lo against a shift of 1.5 * 2^52 units therefore breaks
     // ties to even. At a binade boundary use the spacing on lo's side.
-    Register rounded(double hi, double lo, double error)
+    IVP_CERT_INLINE Register rounded(double hi, double lo, double error)
     {
         check(hi);
         if (hi == 0)
@@ -51,7 +51,7 @@ private:
     // The correction is within 2^-53 of the leading result. Its products
     // and additions lose less than 2^-100 of the result, including the
     // omitted terms of the quotient and square root corrections.
-    Register corrected(double high, double correction)
+    IVP_CERT_INLINE Register corrected(double high, double correction)
     {
         const Register sum = x87_cert_two_sum(high, correction);
         return rounded(correction == 0 ? high : sum.hi, sum.lo,
@@ -75,9 +75,10 @@ public:
         return x87_cert_pair_make(exact.hi, exact.lo);
     }
 
-    Register add(Register a, Register b)
+    IVP_CERT_INLINE Register add(Register a, Register b)
     {
         const Register sum = x87_cert_two_sum(a.hi, b.hi);
+        if (a.lo == 0 && b.lo == 0) return rounded(sum.hi, sum.lo, 0);
         const Register low = x87_cert_two_sum(a.lo, b.lo);
         const Register part = x87_cert_two_sum(sum.lo, low.hi);
         const Register total = x87_cert_two_sum(sum.hi, part.hi);
@@ -104,7 +105,7 @@ public:
     Register multiply(double a, Register b) { return multiply(pair(a), b); }
     Register multiply(Register a, Register b)
     {
-        const Register p = x87_cert_two_prod(a.hi, b.hi);
+        const Register p = IVP_X87_Certified::exact_product(a.hi, b.hi);
         if (a.lo == 0 && b.lo == 0) return rounded(p.hi, p.lo, 0);
         return corrected(p.hi, p.lo + (a.hi * b.lo + a.lo * b.hi) + a.lo * b.lo);
     }
@@ -113,7 +114,7 @@ public:
         if (b.hi == 0) { give_up(); return pair(0); }
         const double q = a.hi / b.hi;
         check(q);
-        const Register p = x87_cert_two_prod(q, b.hi);
+        const Register p = IVP_X87_Certified::exact_product(q, b.hi);
         return corrected(q, ((((a.hi - p.hi) - p.lo) + a.lo) - q * b.lo) / b.hi);
     }
     Register square_root(Register a)
@@ -124,7 +125,7 @@ public:
             return a;
         }
         const double root = sqrt(a.hi);
-        const Register p = x87_cert_two_prod(root, root);
+        const Register p = IVP_X87_Certified::exact_product(root, root);
         return corrected(root, (((a.hi - p.hi) - p.lo) + a.lo) * (0.5 / root));
     }
 

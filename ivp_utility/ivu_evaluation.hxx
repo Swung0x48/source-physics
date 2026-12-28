@@ -70,6 +70,7 @@ public:
     explicit IVP_X87_Evaluation(IVP_X87_Arithmetic &context) : fp(context) {}
     IVP_X87_Arithmetic &context() { return fp; }
     template <class T> Value operator()(T x) { return Value(fp, x); }
+    Value product(double a, double b) { return (*this)(a) * (*this)(b); }
     Value twice(const Value &x) { return Value(fp, fp.twice(x.value)); }
     Value sine(const Value &x) { return Value(fp, fp.sine(x.value)); }
     Value absolute(const Value &x) { return Value(fp, fp.absolute(x.value)); }
@@ -145,6 +146,10 @@ public:
     typedef Register Vector[3];
     bool decided() const { return fp.decided(); }
     template <class T> IVP_CERT_INLINE Value operator()(T x) { return Value(fp, fp.pair(fp.load(x))); }
+    IVP_CERT_INLINE Value product(double a, double b)
+    {
+        return Value(fp, fp.multiply(fp.load(a), fp.load(b)));
+    }
     Value operator()(Register x) { return Value(fp, x); }
     Value dot_product(const IVP_U_Float_Point *a, const IVP_U_Float_Point *b)
     {
@@ -154,17 +159,17 @@ public:
         return Value(fp, fp.add(fp.add(z, y), x));
     }
     Register store_extended(const Value &x) { return x.value; }
-    float store_float(const Value &x) { return fp.store_float(x.value); }
-    double store_double(const Value &x) { return fp.store_double(x.value); }
+    IVP_CERT_INLINE float store_float(const Value &x) { return fp.store_float(x.value); }
+    IVP_CERT_INLINE double store_double(const Value &x) { return fp.store_double(x.value); }
     float return_float(const Value &x) { return store_float(x); }
     double return_double(const Value &x) { return store_double(x); }
     Value absolute(const Value &x) { return Value(fp, fp.absolute(x.value)); }
     Value twice(const Value &x) { return x + x; }
-    Value square_root(const Value &x) { return Value(fp, fp.square_root(x.value)); }
-    Value isqrt(const Value &x, int steps) { return Value(fp, fp.inverse_root(x.value, steps)); }
+    IVP_CERT_INLINE Value square_root(const Value &x) { return Value(fp, fp.square_root(x.value)); }
+    IVP_CERT_INLINE Value isqrt(const Value &x, int steps) { return Value(fp, fp.inverse_root(x.value, steps)); }
     Value exponential(const Value &x) { return Value(fp, fp.exponential(x.value)); }
     int truncate_int(const Value &x) { return fp.truncate_int(x.value); }
-    Value sine(const Value &x) { return Value(fp, fp.sine(x.value)); }
+    IVP_CERT_INLINE Value sine(const Value &x) { return Value(fp, fp.sine(x.value)); }
     Value arctangent(const Value &y, const Value &x) { return Value(fp, fp.arctangent(y.value, x.value)); }
     Value spill_double(const Value &x) { return (*this)(store_double(x)); }
     Value spill_float(const Value &x) { return (*this)(store_float(x)); }
@@ -195,7 +200,7 @@ public:
     }
 
     template <int X, int Y, int Z, class T>
-    Value square(const T *v)
+    IVP_CERT_INLINE Value square(const T *v)
     {
         return dot<X, Y, Z>(v, v);
     }

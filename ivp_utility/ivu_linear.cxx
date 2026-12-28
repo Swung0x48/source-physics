@@ -1550,6 +1550,15 @@ IVP_X87_ROW_FN bool ivp_try_point_multiple(const float *by, double scale, const 
 }
 IVP_X87_ROW_FN bool ivp_try_point_multiple(const float *by, double scale, const float *start, float *out)
 {
+    // Only the float store is observed. Binary64 loses at most one
+    // unit each on the product and the sum. Eight units cover both
+    // evaluations and rounding the bound. Refine a canceled lane
+    // before sending a whole point to the model.
+    const IVP_X87_Lanes from = lanes_three(by), to = lanes_three(start), factor = lanes_all(scale);
+    const IVP_X87_Lanes product = lanes_mul(from, factor), sum = lanes_add(product, to);
+    const IVP_X87_Lanes size = lanes_add(lanes_abs(product), lanes_abs(to));
+    const IVP_X87_Lanes error = lanes_mul(size, lanes_all(8.0 / 9007199254740992.0));
+    if (lanes_finish(out, sum, lanes_all(0), error, lanes_loaded(factor))) return true;
     return lanes_multiple(by, scale, start, out);
 }
 #endif
