@@ -106,6 +106,9 @@ protected:
     static IVP_Compact_Ledge *try_to_build_convex_ledge_from_qhull_result(IVP_Qhull_Context *context, IVP_U_Vector<IVP_U_Point> *points, IVP_BOOL *skip_point, unsigned int *skip_list, unsigned int *use_list);
 
 public:
+    // A cached hull must leave the same precision as point conversion.
+    static void select_conversion_precision();
+
     static void cleanup();
 
     static IVP_Compact_Ledge *convert_triangle_to_compace_ledge(IVP_U_Point *p0, IVP_U_Point *p1, IVP_U_Point *p2);
