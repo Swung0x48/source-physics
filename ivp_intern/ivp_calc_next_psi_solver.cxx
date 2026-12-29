@@ -24,6 +24,39 @@ IVP_DOUBLE IVP_Calc_Next_PSI_Solver::get_longest_time_step_dependent_on_rot()
     return (MAX_OBJECT_ROT_SPEED / rot_speed_scalar);
 }
 
+#if IVP_ENABLE_X87_EMULATION
+struct IVP_Inertia_Difference
+{
+    const float *inertia, *inverse;
+
+    template <class Eval>
+    void operator()(Eval &fp, IVP_DOUBLE *out) const
+    {
+        for (int j = 0; j < 3; ++j)
+            out[j] = fp.store_double((fp(inertia[(j + 1) % 3]) - fp(inertia[(j + 2) % 3])) * fp(inverse[j]));
+    }
+};
+
+struct IVP_Angular_Step
+{
+    const float *speed;
+    const IVP_DOUBLE *difference;
+    IVP_DOUBLE dt;
+
+    template <class Eval>
+    void operator()(Eval &fp, float *out) const
+    {
+        for (int j = 0; j < 3; ++j)
+        {
+            const float acceleration = fp.store_float(fp(speed[(j + 1) % 3]) * fp(speed[(j + 2) % 3]) * fp(difference[j]));
+            typename Eval::Value next = fp(acceleration) * fp(dt) + fp(speed[j]);
+            if (j == 2) next = fp.spill_double(next);
+            out[j] = fp.store_float(next);
+        }
+    }
+};
+#endif
+
 /********************
  * calculate the rotation quaternion
  *************/
@@ -76,14 +109,9 @@ inline void IVP_Calc_Next_PSI_Solver::calc_rotation_matrix(IVP_DOUBLE delta_sim_
 #if IVP_ENABLE_X87_EMULATION
     // Win32 rounds the inertia coefficient to double and the angular acceleration
     // to float. Keep the input products wide until those writes.
-    IVP_Eval fp;
-    const IVP_Eval::Value step = fp(dt);
+    const IVP_Inertia_Difference inertia = {ri->k, iri->k};
     IVP_U_Point diff_other_rot_inertia_div_this;
-    for (int axis = 0; axis < 3; ++axis)
-    {
-        const int y = (axis + 1) % 3, z = (axis + 2) % 3;
-        diff_other_rot_inertia_div_this.k[axis] = fp.store_double((fp(ri->k[y]) - fp(ri->k[z])) * fp(iri->k[axis]));
-    }
+    ivp_evaluate_stores<3>("inertia difference", inertia, diff_other_rot_inertia_div_this.k);
 #else
     IVP_U_Point diff_other_rot_inertia_div_this((ri->k[1] - ri->k[2]) * iri->k[0],
                                                 (ri->k[2] - ri->k[0]) * iri->k[1],
@@ -92,16 +120,9 @@ inline void IVP_Calc_Next_PSI_Solver::calc_rotation_matrix(IVP_DOUBLE delta_sim_
     for (int i = 1;; i++)
     {
 #if IVP_ENABLE_X87_EMULATION
+        const IVP_Angular_Step update = {pc->rot_speed.k, diff_other_rot_inertia_div_this.k, dt};
         IVP_FLOAT angular[3];
-        for (int axis = 0; axis < 3; ++axis)
-        {
-            const int y = (axis + 1) % 3, z = (axis + 2) % 3;
-            const IVP_FLOAT hp = fp.store_float(fp(pc->rot_speed.k[y]) * fp(pc->rot_speed.k[z]) *
-                                                fp(diff_other_rot_inertia_div_this.k[axis]));
-            IVP_Eval::Value speed = fp(hp) * step + fp(pc->rot_speed.k[axis]);
-            if (axis == 2) speed = fp.spill_double(speed);
-            angular[axis] = fp.store_float(speed);
-        }
+        ivp_evaluate_floats<3>("angular step", update, angular);
         for (int axis = 0; axis < 3; ++axis)
             pc->rot_speed.k[axis] = angular[axis];
 #else
@@ -172,6 +193,20 @@ no_sim_speedup:
 /*new version*/
 /* only called of moving objects */
 /* needs speed rot_speed  next_psi_time */
+#if IVP_ENABLE_X87_EMULATION
+struct IVP_Step_Speed
+{
+    const IVP_FLOAT *speed;
+
+    template <class Eval>
+    void operator()(Eval &fp, IVP_FLOAT *out) const
+    {
+        const typename Eval::Value square = ivp_square3(fp(speed[0]), fp(speed[1]), fp(speed[2]));
+        *out = fp.store_float(fp.square_root(square));
+    }
+};
+#endif
+
 void IVP_Calc_Next_PSI_Solver::calc_next_PSI_matrix(IVP_Event_Sim *event_sim, IVP_U_Vector<IVP_Hull_Manager_Base> *active_hull_managers_out)
 {
     IVP_IF(1)
@@ -188,8 +223,13 @@ void IVP_Calc_Next_PSI_Solver::calc_next_PSI_matrix(IVP_Event_Sim *event_sim, IV
         core->clip_velocity(&core->speed, &core->rot_speed);
     }
 
+#if IVP_ENABLE_X87_EMULATION
+    const IVP_Step_Speed speed = {core->speed.k};
+    ivp_evaluate_floats<1>("step speed", speed, &core->current_speed);
+#else
     IVP_Eval speed_fp;
     core->current_speed = speed_fp.store_float(speed_fp.real_length(&core->speed));
+#endif
     // RVA 0x1E300 keeps the event's binary64 step through rotation integration.
     IVP_DOUBLE simulation_delta_time = event_sim->delta_time;
     core->i_delta_time = event_sim->i_delta_time;
@@ -234,37 +274,56 @@ void IVP_Calc_Next_PSI_Solver::calc_next_PSI_matrix(IVP_Event_Sim *event_sim, IV
     }
 }
 
+#if IVP_ENABLE_X87_EMULATION && !defined(IVP_NO_DOUBLE)
+struct IVP_Rotation_Step
+{
+    const IVP_U_Quat *q_core_f_core;
+    const IVP_Core *core;
+
+    template <class Eval>
+    void operator()(Eval &fp, IVP_FLOAT *rotation) const
+    {
+        const IVP_DOUBLE components[3] = { q_core_f_core->x, q_core_f_core->y, q_core_f_core->z };
+        const typename Eval::Value square = fp.template square<0, 1, 2>(components);
+        const IVP_DOUBLE stored_square = fp.store_double(square);
+        if (square > fp(P_DOUBLE_EPS))
+        {
+            const typename Eval::Value inverse = fp.isqrt(square, 3);
+            const typename Eval::Value angle = inverse * fp(stored_square);
+            const typename Eval::Value angle2 = angle * angle;
+            const typename Eval::Value angle3 = angle2 * angle;
+            const typename Eval::Value polynomial = angle3 * angle2 * fp(0.40414f) + angle3 * fp(1.0f / 6.0f) + angle;
+            const typename Eval::Value omega = polynomial * fp(core->i_delta_time);
+            rotation[0] = fp.store_float(omega + omega);
+            const IVP_U_Matrix *matrix = &core->m_world_f_core_last_psi;
+            for (int axis = 0; axis < 3; ++axis)
+            {
+                const typename Eval::Value world = axis == 0 ?
+                    fp.template project<false, 2, 1, 0>(matrix, components, axis) :
+                    fp.spill_double(fp.template project<false, 0, 2, 1>(matrix, components, axis));
+                rotation[axis + 1] = fp.store_float(world * inverse);
+            }
+        }
+        else
+        {
+            rotation[0] = 0.0f;
+            rotation[1] = 1.0f;
+            rotation[2] = rotation[3] = 0.0f;
+        }
+        rotation[4] = fp.store_float(fp(rotation[0]) * fp(core->max_surface_deviation));
+    }
+};
+#endif
+
 void IVP_Calc_Next_PSI_Solver::calc_psi_rotation_axis(const IVP_U_Quat *q_core_f_core)
 {
 #if IVP_ENABLE_X87_EMULATION && !defined(IVP_NO_DOUBLE)
-    IVP_Eval fp;
-    const IVP_DOUBLE components[3] = { q_core_f_core->x, q_core_f_core->y, q_core_f_core->z };
-    const IVP_Eval::Value square = fp.square<0, 1, 2>(components);
-    const IVP_DOUBLE stored_square = fp.store_double(square);
-    if (square > fp(P_DOUBLE_EPS))
-    {
-        const IVP_Eval::Value inverse = fp.isqrt(square, 3);
-        const IVP_Eval::Value angle = inverse * fp(stored_square);
-        const IVP_Eval::Value angle2 = angle * angle;
-        const IVP_Eval::Value angle3 = angle2 * angle;
-        const IVP_Eval::Value polynomial = angle3 * angle2 * fp(0.40414f) + angle3 * fp(1.0f / 6.0f) + angle;
-        const IVP_Eval::Value omega = polynomial * fp(core->i_delta_time);
-        core->abs_omega = fp.store_float(omega + omega);
-        const IVP_U_Matrix *matrix = &core->m_world_f_core_last_psi;
-        for (int axis = 0; axis < 3; ++axis)
-        {
-            const IVP_Eval::Value world = axis == 0 ?
-                fp.project<false, 2, 1, 0>(matrix, components, axis) :
-                fp.spill_double(fp.project<false, 0, 2, 1>(matrix, components, axis));
-            core->rotation_axis_world_space.k[axis] = fp.store_float(world * inverse);
-        }
-    }
-    else
-    {
-        core->abs_omega = 0.0f;
-        core->rotation_axis_world_space.set(1.0f, 0.0f, 0.0f);
-    }
-    core->max_surface_rot_speed = fp.store_float(fp(core->abs_omega) * fp(core->max_surface_deviation));
+    IVP_FLOAT rotation[5];
+    const IVP_Rotation_Step step = {q_core_f_core, core};
+    ivp_evaluate_stores<5>("rotation step", step, rotation);
+    core->abs_omega = rotation[0];
+    core->rotation_axis_world_space.set(rotation[1], rotation[2], rotation[3]);
+    core->max_surface_rot_speed = rotation[4];
 #else
     IVP_DOUBLE qlen=q_core_f_core->x*q_core_f_core->x+q_core_f_core->y*q_core_f_core->y+q_core_f_core->z*q_core_f_core->z;
     if(qlen>P_DOUBLE_EPS) {

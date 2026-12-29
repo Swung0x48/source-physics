@@ -52,7 +52,34 @@ IVP_Mindist_Settings ivp_mindist_settings;
 void IVP_Mindist_Event_Solver::calculate_speed_bounds(const IVP_Core *core0, const IVP_Core *core1)
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_Eval fp;
+    const IVP_X87_Control control = IVP_X87_Control::current();
+#if IVP_X87_CERTIFICATES
+    if (ivp_x87_can_certify(control))
+    {
+        IVP_X87_Certified trial;
+        const IVP_X87_Sum surface = trial.add(double(trial.load(core0->max_surface_rot_speed)),
+                                              double(trial.load(core1->max_surface_rot_speed)));
+        const IVP_X87_Sum linear = trial.add(double(trial.load(core1->current_speed)),
+                                             double(trial.load(core0->current_speed)));
+        const double rotation = trial.store_double(surface);
+        const double worst = trial.store_double(trial.add(linear, surface));
+        if (trial.decided())
+        {
+#if IVP_X87_CERTIFICATES == 2
+            IVP_X87_Arithmetic model(control);
+            IVP_Eval::Borrowed fp(model);
+            const IVP_Eval::Value turn = fp(core0->max_surface_rot_speed) + fp(core1->max_surface_rot_speed);
+            ivp_x87_check_store("rotation bound", rotation, fp.store_double(turn));
+            ivp_x87_check_store("speed bound", worst, fp.store_double(fp(core1->current_speed) + fp(core0->current_speed) + turn));
+#endif
+            sum_max_surface_rot_speed = rotation;
+            worst_case_speed = worst;
+            return;
+        }
+    }
+#endif
+    IVP_X87_Arithmetic model(control);
+    IVP_Eval::Borrowed fp(model);
     const IVP_Eval::Value surface = fp(core0->max_surface_rot_speed) + fp(core1->max_surface_rot_speed);
     sum_max_surface_rot_speed = fp.store_double(surface);
     worst_case_speed = fp.store_double(fp(core1->current_speed) + fp(core0->current_speed) + surface);
@@ -62,22 +89,53 @@ void IVP_Mindist_Event_Solver::calculate_speed_bounds(const IVP_Core *core0, con
 #endif
 }
 
+#if IVP_ENABLE_X87_EMULATION
+template <class Eval>
+static typename Eval::Value ivp_predict_speed(Eval &fp, const IVP_U_Float_Point *plane,
+    const IVP_Core *core0, const IVP_Core *core1, typename Eval::Value &projected)
+{
+    const typename Eval::Value speed1 = fp.dot_product(plane, &core1->speed);
+    const typename Eval::Value speed0 = fp.dot_product(plane, &core0->speed);
+    const typename Eval::Value axis0 = fp.dot_product(plane, &core0->rotation_axis_world_space);
+    const typename Eval::Value axis1 = fp.dot_product(plane, &core1->rotation_axis_world_space);
+    projected = speed1 - speed0;
+    const typename Eval::Value rotation0 = fp.square_root(fp(1.001f) - axis0 * axis0) * fp(core0->max_surface_rot_speed);
+    const typename Eval::Value rotation1 = fp.square_root(fp(1.001f) - axis1 * axis1) * fp(core1->max_surface_rot_speed);
+    const typename Eval::Value maximum = projected + (rotation0 + rotation1);
+    return maximum;
+}
+
+template <class Eval>
+static typename Eval::Value ivp_project_speeds(Eval &fp, const IVP_U_Float_Point *plane,
+    const IVP_Core *core0, const IVP_Core *core1, IVP_DOUBLE &projected_center_speed, IVP_DOUBLE &max_coll_speed)
+{
+    typename Eval::Value center = fp(0.0);
+    const typename Eval::Value maximum = ivp_predict_speed(fp, plane, core0, core1, center);
+    projected_center_speed = fp.store_double(center);
+    max_coll_speed = fp.store_double(maximum);
+    return maximum;
+}
+
+template <class Eval>
+static bool ivp_reaches_contact(Eval &fp, const typename Eval::Value &speed,
+    IVP_DOUBLE now, IVP_DOUBLE next, IVP_FLOAT current_length, IVP_FLOAT collision_distance)
+{
+    // An unordered speed fails the threshold test, but an unordered bound admits the candidate.
+    if (!(speed >= fp(ivp_mindist_settings.speed_after_keeper_dist)) && !(speed >= fp(P_DOUBLE_EPS)))
+        return false;
+    const typename Eval::Value bound = (fp(next) - fp(now)) * speed + fp(collision_distance);
+    return !(fp(current_length) >= bound);
+}
+#endif
+
 void IVP_Mindist_Event_Solver::calculate_projected_speed(const IVP_U_Float_Point *plane,
                                                         const IVP_Core *core0, const IVP_Core *core1,
                                                         IVP_U_Float80 *maximum_extended)
 {
 #if IVP_ENABLE_X87_EMULATION
     IVP_Eval fp;
-    const IVP_Eval::Value speed1 = fp.dot_product(plane, &core1->speed);
-    const IVP_Eval::Value speed0 = fp.dot_product(plane, &core0->speed);
-    const IVP_Eval::Value axis0 = fp.dot_product(plane, &core0->rotation_axis_world_space);
-    const IVP_Eval::Value axis1 = fp.dot_product(plane, &core1->rotation_axis_world_space);
-    const IVP_Eval::Value projected = speed1 - speed0;
-    projected_center_speed = fp.store_double(projected);
-    const IVP_Eval::Value rotation0 = fp.square_root(fp(1.001f) - axis0 * axis0) * fp(core0->max_surface_rot_speed);
-    const IVP_Eval::Value rotation1 = fp.square_root(fp(1.001f) - axis1 * axis1) * fp(core1->max_surface_rot_speed);
-    const IVP_Eval::Value maximum = projected + (rotation0 + rotation1);
-    max_coll_speed = fp.store_double(maximum);
+    const IVP_Eval::Value maximum = ivp_project_speeds(fp, plane, core0, core1,
+                                                        projected_center_speed, max_coll_speed);
     if (maximum_extended) *maximum_extended = fp.store_extended(maximum);
 #else
     projected_center_speed=core1->speed.dot_product(plane)-core0->speed.dot_product(plane);
@@ -96,14 +154,81 @@ bool IVP_Mindist_Event_Solver::collision_is_possible(const IVP_U_Float80 *maximu
 #if IVP_ENABLE_X87_EMULATION
     IVP_Eval fp;
     const IVP_Eval::Value speed = fp(*maximum_extended);
-    // An unordered speed fails the threshold test, but an unordered bound admits the candidate.
-    if (!(speed >= fp(ivp_mindist_settings.speed_after_keeper_dist)) && !(speed >= fp(P_DOUBLE_EPS)))
-        return false;
-    const IVP_Eval::Value bound = (fp(next) - fp(now)) * speed + fp(collision_distance);
-    return !(fp(current_length) >= bound);
+    return ivp_reaches_contact(fp, speed, now, next, current_length, collision_distance);
 #else
     if(max_coll_speed<ivp_mindist_settings.speed_after_keeper_dist && max_coll_speed<P_DOUBLE_EPS) return false;
     return current_length<collision_distance+(next-now)*max_coll_speed;
+#endif
+}
+
+// A private use of the extended maximum. Certify both its stored
+// projections and the comparison before publishing either one.
+static bool ivp_possible_contact(IVP_Mindist_Event_Solver &solver, const IVP_U_Float_Point *plane,
+    const IVP_Core *core0, const IVP_Core *core1, IVP_FLOAT length, IVP_FLOAT distance)
+{
+    const IVP_DOUBLE now = solver.t_now.get_time(), next = solver.t_max.get_time();
+#if IVP_X87_CERTIFICATES
+    const IVP_X87_Control control = IVP_X87_Control::current();
+    const IVP_X87_Control comparison = IVP_X87_Control::current();
+    const bool enabled = ivp_x87_can_certify(control) && ivp_x87_can_certify(comparison);
+    IVP_DOUBLE projected, maximum;
+    bool candidate = false, decided = false, separated = false;
+    if (enabled)
+    {
+        // This local solver is discarded when there is no contact.
+        // In that case no stored speed is needed, only the decision.
+        IVP_Float_Bounds trial;
+        IVP_Float_Bounds::Value center;
+        const IVP_Float_Bounds::Value speed = ivp_predict_speed(trial, plane, core0, core1, center);
+        const IVP_Float_Bounds::Value bound = (trial(next) - trial(now)) * speed + trial(distance);
+        separated = trial.greater(trial(length), bound) && trial.decided();
+        if (!separated)
+        {
+            IVP_Certified_Eval fast;
+            const IVP_Certified_Eval::Value value = ivp_project_speeds(fast, plane, core0, core1, projected, maximum);
+            candidate = ivp_reaches_contact(fast, value, now, next, length, distance);
+            decided = fast.decided();
+            if (!decided)
+            {
+                IVP_Rounded_Eval retry;
+                const IVP_Rounded_Eval::Value exact = ivp_project_speeds(retry, plane, core0, core1, projected, maximum);
+                candidate = ivp_reaches_contact(retry, exact, now, next, length, distance);
+                decided = retry.decided();
+            }
+        }
+    }
+#if IVP_X87_CERTIFICATES != 2
+    if (separated) return false;
+    if (decided)
+    {
+        solver.projected_center_speed = projected;
+        solver.max_coll_speed = maximum;
+        return candidate;
+    }
+#endif
+    IVP_X87_Arithmetic projection_model(control), comparison_model(comparison);
+    IVP_Eval::Borrowed fp(projection_model), check(comparison_model);
+    const IVP_U_Float80 speed = fp.store_extended(ivp_project_speeds(fp, plane, core0, core1,
+        solver.projected_center_speed, solver.max_coll_speed));
+    const bool result = ivp_reaches_contact(check, check(speed), now, next, length, distance);
+#if IVP_X87_CERTIFICATES == 2
+    if (separated) ivp_x87_check_store("separated", false, result);
+    if (decided)
+    {
+        ivp_x87_check_store("projected speed", projected, solver.projected_center_speed);
+        ivp_x87_check_store("maximum speed", maximum, solver.max_coll_speed);
+        ivp_x87_check_store("contact prediction", candidate, result);
+    }
+#endif
+    return result;
+#else
+    IVP_U_Float80 *speed = 0;
+#if IVP_ENABLE_X87_EMULATION
+    IVP_U_Float80 value;
+    speed = &value;
+#endif
+    solver.calculate_projected_speed(plane, core0, core1, speed);
+    return solver.collision_is_possible(speed, now, next, length, distance);
 #endif
 }
 
@@ -1064,11 +1189,6 @@ void IVP_Mindist::update_exact_mindist_events(IVP_BOOL allow_hull_conversion, IV
 
     // speed is speed toward each other
     IVP_Mindist_Event_Solver mim;
-    IVP_U_Float80 *maximum_extended = 0;
-#if IVP_ENABLE_X87_EMULATION
-    IVP_U_Float80 maximum_value;
-    maximum_extended = &maximum_value;
-#endif
     mim.calculate_speed_bounds(core0,core1);
 
     if (this->index != IVP_U_MINLIST_UNUSED)
@@ -1096,16 +1216,11 @@ void IVP_Mindist::update_exact_mindist_events(IVP_BOOL allow_hull_conversion, IV
         }
     }
 
-    {
-        mim.calculate_projected_speed(&contact_plane,core0,core1,maximum_extended);
-        mim.t_now = env->get_current_time();
-        mim.t_max = env->get_next_PSI_time();
-    }
-
+    mim.t_now = env->get_current_time();
+    mim.t_max = env->get_next_PSI_time();
     IVP_DOUBLE len = get_length();
-
-    if(!mim.collision_is_possible(maximum_extended,mim.t_now.get_time(),mim.t_max.get_time(),
-                                  static_cast<IVP_FLOAT>(len),static_cast<IVP_FLOAT>(get_coll_dist())))
+    if (!ivp_possible_contact(mim, &contact_plane, core0, core1,
+                              static_cast<IVP_FLOAT>(len), static_cast<IVP_FLOAT>(get_coll_dist())))
         return;
 
     IVP_IF(ivp_check_debug_mindist(this))

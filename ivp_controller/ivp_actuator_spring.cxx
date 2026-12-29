@@ -202,6 +202,32 @@ IVP_Actuator_Spring_Active::~IVP_Actuator_Spring_Active()
 	}
 }
 
+#if IVP_ENABLE_X87_EMULATION
+struct IVP_Spring_Force
+{
+    const IVP_U_Float_Point *direction, *relative;
+    IVP_FLOAT spring_length, rest_length, constant, damping, lateral_damping;
+    IVP_DOUBLE time_step;
+
+    template <class Eval>
+    void operator()(Eval &fp, IVP_FLOAT *components) const
+    {
+        const IVP_DOUBLE force = fp.store_double((fp(spring_length) - fp(rest_length)) * fp(constant));
+        const typename Eval::Value axial_speed = fp.template dot<2, 1, 0>(direction->k, relative->k);
+        const typename Eval::Value axial = (fp(force) - axial_speed * fp(damping)) * fp(time_step);
+        const typename Eval::Value lateral = -(fp(lateral_damping) * fp(time_step));
+        for (int i = 0; i < 3; ++i)
+        {
+            typename Eval::Value value = fp(direction->k[i]) * axial;
+            if (i != 2) value = fp.spill_float(value);
+            value = fp(relative->k[i]) * lateral + value;
+            if (i != 0) value = fp.spill_double(value);
+            components[i] = fp.store_float(value);
+        }
+    }
+};
+#endif
+
 // RVA 0x146D0: keep axial Z force and both damping factors in x87.
 // X/Y axial forces spill to float; Y/Z damping sums spill to double.
 static void spring_force_vector(const IVP_U_Float_Point *direction,
@@ -210,21 +236,11 @@ static void spring_force_vector(const IVP_U_Float_Point *direction,
     IVP_DOUBLE time_step, IVP_U_Float_Point *output)
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_Eval fp;
-    const IVP_DOUBLE force = fp.store_double((fp(spring_length) - fp(rest_length)) * fp(constant));
-    const IVP_Eval::Value axial_speed = fp.dot<2, 1, 0>(direction->k, relative->k);
-    const IVP_Eval::Value axial = (fp(force) - axial_speed * fp(damping)) * fp(time_step);
-    const IVP_Eval::Value lateral = -(fp(lateral_damping) * fp(time_step));
-    IVP_FLOAT components[3];
-    for (int i = 0; i < 3; ++i)
-    {
-        IVP_Eval::Value value = fp(direction->k[i]) * axial;
-        if (i != 2) value = fp.spill_float(value);
-        value = fp(relative->k[i]) * lateral + value;
-        if (i != 0) value = fp.spill_double(value);
-        components[i] = fp.store_float(value);
-    }
-    output->set(components[0], components[1], components[2]);
+    const IVP_Spring_Force spring = {direction, relative, spring_length, rest_length, constant,
+                                     damping, lateral_damping, time_step};
+    IVP_FLOAT force[3];
+    ivp_evaluate_stores<3>("spring force", spring, force);
+    output->set(force[0], force[1], force[2]);
 #else
     IVP_DOUBLE force=(spring_length-rest_length)*constant;
     force-=damping*direction->dot_product(relative);

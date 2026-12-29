@@ -3,6 +3,8 @@
 // IVP_EXPORT_PRIVATE
 
 #include <ivp_physics.hxx>
+#include "ivp_contact_speed.hxx"
+#include <ivp_scale_rows.hxx>
 
 #include <ivp_core_macros.hxx>
 #include <ivp_great_matrix.hxx>
@@ -25,6 +27,21 @@ inline IVP_DOUBLE ivp_frs_min(IVP_DOUBLE a, IVP_DOUBLE b)
     return b;
 }
 
+#if IVP_ENABLE_X87_EMULATION
+struct IVP_Adhesion
+{
+    IVP_DOUBLE push, scale, inverse_mass, gravity;
+
+    template <class Eval>
+    void operator()(Eval &fp, int *out) const
+    {
+        // Both products stay wide. Multiply the proposed push first.
+        const typename Eval::Value allowed = fp(IVP_MAX_ADHESION_GAUSS) * fp(gravity);
+        *out = allowed > fp(push) * fp(scale) * fp(inverse_mass);
+    }
+};
+#endif
+
 IVP_RETURN_TYPE IVP_Friction_Solver::test_gauss_solution_suggestion(IVP_DOUBLE *push_results, int *active_is_at_pos, int total_actives, IVP_U_Memory *mem_friction)
 {
     ivp_u_bool *was_already_tested = (int *)mem_friction->get_mem(dist_change_mat.columns * sizeof(ivp_u_bool));
@@ -32,8 +49,7 @@ IVP_RETURN_TYPE IVP_Friction_Solver::test_gauss_solution_suggestion(IVP_DOUBLE *
 
     int gauss_failed = 0;
 #if IVP_ENABLE_X87_EMULATION
-    IVP_Eval fp;
-    const IVP_Eval::Value adhesion = fp(IVP_MAX_ADHESION_GAUSS) * fp(l_environment->gravity_scalar);
+    const IVP_X87_Control control = IVP_X87_Control::current();
 #endif
     {
         for (int i = 0; i < total_actives; i++)
@@ -45,7 +61,10 @@ IVP_RETURN_TYPE IVP_Friction_Solver::test_gauss_solution_suggestion(IVP_DOUBLE *
             // printf("gauss_value %f  ",push_val);
 
 #if IVP_ENABLE_X87_EMULATION
-            if (adhesion > fp(push_val) * fp(correct_x_factor) * fp(get_inv_virtual_mass(info)))
+            const IVP_Adhesion trial = {push_val, correct_x_factor, get_inv_virtual_mass(info), l_environment->gravity_scalar};
+            int rejected;
+            ivp_evaluate_stores<1>("adhesion", trial, &rejected, control);
+            if (rejected)
 #else
             IVP_DOUBLE allowed_negative = IVP_MAX_ADHESION_GAUSS * l_environment->gravity_scalar;
 
@@ -56,7 +75,9 @@ IVP_RETURN_TYPE IVP_Friction_Solver::test_gauss_solution_suggestion(IVP_DOUBLE *
                 IVP_IF((l_environment->debug_information->debug_friction) || 0)
                 {
 #if IVP_ENABLE_X87_EMULATION
-                    const IVP_DOUBLE allowed_negative = fp.store_double(adhesion);
+                    IVP_X87_Arithmetic model(control);
+                    IVP_Eval::Borrowed fp(model);
+                    const IVP_DOUBLE allowed_negative = fp.store_double(fp(IVP_MAX_ADHESION_GAUSS) * fp(trial.gravity));
 #endif
                     printf("gauss_fault_pull %f %f\n", allowed_negative, push_val);
                 }
@@ -97,6 +118,20 @@ void IVP_Friction_Solver::factor_result_vec()
     }
 }
 
+#if IVP_X87_CERTIFICATES
+struct IVP_Constraint_Scale
+{
+    double diagonal, desired;
+
+    template <class Eval>
+    void operator()(Eval &fp, double *out) const
+    {
+        out[0] = fp.store_double(fp(1.0) / fp(desired));
+        out[1] = fp.store_double((fp(1.0) / fp(diagonal)) * fp(desired));
+    }
+};
+#endif
+
 // Retail RVA 0x36190 is an independent matrix normalization call.
 void IVP_Friction_Solver::normize_constraint_equ()
 {
@@ -106,8 +141,14 @@ void IVP_Friction_Solver::normize_constraint_equ()
         const IVP_DOUBLE diagonal = dist_change_mat.matrix_values[i * dist_change_mat.aligned_row_len + i];
         if (diagonal > max_diagonal) max_diagonal = diagonal;
     }
+#if IVP_X87_CERTIFICATES
+    const IVP_X87_Control control = IVP_X87_Control::current();
+    IVP_X87_Arithmetic model(control);
+    IVP_Eval::Borrowed fp(model);
+#else
     IVP_Eval fp;
     const IVP_Eval::Value matrix_scale = max_diagonal > P_DOUBLE_EPS ? fp(1.0) / fp(max_diagonal) : fp(1.0);
+#endif
     IVP_DOUBLE max_desired = 0.0;
     for (int i = dist_change_mat.columns - 1; i >= 0; --i)
     {
@@ -115,6 +156,17 @@ void IVP_Friction_Solver::normize_constraint_equ()
         if (desired > max_desired) max_desired = desired;
     }
     if (max_desired <= P_DOUBLE_EPS) max_desired = 1.0;
+#if IVP_X87_CERTIFICATES
+    const IVP_Constraint_Scale factors = {max_diagonal > P_DOUBLE_EPS ? max_diagonal : 1.0, max_desired};
+    double scales[2];
+    ivp_evaluate_stores<2>("constraint scales", factors, scales, control);
+    const double desired_scale = scales[0];
+    correct_x_factor = scales[1];
+    const bool enabled = ivp_x87_can_certify(control);
+    const int entries = dist_change_mat.columns * dist_change_mat.aligned_row_len;
+    ivp_scale_rows(max_diagonal > P_DOUBLE_EPS ? max_diagonal : 1.0,
+                   dist_change_mat.matrix_values, entries, 0, 0, control);
+#else
     const IVP_DOUBLE desired_scale = fp.store_double(fp(1.0) / fp(max_desired));
     correct_x_factor = fp.store_double(matrix_scale * fp(max_desired));
     for (int i = 0; i < dist_change_mat.columns; ++i)
@@ -125,8 +177,25 @@ void IVP_Friction_Solver::normize_constraint_equ()
             row[j] = fp.store_double(matrix_scale * fp(row[j]));
         }
     }
+#endif
     for (int i = dist_change_mat.columns - 1; i >= 0; --i)
     {
+#if IVP_X87_CERTIFICATES
+        if (enabled)
+        {
+            // Unlike matrix entries, these use a stored reciprocal.
+            IVP_Rounded retry;
+            const double value = retry.store_double(retry.product(dist_change_mat.desired_vector[i], desired_scale));
+            if (retry.decided())
+            {
+#if IVP_X87_CERTIFICATES == 2
+                ivp_x87_check_store("desired entry", value, fp.store_double(fp(dist_change_mat.desired_vector[i]) * fp(desired_scale)));
+#endif
+                dist_change_mat.desired_vector[i] = value;
+                continue;
+            }
+        }
+#endif
         dist_change_mat.desired_vector[i] = fp.store_double(fp(dist_change_mat.desired_vector[i]) * fp(desired_scale));
     }
 }
@@ -928,6 +997,9 @@ void IVP_Friction_Solver::calc_distance_matrix_column(int current_contact_point_
 
     IVP_ASSERT(!core->physical_unmoveable);
 
+#if IVP_ENABLE_X87_EMULATION
+    const IVP_Contact_Speed::Column column(IVP_X87_Control::current());
+#endif
     for (int col = 0; col < fr_info->friction_springs.n_elems; col++)
     {
         IVP_Contact_Point *distance = fr_info->friction_springs.element_at(col);
@@ -958,13 +1030,11 @@ void IVP_Friction_Solver::calc_distance_matrix_column(int current_contact_point_
         if (info->contact_core[which_obj])
         {
 #if IVP_ENABLE_X87_EMULATION
-            IVP_Eval fp;
-            IVP_Eval::Value rotation = fp.dot_product(rotation_vec, &info->contact_cross_nomal_cs[which_obj]);
-            if (spill_rotation_dot) rotation = fp.spill_double(rotation);
-            const IVP_Eval::Value translation = fp.dot_product(translation_vec, &info->surf_normal);
-            const IVP_Eval::Value speed_change = fp(factor) * (translation + rotation);
+            const IVP_Contact_Speed speed = {rotation_vec, &info->contact_cross_nomal_cs[which_obj],
+                                               translation_vec, &info->surf_normal, spill_rotation_dot};
             IVP_DOUBLE &element = dist_change_mat.matrix_values[line_num * dist_change_mat.aligned_row_len + current_contact_point_index];
-            element = fp.store_double(fp(element) + speed_change);
+            element = speed.update(column,
+                factor < 0 ? IVP_Contact_Speed::SUBTRACT : IVP_Contact_Speed::ADD, element);
 #else
             const IVP_DOUBLE speed_change = factor * get_closing_speed_core_i(info, which_obj, rotation_vec, translation_vec);
             dist_change_mat.matrix_values[line_num * dist_change_mat.aligned_row_len + current_contact_point_index] += speed_change;
@@ -980,6 +1050,25 @@ void IVP_Friction_Solver::calc_distance_matrix_column(int current_contact_point_
 // returns number of active mindists (that had in last PSI push_values different to 0.0f)
 // array 'active_is_at_pos' is filled up to position 'active_is_at_pos'-1
 // main task is to fill 'dist_change_mat'
+#if IVP_ENABLE_X87_EMULATION
+static double ivp_stored_gap(float target, float actual, IVP_X87_Control control)
+{
+#if IVP_X87_CERTIFICATES
+    if (ivp_x87_can_certify(control) && ivp_direct_float_difference(target, actual))
+    {
+        const double result = double(target) - actual;
+#if IVP_X87_CERTIFICATES == 2
+        IVP_X87_Arithmetic check(control);
+        ivp_x87_check_store("contact gap", result, check.store_double(check.subtract(check.load(target), check.load(actual))));
+#endif
+        return result;
+    }
+#endif
+    IVP_X87_Arithmetic model(control);
+    return model.store_double(model.subtract(model.load(target), model.load(actual)));
+}
+#endif
+
 int IVP_Friction_Solver::calc_solver_PSI(IVP_Friction_System *fs, int *active_is_at_pos)
 {
 
@@ -1004,17 +1093,19 @@ int IVP_Friction_Solver::calc_solver_PSI(IVP_Friction_System *fs, int *active_is
         IVP_Impact_Solver_Long_Term *info = contact_info_vector.element_at(i);
         // get closing speed
 #if IVP_ENABLE_X87_EMULATION
-        IVP_Eval fp;
+        const IVP_X87_Control control = IVP_X87_Control::current();
         IVP_DOUBLE dist_velocity = 0.0;
         for (int body = 0; body < 2; ++body)
         {
             const IVP_Core *core = info->contact_core[body];
             if (!core) continue;
-            const IVP_DOUBLE rotation = fp.store_double(fp.dot_product(&core->rot_speed, &info->contact_cross_nomal_cs[body]));
-            const IVP_Eval::Value closing = fp.dot_product(&core->speed, &info->surf_normal) + fp(rotation);
-            dist_velocity = fp.store_double(body == 0 ? closing : fp(dist_velocity) - closing);
+            const IVP_Contact_Speed speed = {&core->rot_speed, &info->contact_cross_nomal_cs[body],
+                                               &core->speed, &info->surf_normal, true};
+            dist_velocity = speed.update(control,
+                body == 0 ? IVP_Contact_Speed::INITIAL : IVP_Contact_Speed::SUBTRACT, dist_velocity);
         }
-        const IVP_DOUBLE distance_off = fp.store_double(fp(ivp_mindist_settings.friction_dist) - fp(info->friction.dist_len));
+        const IVP_DOUBLE distance_off = ivp_stored_gap(ivp_mindist_settings.friction_dist,
+                                                       info->friction.dist_len, control);
 #else
         IVP_DOUBLE dist_velocity = info->get_closing_speed();
         IVP_DOUBLE distance_off = ivp_mindist_settings.friction_dist - info->friction.dist_len; // distance to my optimal position

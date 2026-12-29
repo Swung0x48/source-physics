@@ -14,6 +14,7 @@
 #include <ivp_sim_unit.hxx>
 #include <ivp_physic_private.hxx>
 #include <ivp_core_macros.hxx>
+#include <ivp_virtual_mass.hxx>
 #include <ivp_material.hxx>
 #include <ivp_impact.hxx>
 
@@ -243,12 +244,16 @@ IVP_DOUBLE IVP_Contact_Point::get_and_set_real_friction_len(IVP_U_Float_Point *r
 void IVP_Contact_Point::static_friction_single(const IVP_Event_Sim *es, IVP_FLOAT desired_gap, IVP_FLOAT speedup_factor)
 {
 	IVP_Impact_Solver_Long_Term *info = this->tmp_contact_info;
-	IVP_Eval fp;
-	const IVP_Eval::Value closing_speed = info->get_closing_speed(fp);
-	const IVP_Eval::Value gap_diff = fp(desired_gap) - fp(this->get_gap_length());
-	const IVP_Eval::Value a = IVP_Friction_Solver::calc_desired_gap_speed(fp, closing_speed, gap_diff, speedup_factor);
-	// RVA 0x1AE40 keeps closing_speed and desired speed in x87 until writing impulse to double.
-	const volatile IVP_DOUBLE impulse = fp.store_double(a * fp(info->virtual_mass));
+    const IVP_Static_Impulse change = {info, desired_gap, get_gap_length(), speedup_factor};
+    IVP_DOUBLE stored;
+#if IVP_ENABLE_X87_EMULATION
+    ivp_evaluate_stores<1>("static impulse", change, &stored);
+#else
+    IVP_Eval fp;
+    change(fp, &stored);
+#endif
+    // Keep both speeds extended until the impulse is written to double.
+    const volatile IVP_DOUBLE impulse = stored;
 
 	if (impulse > 0.0f)
 	{
@@ -267,9 +272,16 @@ IVP_FLOAT IVP_Contact_Point::friction_force_local_constraint_2d(const IVP_Event_
 {
 	IVP_Impact_Solver_Long_Term *info = this->tmp_contact_info;
 	// RVA 0x1B080 keeps this product in x87 until multiplying the double step.
+#if IVP_ENABLE_X87_EMULATION && !defined(IVP_NO_DOUBLE)
+    const IVP_X87_Control control = IVP_X87_Control::current();
+    const IVP_Friction_Limit bound = {now_friction_pressure, real_friction_factor, es->delta_time};
+    double maximum_impulse_force;
+    ivp_evaluate_stores<1>("friction limit", bound, &maximum_impulse_force, control);
+#else
     IVP_Eval fp;
     const IVP_DOUBLE maximum_impulse_force = fp.store_double(fp(now_friction_pressure) *
         fp(real_friction_factor) * fp(es->delta_time));
+#endif
 	if (maximum_impulse_force < P_FLOAT_RES)
 		return 0.0f;
 
@@ -288,6 +300,16 @@ IVP_FLOAT IVP_Contact_Point::friction_force_local_constraint_2d(const IVP_Event_
 
 	IVP_U_Matrix3 &tpm = tcb.m_velocity_ds_f_impulse_ds;
 	IVP_U_Float_Point impulses;
+#if IVP_ENABLE_X87_EMULATION && !defined(IVP_NO_DOUBLE)
+    const IVP_Tangential_Impulse solve = {span_friction_s, tcb.delta_velocity_ds.k, es->i_delta_time,
+        tpm.get_elem(0, 0), tpm.get_elem(0, 1), tpm.get_elem(1, 1), maximum_impulse_force};
+    IVP_Tangential_Impulse::Result result;
+    ivp_evaluate_stores<1>("tangential impulse", solve, &result, control);
+    if (result.square < 0) return 0.0f;
+    impulses.k[0] = result.x;
+    impulses.k[1] = result.y;
+    const double square_impulse = result.square;
+#else
 #if IVP_ENABLE_X87_EMULATION
     const IVP_Eval::Value inverse_step = fp(es->i_delta_time);
     const IVP_Eval::Value a = fp(span_friction_s[0]) * inverse_step - fp(tcb.delta_velocity_ds.k[0]);
@@ -328,18 +350,6 @@ IVP_FLOAT IVP_Contact_Point::friction_force_local_constraint_2d(const IVP_Event_
 	impulses.k[1] = inv_mat2x2[2] * a + inv_mat2x2[3] * b;
 #endif
 
-#if IVP_ENABLE_X87_EMULATION && !defined(IVP_NO_DOUBLE)
-    const IVP_Eval::Value x = fp(impulses.k[0]), y = fp(impulses.k[1]), limit = fp(maximum_impulse_force);
-    const IVP_Eval::Value square = y * y + x * x;
-    const IVP_DOUBLE square_impulse = fp.store_double(square);
-    if (square > limit * limit)
-    {
-        // Preserve isqrt_float's single-precision input and resolution setting.
-        const IVP_Eval::Value scale = limit * fp.isqrt(fp.spill_float(square), 2);
-        impulses.k[0] = fp.store_float(x * scale);
-        impulses.k[1] = fp.store_float(y * scale);
-    }
-#else
 	IVP_DOUBLE square_impulse;
 	square_impulse = IVP_DOUBLE(impulses.k[1]) * impulses.k[1] + IVP_DOUBLE(impulses.k[0]) * impulses.k[0];
 
@@ -587,11 +597,10 @@ void IVP_Friction_Info_For_Core::set_all_dists_of_obj_neutral()
 void IVP_Contact_Point::ease_the_friction_force(IVP_U_Float_Point *ease_diff_vec)
 {
 	IVP_Impact_Solver_Long_Term *info = tmp_contact_info;
-    IVP_Eval fp;
     for (int i = 0; i < 2; ++i)
     {
-        const IVP_Eval::Value delta = fp.dot_product(ease_diff_vec, &info->span_friction_v[i]);
-        span_friction_s[i] = fp.store_float(fp(span_friction_s[i]) + delta);
+        const IVP_Eased_Force force = {ease_diff_vec, &info->span_friction_v[i], span_friction_s[i]};
+        ivp_evaluate_floats<1>("ease friction", force, &span_friction_s[i]);
     }
 	return;
 }
@@ -699,24 +708,13 @@ void IVP_Friction_Solver::ease_two_mindists(IVP_Contact_Point *dist0, IVP_Contac
 
 	IVP_U_Float_Point diff_vec0, diff_vec1;
 #if IVP_ENABLE_X87_EMULATION
-    IVP_Eval fp;
-    const IVP_Eval::Value projection0 = fp.dot_product(&world_connection, &world_vec0);
-    const IVP_Eval::Value projection1 = fp.dot_product(&world_connection, &world_vec1) * fp(reverse_factor);
-    const IVP_Eval::Value factor0 = fp(ease_factor);
-    const IVP_Eval::Value factor1 = fp(reverse_factor) * factor0;
+    const IVP_Eased_Pair pair = {world_connection, world_vec0, world_vec1, reverse_factor, ease_factor};
+    float result[6];
+    ivp_evaluate_floats<6>("ease friction pair", pair, result);
     for (int axis = 0; axis < 3; ++axis)
     {
-        const IVP_Eval::Value component = fp(world_connection.k[axis]);
-        IVP_Eval::Value part0 = component * projection0;
-        if (axis != 2) part0 = fp.spill_float(part0);
-        const IVP_Eval::Value part1 = fp.spill_float(component * projection1);
-        IVP_Eval::Value average = part1 + part0;
-        if (axis != 1) average = fp.spill_float(average);
-        average = average * fp(0.5);
-        if (axis == 2) average = fp.spill_double(average);
-        average = fp.spill_float(average);
-        diff_vec0.k[axis] = fp.store_float((average - part0) * factor0);
-        diff_vec1.k[axis] = fp.store_float((average - part1) * factor1);
+        diff_vec0.k[axis] = result[axis];
+        diff_vec1.k[axis] = result[axis + 3];
     }
 #else
 	IVP_U_Float_Point ease_part0, ease_part1;
@@ -1648,14 +1646,17 @@ void IVP_Friction_Core_Pair::remove_energy_gained_by_real_friction()
 	// RVA 0x1CCD0 writes a float cache but supplies the unrounded product
 	// (spilled to binary64) to the reduction. Zero energy skips the call.
 	const IVP_DOUBLE damp=objs[0]->environment->get_integrated_energy_damp();
-	IVP_DOUBLE energy_to_remove;
-	int positive=0;
+    const IVP_Damped_Energy damping = {damp, integrated_anti_energy};
+    IVP_Damped_Energy::Result result;
+#if IVP_ENABLE_X87_EMULATION
+    ivp_evaluate_stores<1>("energy reduction", damping, &result);
+#else
     IVP_Eval fp;
-    const IVP_Eval::Value energy = fp(damp) * fp(integrated_anti_energy);
-    positive = energy > fp(0.0);
-    integrated_anti_energy = fp.store_float(energy);
-    energy_to_remove = fp.store_double(energy);
-	if (!positive) return;
+    damping(fp, &result);
+#endif
+    integrated_anti_energy = result.cached;
+    if (!result.positive) return;
+    const IVP_DOUBLE energy_to_remove = result.amount;
 
 #ifndef NO_MUTUAL_ENERGYDESTROY
 	IVP_DOUBLE amount_energy_destr;
@@ -1669,27 +1670,83 @@ void IVP_Friction_Core_Pair::remove_energy_gained_by_real_friction()
 #endif
 }
 
+struct IVP_Energy_Impulse
+{
+    IVP_DOUBLE speed_pot, inv_mass0, inv_mass1, delta_e;
+
+    template <class Eval>
+    void operator()(Eval &fp, IVP_DOUBLE *out) const
+    {
+        const typename Eval::Value mass_sum = fp(inv_mass0) + fp(inv_mass1);
+        const typename Eval::Value energy = fp(delta_e), speed = fp(speed_pot);
+        const typename Eval::Value discriminant = speed * speed - (energy + energy) * mass_sum;
+        const typename Eval::Value root = fp.square_root(fp.absolute(discriminant));
+        *out = fp.return_double((speed - root) * (fp(1.0) / mass_sum));
+    }
+};
+
 IVP_DOUBLE IVP_Mutual_Energizer::calc_impulse_to_reduce_energy_level(IVP_DOUBLE speed_pot, IVP_DOUBLE inv_mass0, IVP_DOUBLE inv_mass1, IVP_DOUBLE delta_e)
 {
+    const IVP_Energy_Impulse operation = {speed_pot, inv_mass0, inv_mass1, delta_e};
+    IVP_DOUBLE result;
+#if IVP_ENABLE_X87_EMULATION
+    ivp_evaluate_stores<1>("energy impulse", operation, &result);
+#else
     IVP_Eval fp;
-    const IVP_Eval::Value mass_sum = fp(inv_mass0) + fp(inv_mass1);
-    const IVP_Eval::Value energy = fp(delta_e), speed = fp(speed_pot);
-    const IVP_Eval::Value discriminant = speed * speed - (energy + energy) * mass_sum;
-    const IVP_Eval::Value root = fp.square_root(fp.absolute(discriminant));
-    return fp.return_double((speed - root) * (fp(1.0) / mass_sum));
+    operation(fp, &result);
+#endif
+    return result;
 }
+
+struct IVP_Energy_Potential
+{
+    IVP_DOUBLE speed_pot, mass0, mass1, inv_mass0, inv_mass1;
+
+    template <class Eval>
+    void operator()(Eval &fp, IVP_DOUBLE *out) const
+    {
+        const typename Eval::Value speed = fp(speed_pot), inv0 = fp(inv_mass0), inv1 = fp(inv_mass1);
+        const typename Eval::Value impulse = speed / (inv0 + inv1);
+        const typename Eval::Value speed1 = speed - impulse * inv1;
+        const typename Eval::Value energy1 = fp.spill_double(speed1 * speed1 * fp(mass1));
+        const typename Eval::Value speed0 = impulse * inv0;
+        const typename Eval::Value energy0 = speed0 * speed0 * fp(mass0);
+        *out = fp.return_double((speed * speed * fp(mass1) - energy0 - energy1) * fp(0.5));
+    }
+};
 
 IVP_DOUBLE IVP_Mutual_Energizer::calc_energy_potential(IVP_DOUBLE speed_pot, IVP_DOUBLE mass0, IVP_DOUBLE mass1, IVP_DOUBLE inv_mass0, IVP_DOUBLE inv_mass1)
 {
+    const IVP_Energy_Potential operation = {speed_pot, mass0, mass1, inv_mass0, inv_mass1};
+    IVP_DOUBLE result;
+#if IVP_ENABLE_X87_EMULATION
+    ivp_evaluate_stores<1>("energy potential", operation, &result);
+#else
     IVP_Eval fp;
-    const IVP_Eval::Value speed = fp(speed_pot), inv0 = fp(inv_mass0), inv1 = fp(inv_mass1);
-    const IVP_Eval::Value impulse = speed / (inv0 + inv1);
-    const IVP_Eval::Value speed1 = speed - impulse * inv1;
-    const IVP_Eval::Value energy1 = fp.spill_double(speed1 * speed1 * fp(mass1));
-    const IVP_Eval::Value speed0 = impulse * inv0;
-    const IVP_Eval::Value energy0 = speed0 * speed0 * fp(mass0);
-    return fp.return_double((speed * speed * fp(mass1) - energy0 - energy1) * fp(0.5));
+    operation(fp, &result);
+#endif
+    return result;
 }
+
+#if IVP_ENABLE_X87_EMULATION
+struct IVP_Axis_Inertia
+{
+    const IVP_FLOAT *rotation;
+
+    template <class Eval>
+    void operator()(Eval &fp, IVP_DOUBLE *out) const
+    {
+        const typename Eval::Value length = fp.square_root(fp.template square<0, 1, 2>(rotation));
+        if (!(length >= fp(P_DOUBLE_EPS)))
+            out[0] = out[1] = 1;
+        else
+        {
+            out[0] = fp.store_double(length);
+            out[1] = fp.store_double(fp(1.0) / length);
+        }
+    }
+};
+#endif
 
 // rot moment in a direction
 // rot_vec_obj is normized
@@ -1698,13 +1755,11 @@ void IVP_Mutual_Energizer::get_rot_inertia(IVP_Core *core, IVP_U_Float_Point *ro
 	IVP_U_Float_Point rot_vec_abs;
 	rot_vec_abs.set_pairwise_mult(rot_vec_obj, core->get_rot_inertia());
 #if IVP_ENABLE_X87_EMULATION
-    IVP_Eval fp;
-    const IVP_Eval::Value length = fp.real_length(&rot_vec_abs);
-    *rot_inertia = fp.store_double(length);
-    if (!(length >= fp(P_DOUBLE_EPS)))
-        *rot_inertia = *inv_rot_inertia = 1.0;
-    else
-        *inv_rot_inertia = fp.store_double(fp(1.0) / length);
+    const IVP_Axis_Inertia inertia = {rot_vec_abs.k};
+    IVP_DOUBLE result[2];
+    ivp_evaluate_stores<2>("axis inertia", inertia, result);
+    *rot_inertia = result[0];
+    *inv_rot_inertia = result[1];
 #else
 	*rot_inertia = rot_vec_abs.real_length();
 	if (*rot_inertia < P_DOUBLE_EPS)
@@ -2001,16 +2056,28 @@ IVP_Mindist_Collision_Watcher::IVP_Mindist_Collision_Watcher()
 }
 #endif
 
-static inline IVP_Eval::Value contact_virtual_mass(IVP_Eval &fp, IVP_Core *core,
-                                                        const IVP_U_Float_Point *point)
+struct IVP_Contact_Mass
 {
-#if IVP_ENABLE_X87_EMULATION
-    return fp(core->calc_virt_mass_worst_case_extended(fp.context(), point));
-#else
-    IVP_USE(fp);
-    return core->calc_virt_mass_worst_case(point);
-#endif
-}
+    IVP_Core *const *core;
+    const IVP_U_Float_Point *points;
+
+    template <class Eval>
+    void operator()(Eval &fp, IVP_FLOAT *out) const
+    {
+        const int first = core[0]->physical_unmoveable ? 1 : 0;
+        typename Eval::Value mass = ivp_virtual_mass(fp, core[first], &points[first]);
+        if (!core[0]->physical_unmoveable && !core[1]->physical_unmoveable)
+        {
+            // Win32 stores both masses in the double array before combining them.
+            mass = fp.spill_double(mass);
+            const typename Eval::Value other = fp.spill_double(ivp_virtual_mass(fp, core[1], &points[1]));
+            const typename Eval::Value sum = mass + other;
+            mass = sum > fp(P_DOUBLE_EPS) ? (mass * other) / sum : fp(0.0);
+        }
+        IVP_ASSERT(fp.store_double(mass) < 1e30f);
+        *out = mass > fp(P_DOUBLE_EPS) ? fp.store_float(fp(1.0) / mass) : 0.0f;
+    }
+};
 
 // be sure the core point of contact is valid
 // this function is called at generation of mindist. It should be called more often, as contact point can slide away
@@ -2029,20 +2096,13 @@ void IVP_Contact_Point::calc_virtual_mass_of_mindist()
 	{
 		core[i] = get_synapse(i)->get_object()->get_core();
 	}
+    const IVP_Contact_Mass mass = {core, tmp_contact_info->contact_point_cs};
+#if IVP_ENABLE_X87_EMULATION
+    ivp_evaluate_stores<1>("contact mass", mass, &inv_virt_mass_mindist_no_dir);
+#else
     IVP_Eval fp;
-    const IVP_U_Float_Point *points = tmp_contact_info->contact_point_cs;
-    const int first = core[0]->physical_unmoveable ? 1 : 0;
-    IVP_Eval::Value mass = contact_virtual_mass(fp, core[first], &points[first]);
-    if (!core[0]->physical_unmoveable && !core[1]->physical_unmoveable)
-    {
-        // Win32 stores both masses in the double array before combining them.
-        mass = fp.spill_double(mass);
-        const IVP_Eval::Value other = fp.spill_double(contact_virtual_mass(fp, core[1], &points[1]));
-        const IVP_Eval::Value sum = mass + other;
-        mass = sum > fp(P_DOUBLE_EPS) ? (mass * other) / sum : fp(0.0);
-    }
-    IVP_ASSERT(fp.store_double(mass) < 1e30f);
-    inv_virt_mass_mindist_no_dir = mass > fp(P_DOUBLE_EPS) ? fp.store_float(fp(1.0) / mass) : 0.0f;
+    mass(fp, &inv_virt_mass_mindist_no_dir);
+#endif
 }
 
 inline IVP_FLOAT ivp_minimum(IVP_FLOAT a, IVP_FLOAT b)

@@ -1,9 +1,24 @@
+#if IVP_X87_CERTIFICATES && !defined(near)
+#define near
+#define IVP_TEST_NEAR
+#endif
 #include <ivp_physics.hxx>
 #include <ivu_fpu.hxx>
 #include <ivu_evaluation.hxx>
+#if IVP_X87_CERTIFICATES && (defined(__x86_64__) || defined(_M_X64))
+#include <ivu_x87_vectors.hxx>
+#endif
 #include <ivu_matrix_macros.hxx>
 #include <float.h>
 #include <stdio.h>
+
+#ifdef IVP_TEST_NEAR
+#ifndef near
+#error The caller's near macro must survive IVP includes
+#endif
+#undef near
+#undef IVP_TEST_NEAR
+#endif
 
 static unsigned reads;
 static unsigned short control_word = 0x037f;
@@ -44,6 +59,10 @@ static int check_point()
     CHECK(p.normize() == IVP_FAULT);
     CHECK(p.real_length_plus_normize() == 0);
     p.set(3, 4, 0);
+    CHECK(p.real_length_plus_normize() == 5);
+    p.set(3, 4, 0);
+    CHECK(p.fast_normize() == IVP_OK);
+    p.set(3, 4, 0);
     IVP_Eval eval;
     reads = 0;
     CHECK(eval.store_double(eval.dot_product(&p, &q)) == 32);
@@ -81,8 +100,71 @@ static int check_point()
     return 0;
 }
 
+#if IVP_X87_CERTIFICATES
+// Test intermediate bounds independently of the final float store. Split
+// the model register before subtraction to keep the low eleven bits.
+static bool contains(IVP_Float_Bounds::Value estimate, const IVP_X87_Value &exact)
+{
+    const uint64_t bits = exact.value.get_significand();
+    const unsigned se = exact.value.get_sign_exponent();
+    const int exponent = int(se & 0x7fff) - 16383 - 63;
+    const double sign = se & 0x8000 ? -1 : 1;
+    const double high = ldexp(sign * double(bits >> 32), exponent + 32);
+    const double low = ldexp(sign * double(bits & 0xffffffffu), exponent);
+    return fabs((high - estimate.center) + low) <= estimate.radius;
+}
+
+static int check_float_bounds()
+{
+    IVP_FPU_Precision_Scope extended(64);
+    IVP_Eval model;
+    unsigned state = 1;
+    for (int i = 0; i < 20000; ++i)
+    {
+        double x[4];
+        for (int j = 0; j < 4; ++j)
+        {
+            state = 1664525u * state + 1013904223u;
+            x[j] = ldexp(double(state) - 2147483648.0, int(state % 120) - 92);
+        }
+        if (i % 4 == 0) x[2] = x[0];
+        if (i % 8 == 0) x[3] = x[1];
+        IVP_Float_Bounds trial;
+        const IVP_Float_Bounds::Value a = trial(x[0]) * trial(x[1]) - trial(x[2]) * trial(x[3]);
+        const IVP_X87_Value b = model(x[0]) * model(x[1]) - model(x[2]) * model(x[3]);
+        CHECK(contains(a, b));
+        const IVP_Float_Bounds::Value s = trial.spill_double(a) * trial(x[0]) + trial(x[3]);
+        const IVP_X87_Value t = model.spill_double(b) * model(x[0]) + model(x[3]);
+        CHECK(contains(s, t));
+        const double axis[3] = {x[3], x[2], x[1]};
+        const IVP_Float_Bounds::Value dot = trial.dot<2, 0, 1>(x, axis);
+        const IVP_X87_Value expected = model.dot<2, 0, 1>(x, axis);
+        CHECK(contains(dot, expected));
+        const IVP_Float_Bounds::Value wide[] = {a, s, dot};
+        const IVP_U_Float80 exact[] = {b.value, t.value, expected.value};
+        CHECK(contains(trial.dot<1, 2, 0>(wide, axis), model.dot<1, 2, 0>(exact, axis)));
+        if (i % 2 == 0)
+        {
+            const IVP_Float_Bounds::Value root = trial.square_root(s * s);
+            const IVP_X87_Value reference = model.square_root(t * t);
+            if (trial.decided()) CHECK(contains(root, reference));
+        }
+        const float stored = trial.store_float(s);
+        if (trial.decided())
+        {
+            const float actual = model.store_float(t);
+            CHECK(memcmp(&stored, &actual, sizeof(float)) == 0);
+        }
+    }
+    return 0;
+}
+#endif
+
 int main()
 {
+#if IVP_X87_CERTIFICATES
+    CHECK(check_float_bounds() == 0);
+#endif
     ivp_set_fpu_control_word_callbacks(read_control_word, write_control_word);
     {
         reads = 0;
@@ -129,6 +211,24 @@ int main()
     CHECK(check_point<IVP_U_Float_Point>() == 0);
 #if IVP_ENABLE_X87_EMULATION
     {
+        IVP_FPU_Precision_Scope extended(64);
+        IVP_U_Float_Point p;
+        p.set(1, 1.0f / (1u << 27), 1.0f / (1u << 27));
+        // Win32 can return a wider value in ST(0). Test the two
+        // binary64 stores, including the tie, after the caller spills.
+        volatile double stored = p.quad_length();
+        CHECK(stored == 1);
+        p.k[2] = 1.0f / (1u << 26);
+        stored = p.quad_length();
+        CHECK(stored == 1.0 + 1.0 / (1u << 26) / (1u << 26));
+        // Another halfway case, two units above one.
+        p.set(1, 3.0f / (1u << 27), 1.0f / (1u << 27));
+        stored = p.quad_length();
+        CHECK(stored == 1.0 + 2.0 / (1u << 26) / (1u << 26));
+    }
+#endif
+#if IVP_ENABLE_X87_EMULATION
+    {
         // The products differ by one, below a float ULP at this magnitude.
         IVP_U_Float_Point left, right;
         left.set(4099, 4098, 4099);
@@ -139,7 +239,181 @@ int main()
         CHECK(left.k[0] == 1 && left.k[1] == 0 && left.k[2] == -1);
     }
 #endif
+#if IVP_X87_CERTIFICATES
+    {
+#if defined(__x86_64__) || defined(_M_X64)
+        if (IVP_X87_Control::has_lanes() && ivp_x87_can_certify(IVP_X87_Control::current()))
+        {
+            const double small = 1.0 / (1u << 27) / (1u << 28);
+            const double row[3] = {1, 0, small};
+            const double *rows[3] = {row, row, row};
+            const double origin[3] = {-1, -1, -1};
+            const float position[3] = {1, 0, 1};
+            double result[3];
+            CHECK(ivp_x87_position_lanes<false>(rows, origin, position, result));
+            CHECK(result[0] == small);
+            CHECK(ivp_x87_position_lanes<true>(rows, origin, position, result));
+            CHECK(result[0] == 0);
+        }
+#endif
+        IVP_Certified_Eval projection;
+        IVP_U_Float_Point normal, speed;
+        normal.set(1, 1, 1);
+        speed.set(1.0f / (1u << 27) / (1u << 28), 1, -1);
+        const IVP_Certified_Eval::Value value = projection.dot_product(&normal, &speed);
+        CHECK(value >= projection(speed.k[0]));
+        CHECK(!(projection(0.0) >= value));
+        CHECK(projection.store_double(value) == speed.k[0]);
+        CHECK(projection.decided());
+        const IVP_Certified_Eval::Value negative = projection(-1.25);
+        CHECK(projection.return_double(projection.absolute(negative) * negative) == -1.5625);
+        CHECK(!(projection.absolute(negative) * negative >= projection(0.0)));
+        CHECK(projection.decided());
+        const double step = 1.0 / 134217728;
+        const IVP_Certified_Eval::Value product = projection.product(1 + step, 1 - step);
+        const double residual = projection.store_double(product - projection(1.0));
+        CHECK(!projection.decided() || residual == -step * step);
+        IVP_Rounded_Eval refined;
+        CHECK(refined.store_double(refined.product(1 + step, 1 - step) - refined(1.0)) == -step * step);
+        CHECK(refined.decided());
+        IVP_Float_Bounds simple;
+        const IVP_Float_Bounds::Value projected = simple.dot_product(&normal, &speed);
+        CHECK(!simple.greater(projected, simple(speed.k[0])));
+        CHECK(!simple.decided());
+        IVP_Float_Bounds lengths;
+        CHECK(lengths.store_float(lengths.square_root(lengths(0.0))) == 0);
+        CHECK(lengths.store_float(lengths.square_root(lengths(9.0) + lengths(16.0))) == 5);
+        CHECK(lengths.decided());
+        CHECK(lengths.square_root(lengths(1.0) - lengths(1.0)).center == 0);
+        CHECK(lengths.decided());
+        lengths.square_root((lengths(0.5) + lengths(0.5)) - lengths(1.0));
+        CHECK(!lengths.decided());
+        IVP_Float_Bounds slots;
+        CHECK(slots.truncate_int(slots(1.75)) == 1 && slots.decided());
+        slots.truncate_int(slots(1.25) + slots(0.75));
+        CHECK(!slots.decided());
+        IVP_Float_Bounds endpoint;
+        const IVP_Float_Bounds::Value close = {2.0, 1e-20};
+        endpoint.truncate_int(close);
+        CHECK(!endpoint.decided());
+        IVP_Float_Bounds large;
+        large.truncate_int(large(1e20));
+        CHECK(!large.decided());
+        IVP_Float_Bounds damping;
+        CHECK(damping.below(damping(0.125), 0.25));
+        CHECK(!damping.below(damping(0.125) + damping(0.125), 0.25));
+        CHECK(!damping.decided());
+        IVP_Float_Bounds bounds;
+        const double half = 1.0 / (1u << 24);
+        const double inputs[] = {-0.0, 0.0, -1.0, 1.0 + half, 1.0 + 3 * half, 1e-38, 1e38};
+        for (unsigned k = 0; k < sizeof(inputs) / sizeof(*inputs); ++k)
+        {
+            IVP_Float_Bounds trial;
+            const float stored = trial.store_float(trial(inputs[k]));
+            float expected;
+            CHECK(trial.decided() == x87_cert_to_float(inputs[k], 0, &expected));
+            if (trial.decided()) CHECK(!memcmp(&stored, &expected, sizeof(stored)));
+        }
+        CHECK(bounds.store_float(bounds(1.0) + bounds(half * 0.5)) == 1.0f);
+        CHECK(bounds.decided());
+        bounds.store_float(bounds(1.0) + bounds(half));
+        CHECK(!bounds.decided());
+        IVP_Float_Bounds cancellation;
+        const IVP_Float_Bounds::Value wide = cancellation.spill_double(cancellation(1.0) + cancellation(half * half));
+        cancellation.store_float(wide - cancellation(1.0));
+        CHECK(!cancellation.decided());
+        // The double spill can land on a float midpoint even when
+        // the extended value differs from it.
+        IVP_Float_Bounds spill;
+        const IVP_Float_Bounds::Value midpoint = spill(1.0 + half) - spill(half * half * half);
+        spill.store_float(spill.spill_double(midpoint));
+        CHECK(!spill.decided());
+    }
+#endif
+#if IVP_ENABLE_X87_EMULATION && !defined(IVP_NO_DOUBLE)
+    {
+        IVP_FPU_Precision_Scope precise(64);
+        IVP_U_Hesse plane;
+        plane.set(3, 4, 0);
+        plane.hesse_val = 10;
+        plane.normize();
+        CHECK(plane.k[0] == 0.6 && plane.k[1] == 0.8 && plane.hesse_val == 2);
+    }
+#endif
     CHECK(check_point<IVP_U_Point>() == 0);
+#if IVP_ENABLE_X87_EMULATION
+    {
+        IVP_FPU_Precision_Scope extended(64);
+        IVP_U_Point point, end;
+        point.set(3, 4, 0);
+        CHECK(point.real_length() == 5);
+        end.set(-3, -4, -0.0);
+        point.set_interpolate(&point, &end, 0.5);
+        CHECK(point.k[0] == 0 && point.k[1] == 0 && point.k[2] == 0);
+        IVP_U_Matrix3 row, column;
+        row.init3();
+        column.init3();
+        row.set_elem(0, 0, 1.0);
+        row.set_elem(0, 1, 1.0 / (1u << 27) / (1u << 28));
+        row.set_elem(0, 2, -1.0);
+        column.set_elem(1, 0, 1.0);
+        column.set_elem(2, 0, 1.0);
+        row.mmult3(&column, &column);
+        CHECK(column.get_elem(0, 0) == row.get_elem(0, 1));
+        IVP_U_Matrix3 a, b;
+        a.init3();
+        b.init3();
+        a.set_elem(0, 2, 3);
+        b.set_elem(2, 1, -2);
+        a.mmult3(&b, &a);
+        CHECK(a.get_elem(0, 1) == -6);
+        CHECK(a.get_elem(2, 1) == -2);
+        IVP_U_Matrix3 output;
+        a.mimult3(&b, &output);
+        CHECK(output.get_elem(2, 1) == -2);
+    }
+#endif
+    {
+        IVP_U_Point out;
+        IVP_U_Float_Point by;
+        out.set(1, 2, -3);
+        by.set(3, 4, 5);
+        out.add_multiple(&by, 0.5);
+        CHECK(out.k[0] == 2.5 && out.k[1] == 4 && out.k[2] == -0.5);
+        out.add_multiple(&out, -1);
+        CHECK(out.k[0] == 0 && out.k[1] == 0 && out.k[2] == 0);
+    }
+    {
+        IVP_U_Matrix m;
+        m.init();
+        m.set_elem(0, 1, 2);
+        m.vv.set(1, 2, 3);
+        IVP_U_Point p;
+        p.set(2, 3, 4);
+        reads = 0;
+        m.vmult4(&p, &p);
+        CHECK(reads == IVP_ENABLE_X87_EMULATION);
+        CHECK(p.k[0] == 9 && p.k[1] == 5 && p.k[2] == 7);
+        m.vimult4(&p, &p);
+        CHECK(p.k[0] == 8 && p.k[1] == 19 && p.k[2] == 4);
+        IVP_U_Float_Point f;
+        f.set(2, 3, 4);
+        m.vmult3(&f, &f);
+        CHECK(f.k[0] == 8 && f.k[1] == 3 && f.k[2] == 4);
+        m.vimult3(&f, &f);
+        CHECK(f.k[0] == 8 && f.k[1] == 19 && f.k[2] == 4);
+        // Exercise both directions, including
+        // in-place writes and a component outside the certificate range.
+        for (int i = 1; i <= 128; ++i)
+        {
+            const double a = i == 128 ? 1e100 : i * (1.0 / 257);
+            p.set(a, -a, a);
+            m.vmult3(&p, &p);
+            CHECK(p.k[0] == -a && p.k[1] == -a && p.k[2] == a);
+            m.vimult3(&p, &p);
+            CHECK(p.k[0] == -a && p.k[2] == a);
+        }
+    }
     {
         IVP_U_Matrix3 matrix;
         matrix.init3();
@@ -160,6 +434,15 @@ int main()
         const IVP_DOUBLE terms[3] = {large, 1, -large}, ones[3] = {1, 1, 1};
         CHECK(eval.store_double(eval.dot<2, 0, 1>(terms, ones)) == 1);
         CHECK(eval.store_double(eval.dot<1, 2, 0>(terms, ones)) == 0);
+#if IVP_X87_CERTIFICATES
+        for (int j = 1; j <= 1024; ++j)
+        {
+            const double n = j * (1.0 / 16);
+            IVP_Rounded_Eval retry;
+            const double stored = ivp_stored_inverse_root(retry, retry(n));
+            CHECK(!retry.decided() || stored == ivp_stored_inverse_root(eval, eval(n)));
+        }
+#endif
         for (int steps = 0; steps <= 3; ++steps)
         {
             const IVP_Eval::Value x = eval(1.0) + eval(0.125);
@@ -256,6 +539,18 @@ int main()
         out.add_multiple(&out, &delta, impulse);
         CHECK(reads == 1);
         CHECK(out.k[0] == -7.702435911305372e-10f);
+        IVP_U_Float_Point cancel;
+        cancel.set(1.0f, -2.0f, 1e38f);
+#if IVP_POINT_MULTIPLE_LANES
+        if (IVP_X87_Control::has_lanes())
+        {
+            const float original[] = {1.0f, -2.0f, 1e38f};
+            CHECK(!ivp_try_point_multiple(cancel.k, 1e150, cancel.k, cancel.k));
+            CHECK(!memcmp(original, cancel.k, sizeof(original)));
+        }
+#endif
+        cancel.add_multiple(&cancel, -1.0);
+        for (int i = 0; i < 3; ++i) CHECK(cancel.k[i] == 0.0f);
         IVP_FPU_Precision_Scope scope(53);
         out.add_multiple(&base, &delta, impulse);
         CHECK(out.k[0] == -7.70243535619386e-10f);
@@ -263,6 +558,36 @@ int main()
     {
         IVP_U_Float_Point left, right;
         IVP_U_Point difference;
+        left.set(-0.0f, 1.0f, 1.0f);
+        right.set(0.0f, 1.0f, 1.0f / (1u << 27) / (1u << 28));
+        difference.subtract(&left, &right);
+        CHECK(difference.k[0] == 0 && difference.k[1] == 0 && difference.k[2] == 1);
+        right.k[2] = 0;
+        difference.subtract(&left, &right);
+        const double negative_zero = -0.0;
+        CHECK(memcmp(&difference.k[0], &negative_zero, sizeof(double)) == 0);
+#if IVP_X87_CERTIFICATES
+        reads = 0;
+        const IVP_X87_Control control = IVP_X87_Control::current();
+        IVP_U_Point reverse;
+        ivp_subtract_points(difference.k, left.k, right.k, control);
+        ivp_subtract_points(reverse.k, right.k, left.k, control);
+        CHECK(reads == 1 && reverse.k[2] == -difference.k[2]);
+#endif
+        IVP_X87_Arithmetic arithmetic(IVP_X87_Control::current());
+        for (int gap = 0; gap <= 149; ++gap)
+        {
+            const float tail = float(ldexp(1.0 + 1.0 / (1u << 21), -gap));
+            left.set(1, -1, 0);
+            right.set(tail, -tail, tail);
+            IVP_U_Point actual;
+            actual.subtract(&left, &right);
+            for (int i = 0; i < 3; ++i)
+            {
+                const IVP_U_Float80 d = arithmetic.subtract(arithmetic.load(left.k[i]), arithmetic.load(right.k[i]));
+                CHECK(actual.k[i] == arithmetic.store_double(d));
+            }
+        }
         left.set(16777216.0f, -16777216.0f, 1.0f);
         right.set(-1.0f, 1.0f, 0.25f);
         reads = 0;
@@ -273,6 +598,17 @@ int main()
         IVP_FPU_Precision_Scope scope(24);
         difference.subtract(&left, &right);
         CHECK(difference.k[0] == 16777216.0 && difference.k[1] == -16777216.0);
+    }
+    {
+        IVP_FPU_Precision_Scope extended(64);
+        IVP_U_Quat unit;
+        unit.x = unit.y = unit.z = unit.w = 0.5;
+        unit.fast_normize_quat();
+        CHECK(unit.x == 0.5 && unit.y == 0.5 && unit.z == 0.5 && unit.w == 0.5);
+        unit.x = unit.y = unit.z = 0;
+        unit.w = 1 + 2 * P_DOUBLE_RES;
+        unit.fast_normize_quat();
+        CHECK(fabs(unit.w - 1) <= P_DOUBLE_RES);
     }
     {
         IVP_FPU_Precision_Scope scope(24);
@@ -345,6 +681,35 @@ int main()
         CHECK(pt.k[0] == 1 && pt.k[1] == 4 && pt.k[2] == 3);
     }
 
+    {
+        IVP_U_Quat a, b;
+        a.x = a.y = a.z = 0;
+        a.w = 1;
+        b = a;
+        // Around the switch to spherical interpolation, both directions
+        // must follow the short arc even with an aliased destination.
+        for (int i = 1; i <= 100; ++i)
+        {
+            const double angle = i * 0.002;
+            b.x = sin(angle);
+            b.w = cos(angle);
+            b.set_interpolate_smoothly(&a, &b, 0.5);
+            CHECK(fabs(b.x - sin(angle * 0.5)) < 1e-6);
+            CHECK(fabs(b.w - cos(angle * 0.5)) < 1e-6);
+        }
+        for (int i = 0; i < 64; ++i)
+        {
+            b.w = (i & 1) ? -1 : 1;
+            b.x = i / 4096.0;
+            IVP_U_Quat out = a;
+            out.set_interpolate_smoothly(&out, &b, 0.5);
+            CHECK(out.w > 0.999 && out.y == 0 && out.z == 0);
+            CHECK((i & 1) ? out.x < 0 : out.x >= 0);
+            IVP_U_Matrix3 m;
+            out.set_matrix(&m);
+            CHECK(m.get_elem(0, 0) == 1);
+        }
+    }
     IVP_U_Quat rotation;
     a.init();
     reads = 0;
@@ -371,6 +736,28 @@ int main()
 
     IVP_U_Float_Point angles;
     angles.set(0, 0, 1);
+    {
+        IVP_U_Float_Point zero;
+        zero.set(0, 0, 0);
+        rotation.set_very_fast_multiple(&zero, -1.0);
+        CHECK(rotation.x == 0 && rotation.y == 0 && rotation.z == 0 && rotation.w == 1);
+    }
+#if IVP_ENABLE_X87_EMULATION
+    {
+        IVP_U_Quat axis;
+        axis.x = axis.w = 0.5;
+        axis.y = -0.5;
+        axis.z = 0.5;
+        axis.set_invert_mult(&axis, &axis);
+        CHECK(axis.x == 0 && axis.y == 0 && axis.z == 0 && axis.w == 1);
+        axis.x = 3; axis.w = 4;
+        axis.normize_quat();
+        CHECK(axis.x == 0.6 && axis.w == 0.8);
+        axis.x = axis.w = 0;
+        axis.normize_quat();
+        CHECK(axis.x == 0 && axis.w == 0);
+    }
+#endif
     rotation.set_very_fast_multiple(&angles, 1.0);
     CHECK(rotation.z == 0.5 - 0.125 * (1.0f / 6.0f));
 
@@ -388,6 +775,29 @@ int main()
     a.set_elem(1, 2, 1.0 - d);
     CHECK(inverse.real_invert(&a) == IVP_OK);
     CHECK(inverse.get_elem(0, 2) == -d * d);
+
+    // The small angle is eligible for the polynomial. Large angles
+    // must fall back and still follow the clipped branch.
+    angles.set(0.125f, -0.25f, 0.375f);
+    rotation.set_fast_multiple_with_clip(&angles, 1.0);
+    CHECK(rotation.x > 0 && rotation.y < 0 && rotation.z > 0 && rotation.w > 0.9);
+    angles.set(-0.0f, 0.0f, 0.125f);
+    rotation.set_fast_multiple_with_clip(&angles, 0.5);
+    CHECK(rotation.x == 0 && rotation.y == 0 && rotation.z > 0 && rotation.w > 0.99);
+    angles.set(1e-36f, -1e-36f, 0.0f);
+    rotation.set_fast_multiple_with_clip(&angles, 0.5);
+    CHECK(rotation.x == double(angles.k[0]) * 0.25 && rotation.y == -rotation.x);
+    CHECK(rotation.z == 0 && rotation.w == 1);
+    angles.set(2.0f, 2.0f, 2.0f);
+    rotation.set_fast_multiple_with_clip(&angles, 1.0);
+    CHECK(rotation.w >= 0 && rotation.w < 0.01);
+
+    // A third of a turn around the body diagonal permutes the axes.
+    rotation.x = rotation.y = rotation.z = rotation.w = 0.5;
+    rotation.set_matrix(&b);
+    for (int row = 0; row < 3; ++row)
+        for (int col = 0; col < 3; ++col)
+            CHECK(b.get_elem(row, col) == (row == (col + 1) % 3 ? 1.0 : 0.0));
 
     // WZ retains the low bits of 2 * (1 + d) * (1 - d) until XY - WZ.
     rotation.x = rotation.y = 1.0;
@@ -461,6 +871,25 @@ int main()
         qf.x = 0.125f; qf.y = 0.25f; qf.z = -0.5f; qf.w = 1.0f;
         q2.x = qf.x; q2.y = qf.y; q2.z = qf.z; q2.w = qf.w;
         q_ref.set_mult_quat(&q1, &q2);
+        IVP_U_Quat in_place = q1;
+        in_place.set_mult_quat(&in_place, &q2);
+        CHECK(in_place.x == q_ref.x && in_place.y == q_ref.y &&
+              in_place.z == q_ref.z && in_place.w == q_ref.w);
+        for (int i = 1; i <= 512; ++i)
+        {
+            IVP_U_Quat v = q1;
+            v.x = i / 513.0;
+            v.y = i / -301.0;
+            v.z = i / 907.0;
+            v.w = i / -117.0;
+            IVP_U_Quat identity;
+            identity.x = identity.y = identity.z = 0;
+            identity.w = 1;
+            IVP_U_Quat r;
+            r.set_mult_quat(&v, &q2);
+            in_place.set_mult_quat(&r, &identity);
+            CHECK(in_place.x == r.x && in_place.y == r.y && in_place.z == r.z && in_place.w == r.w);
+        }
         reads = 0;
         q_inline.inline_set_mult_quat(&q1, &qf);
         CHECK(reads == 1);

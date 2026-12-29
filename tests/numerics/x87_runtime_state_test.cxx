@@ -1,3 +1,4 @@
+#include <cstdlib>
 #include <ivu_x87.hxx>
 #include <cstdio>
 
@@ -267,6 +268,28 @@ int main()
     host_control(static_cast<unsigned short>((original_control & ~0x0f00) | 0x033f));
 #endif
     int failures = check_arithmetic_boundaries() + check_trig_boundaries() + check_transcendental_samples();
+    const IVP_X87_Control initial = IVP_X87_Control::current();
+    const bool lanes = IVP_X87_Control::has_lanes();
+    if (std::getenv("IVP_X87_PORTABLE")) failures += check(!lanes, "portable dispatch");
+    failures += check(IVP_X87_Control::has_lanes() == lanes, "repeat dispatch");
+    failures += check(!IVP_X87_Control::is_explicit(), "initial control is inherited");
+    IVP_X87_Control::set(initial);
+    failures += check(IVP_X87_Control::is_explicit(), "selecting the same word is explicit");
+    IVP_X87_Control::reset();
+    failures += check(!IVP_X87_Control::is_explicit(), "reset ends the selection");
+    failures += check(IVP_X87_Control::has_lanes() == lanes, "control reset preserves dispatch");
+    for(unsigned mode = 0; mode < 16; ++mode)
+    {
+        if ((mode & 3) == 1) continue; // Reserved precision.
+        const unsigned short saved = ivp_get_fpu_control_word();
+        const unsigned short word = static_cast<unsigned short>((saved & ~0x0f00) | (mode << 8));
+        ivp_set_fpu_control_word(word);
+        const IVP_X87_Control selected = IVP_X87_Control::current();
+        const x87_ctx_t expected = x87_ctx_from_cw(ivp_get_fpu_control_word());
+        ivp_set_fpu_control_word(saved);
+        failures += check(int(selected.precision) == int(expected.prec) && int(selected.rounding) == int(expected.round),
+                          "host control decoding");
+    }
     const IVP_U_Float80 zero = IVP_U_Float80::from_bits(0, 0);
     const IVP_U_Float80 one = IVP_U_Float80::from_bits(0x3fff, UINT64_C(0x8000000000000000));
     const IVP_U_Float80 half = IVP_U_Float80::from_bits(0x3ffe, UINT64_C(0x8000000000000000));

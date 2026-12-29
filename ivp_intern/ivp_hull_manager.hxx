@@ -13,6 +13,42 @@ class IVP_Listener_Hull;
 #define IVP_MAX_TIME_WITHOUT_RESET 10.0f          /* seconds */
 #define IVP_HULL_MANAGER_GRADIENT_FACTOR 1.00001f /* high enough that till MAX_TIME no bits are lost */
 
+// Evaluate the times before changing the queue. Store the current value
+// as a float before the lifetime is added, even for a double lifetime.
+struct IVP_Hull_Times
+{
+    IVP_FLOAT value, center, gradient, center_gradient;
+    IVP_DOUBLE elapsed;
+
+    template <class Eval>
+    IVP_FLOAT current(Eval &fp) const
+    {
+        return fp.store_float(fp(value) + fp(gradient) * fp(elapsed));
+    }
+
+    template <class Eval>
+    void operator()(Eval &fp, IVP_FLOAT *out) const
+    {
+        *out = fp.return_float(fp(elapsed) * (fp(gradient) - fp(center_gradient)) + (fp(value) - fp(center)));
+    }
+};
+
+template <bool Angular>
+struct IVP_Hull_Deadline
+{
+    IVP_Hull_Times times;
+    IVP_DOUBLE lifetime;
+
+    template <class Eval>
+    void operator()(Eval &fp, IVP_FLOAT *out) const
+    {
+        out[0] = fp.store_float(fp(times.current(fp)) + fp(lifetime));
+        if (Angular)
+            out[1] = fp.return_float((fp(times.value) - fp(times.center)) +
+                (fp(times.gradient) - fp(times.center_gradient)) * fp(times.elapsed));
+    }
+};
+
 class IVP_Hull_Manager : public IVP_Hull_Manager_Base
 {
     void reset_times(); // reset all values to zero, needed to avoid float overflow
@@ -48,8 +84,11 @@ public:
 
     IVP_FLOAT get_angular_hull_time(IVP_Time current_time)
     {
-        IVP_Eval fp;
-        return fp.return_float(fp(current_time - last_vpsi_time) * (fp(gradient) - fp(center_gradient)) + (fp(hull_value_last_vpsi) - fp(hull_center_value_last_vpsi)));
+        const IVP_Hull_Times times = {hull_value_last_vpsi, hull_center_value_last_vpsi, gradient,
+                                      center_gradient, current_time - last_vpsi_time};
+        IVP_FLOAT result;
+        ivp_evaluate_floats<1>("angular hull time", times, &result);
+        return result;
     }
 
     void init_hull_for_simulation() {}
@@ -86,12 +125,12 @@ public:
 IVP_FLOAT IVP_Hull_Manager::insert_synapse(IVP_Listener_Hull *syn, IVP_Time t_now, IVP_DOUBLE delta_valid_hull_time)
 {
     IVP_FLOAT dt = t_now - last_vpsi_time;
-    IVP_Eval fp;
-    IVP_FLOAT val = fp.store_float(fp(hull_value_last_vpsi) + fp(gradient) * fp(dt));
-    syn->minlist_index = sorted_synapses.add((void *)syn, fp.store_float(fp(val) + fp(delta_valid_hull_time)));
-
-    // sorted_synapses.check();
-    return fp.return_float((fp(hull_value_last_vpsi) - fp(hull_center_value_last_vpsi)) + (fp(gradient) - fp(center_gradient)) * fp(dt));
+    const IVP_Hull_Deadline<true> deadline = {
+        {hull_value_last_vpsi, hull_center_value_last_vpsi, gradient, center_gradient, dt}, delta_valid_hull_time};
+    IVP_FLOAT values[2];
+    ivp_evaluate_floats<2>("hull deadline", deadline, values);
+    syn->minlist_index = sorted_synapses.add((void *)syn, values[0]);
+    return values[1];
 }
 
 IVP_FLOAT IVP_Hull_Manager::insert_lazy_synapse(IVP_Listener_Hull *syn, IVP_Time /*t_now*/, IVP_DOUBLE delta_valid_hull_time)
@@ -131,9 +170,11 @@ void IVP_Hull_Manager::update_synapse(IVP_Listener_Hull *syn, IVP_Time t_now, IV
 {
     sorted_synapses.remove_minlist_elem(syn->minlist_index);
     IVP_FLOAT dt = t_now - this->last_vpsi_time;
-    IVP_Eval fp;
-    IVP_FLOAT val = fp.store_float(fp(hull_value_last_vpsi) + fp(gradient) * fp(dt));
-    syn->minlist_index = sorted_synapses.add((void *)syn, fp.store_float(fp(val) + fp(delta_valid_hull_time)));
+    const IVP_Hull_Deadline<false> deadline = {
+        {hull_value_last_vpsi, hull_center_value_last_vpsi, gradient, center_gradient, dt}, delta_valid_hull_time};
+    IVP_FLOAT values[1];
+    ivp_evaluate_floats<1>("hull deadline", deadline, values);
+    syn->minlist_index = sorted_synapses.add((void *)syn, values[0]);
 }
 
 void IVP_Hull_Manager::update_lazy_synapse(IVP_Listener_Hull *syn, IVP_Time /*t_now*/, IVP_DOUBLE delta_valid_hull_time)

@@ -21,14 +21,60 @@
 #define P_MAX(a, b) (((a) > (b)) ? (a) : (b))
 #define P_MIN(a, b) (((a) < (b)) ? (a) : (b))
 
+template <int X, int Y, int Z>
+static IVP_DOUBLE ivp_event_dot(const IVP_DOUBLE *a, const IVP_DOUBLE *b)
+{
+#if IVP_X87_CERTIFICATES
+    const IVP_X87_Control control = IVP_X87_Control::current();
+    x87_cert_dd_t bound;
+    double result;
+    const bool enabled = ivp_x87_can_certify(control);
+    bool known = enabled && x87_cert_dd_dot3(a[X], b[X], a[Y], b[Y], a[Z], b[Z], &bound)
+        && x87_cert_dd_to_double(bound, &result);
+    if (enabled && !known)
+    {
+        IVP_Rounded_Eval retry;
+        result = retry.return_double(retry.dot<X, Y, Z>(a, b));
+        known = retry.decided();
+    }
+    if (known)
+    {
+#if IVP_X87_CERTIFICATES == 2
+        IVP_X87_Arithmetic model(control);
+        const double expected = model.return_double(ivp_point_dot<X, Y, Z>(model, a, b));
+        ivp_x87_check_store("event projection", result, expected);
+#endif
+        return result;
+    }
+    IVP_X87_Arithmetic model(control);
+    return model.return_double(ivp_point_dot<X, Y, Z>(model, a, b));
+#else
+    IVP_Eval fp;
+    return fp.return_double(fp.dot<X, Y, Z>(a, b));
+#endif
+}
+
+#if IVP_ENABLE_X87_EMULATION
+struct IVP_Event_Offset
+{
+    IVP_FLOAT gap, radius, scale;
+    template <class Eval>
+    void operator()(Eval &fp, IVP_DOUBLE *out) const
+    {
+        typename Eval::Value offset = fp(radius);
+        if (scale != 1.0f) offset = offset * fp(scale);
+        *out = fp.store_double(fp(gap) + offset);
+    }
+};
+#endif
+
 static IVP_DOUBLE ivp_event_distance(IVP_FLOAT gap, IVP_FLOAT radius, IVP_FLOAT scale = 1.0f)
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_Eval fp;
-    IVP_Eval::Value offset = fp(radius);
-    if (scale != 1.0f)
-        offset = offset * fp(scale);
-    return fp.store_double(fp(gap) + offset);
+    const IVP_Event_Offset offset = {gap, radius, scale};
+    IVP_DOUBLE result;
+    ivp_evaluate_stores<1>("event offset", offset, &result);
+    return result;
 #else
     return gap + radius * scale;
 #endif
@@ -39,7 +85,23 @@ static IVP_DOUBLE ivp_event_gradient(IVP_FLOAT inverse_diameter)
     // An early float rounding can change which edge supplies the friction basis.
     const IVP_FLOAT distance = -ivp_mindist_settings.mindist_change_force_dist;
 #if IVP_ENABLE_X87_EMULATION
+#if IVP_X87_CERTIFICATES
+    const IVP_X87_Control control = IVP_X87_Control::current();
+    if (ivp_x87_can_certify(control) && x87_cert_input_safe_f32(distance) && x87_cert_input_safe_f32(inverse_diameter))
+    {
+        const double result = double(distance) * inverse_diameter;
+#if IVP_X87_CERTIFICATES == 2
+        IVP_X87_Arithmetic check(control);
+        ivp_x87_check_store("event gradient", result,
+            check.store_double(check.multiply(check.load(distance), check.load(inverse_diameter))));
+#endif
+        return result;
+    }
+    IVP_X87_Arithmetic model(control);
+    IVP_Eval::Borrowed fp(model);
+#else
     IVP_Eval fp;
+#endif
     return fp.store_double(fp(distance) * fp(inverse_diameter));
 #else
     return distance * inverse_diameter;
@@ -59,6 +121,58 @@ public:
     IVP_DOUBLE get_value(IVP_U_Matrix *A_w_f_c, IVP_U_Matrix *B_w_f_c);
 };
 
+#if IVP_ENABLE_X87_EMULATION
+struct IVP_Plane_Separation
+{
+    const IVP_U_Matrix *B_w_f_c;
+    const IVP_U_Point &point_world;
+    const IVP_U_Point &point_of_area_object;
+    const IVP_U_Point &hesse_of_area_object;
+
+    template <class Eval>
+    void operator()(Eval &fp, IVP_DOUBLE *out) const
+    {
+        typename Eval::Vector normal, difference;
+        for (int axis = 0; axis < 3; ++axis)
+        {
+            typename Eval::Value sum = fp.product(B_w_f_c->get_elem(axis, 0), point_of_area_object.k[0]);
+            if (axis != 2) sum = fp.spill_double(sum);
+            sum = fp.product(B_w_f_c->get_elem(axis, 1), point_of_area_object.k[1]) + sum;
+            if (axis != 2) sum = fp.spill_double(sum);
+            sum = fp.product(B_w_f_c->get_elem(axis, 2), point_of_area_object.k[2]) + sum;
+            typename Eval::Value plane = sum + fp(B_w_f_c->vv.k[axis]);
+            if (axis != 2) plane = fp.spill_double(plane);
+            const typename Eval::Value component = axis == 2 ?
+                fp.template project<false, 1, 0, 2>(B_w_f_c, hesse_of_area_object.k, axis) :
+                fp.template project<false, 0, 2, 1>(B_w_f_c, hesse_of_area_object.k, axis);
+            normal[axis] = fp.store_extended(fp.spill_double(component));
+            const typename Eval::Value delta = fp(point_world.k[axis]) - plane;
+            difference[axis] = fp.store_extended(axis == 2 ? delta : fp.spill_double(delta));
+        }
+        *out = fp.return_double(fp.template dot<2, 1, 0>(difference, normal));
+    }
+};
+
+struct IVP_Point_Separation
+{
+    const IVP_U_Point &A_world;
+    const IVP_U_Point &B_world;
+    const IVP_U_Point &normized_direction_world_at_t0;
+
+    template <class Eval>
+    void operator()(Eval &fp, IVP_DOUBLE *out) const
+    {
+        typename Eval::Vector difference;
+        for (int axis = 0; axis < 3; ++axis)
+            difference[axis] = fp.store_extended(fp(B_world.k[axis]) - fp(A_world.k[axis]));
+        const IVP_DOUBLE square = fp.store_double(fp.template square<1, 2, 0>(difference));
+        const typename Eval::Value projected = fp.template dot<1, 2, 0>(difference, normized_direction_world_at_t0.k) * fp(1.2f);
+        *out = fp.return_double(fp.absolute(projected) * projected >= fp(square) ?
+            fp.square_root(fp(square)) : projected);
+    }
+};
+#endif
+
 IVP_DOUBLE IVP_3D_Solver_PF_COLL::get_value(IVP_U_Matrix *A_w_f_c, IVP_U_Matrix *B_w_f_c)
 {
     IVP_3D_Solver_PF_COLL *t = this;
@@ -66,25 +180,10 @@ IVP_DOUBLE IVP_3D_Solver_PF_COLL::get_value(IVP_U_Matrix *A_w_f_c, IVP_U_Matrix 
     A_w_f_c->vmult4(&t->point_object, &point_world);
 
 #if IVP_ENABLE_X87_EMULATION
-    IVP_Eval fp;
-    IVP_Eval::Vector normal, difference;
-    for (int axis = 0; axis < 3; ++axis)
-    {
-        IVP_Eval::Value sum = fp(B_w_f_c->get_elem(axis, 0)) * fp(point_of_area_object.k[0]);
-        if (axis != 2) sum = fp.spill_double(sum);
-        sum = fp(B_w_f_c->get_elem(axis, 1)) * fp(point_of_area_object.k[1]) + sum;
-        if (axis != 2) sum = fp.spill_double(sum);
-        sum = fp(B_w_f_c->get_elem(axis, 2)) * fp(point_of_area_object.k[2]) + sum;
-        IVP_Eval::Value plane = sum + fp(B_w_f_c->vv.k[axis]);
-        if (axis != 2) plane = fp.spill_double(plane);
-        const IVP_Eval::Value component = axis == 2 ?
-            fp.project<false, 1, 0, 2>(B_w_f_c, hesse_of_area_object.k, axis) :
-            fp.project<false, 0, 2, 1>(B_w_f_c, hesse_of_area_object.k, axis);
-        normal[axis] = fp.store_extended(fp.spill_double(component));
-        const IVP_Eval::Value delta = fp(point_world.k[axis]) - plane;
-        difference[axis] = fp.store_extended(axis == 2 ? delta : fp.spill_double(delta));
-    }
-    return fp.return_double(fp.dot<2, 1, 0>(difference, normal));
+    const IVP_Plane_Separation separation = {B_w_f_c, point_world, point_of_area_object, hesse_of_area_object};
+    IVP_DOUBLE result;
+    ivp_evaluate_stores<1>("plane separation", separation, &result);
+    return result;
 #else
     IVP_U_Point hesse_of_area_world, point_of_area_world;
     B_w_f_c->inline_vmult4(&t->point_of_area_object, &point_of_area_world);
@@ -117,8 +216,12 @@ IVP_DOUBLE IVP_3D_Solver_VEC_PARALLEL_AREA::get_value(IVP_U_Matrix *A_w_f_c, IVP
     IVP_U_Point hesse_of_area_world;
     B_w_f_c->vmult3(&t->hesse_of_area_object, &hesse_of_area_world);
 
+#if IVP_X87_CERTIFICATES
+    return ivp_event_dot<2, 1, 0>(vec_world.k, hesse_of_area_world.k);
+#else
     IVP_Eval fp;
     return fp.return_double(fp.dot_product(&vec_world, &hesse_of_area_world));
+#endif
 }
 
 class IVP_3D_Solver_DISTANCE_OF_TWO_POINTS : public IVP_3D_Solver
@@ -142,14 +245,10 @@ IVP_DOUBLE IVP_3D_Solver_DISTANCE_OF_TWO_POINTS::get_value(IVP_U_Matrix *A_w_f_c
     B_w_f_c->vmult4(&t->B_object, &B_world);
 
 #if IVP_ENABLE_X87_EMULATION
-    IVP_Eval fp;
-    IVP_Eval::Vector difference;
-    for (int axis = 0; axis < 3; ++axis)
-        difference[axis] = fp.store_extended(fp(B_world.k[axis]) - fp(A_world.k[axis]));
-    const IVP_DOUBLE square = fp.store_double(fp.square<1, 2, 0>(difference));
-    const IVP_Eval::Value projected = fp.dot<1, 2, 0>(difference, normized_direction_world_at_t0.k) * fp(1.2f);
-    return fp.return_double(fp.absolute(projected) * projected >= fp(square) ?
-        fp.square_root(fp(square)) : projected);
+    const IVP_Point_Separation separation = {A_world, B_world, normized_direction_world_at_t0};
+    IVP_DOUBLE result;
+    ivp_evaluate_stores<1>("point separation", separation, &result);
+    return result;
 #else
     IVP_U_Point dir_world;
     dir_world.subtract(&B_world, &A_world);
@@ -167,6 +266,36 @@ IVP_DOUBLE IVP_3D_Solver_DISTANCE_OF_TWO_POINTS::get_value(IVP_U_Matrix *A_w_f_c
     return IVP_Inline_Math::sqrtd(res); // bad, but allows good estimates for first deviation
 #endif
 }
+
+#if IVP_ENABLE_X87_EMULATION
+struct IVP_Projected_Edge
+{
+    const IVP_U_Point &point, &origin, &direction;
+
+    template <class Eval>
+    void operator()(Eval &fp, IVP_DOUBLE *out) const
+    {
+        typename Eval::Vector delta;
+        for (int j = 0; j < 3; ++j)
+            delta[j] = fp.store_extended(fp(origin.k[j]) - fp(point.k[j]));
+        *out = fp.return_double(fp.template dot<0, 1, 2>(delta, direction.k));
+    }
+};
+
+struct IVP_Edge_Overlap
+{
+    const IVP_U_Point &normal, &axis;
+    IVP_DOUBLE offset;
+
+    template <class Eval>
+    void operator()(Eval &fp, IVP_DOUBLE *out) const
+    {
+        const typename Eval::Value length = fp.square_root(fp.template square<0, 1, 2>(normal.k));
+        const typename Eval::Value projected = fp.template dot<0, 1, 2>(normal.k, axis.k) + fp(offset);
+        *out = fp.return_double(projected < length ? projected : length);
+    }
+};
+#endif
 
 class IVP_3D_Solver_S_VALS : public IVP_3D_Solver
 {
@@ -190,11 +319,18 @@ IVP_DOUBLE IVP_3D_Solver_S_VALS::get_value(IVP_U_Matrix *A_w_f_c, IVP_U_Matrix *
     B_w_f_c->vmult4(&t->K_object, &K_world);
     B_w_f_c->vmult3(&t->K_vec_object, &K_vec_world);
 
+#if IVP_ENABLE_X87_EMULATION
+    const IVP_Projected_Edge query = {P_world, K_world, K_vec_world};
+    IVP_DOUBLE result;
+    ivp_evaluate_stores<1>("projected edge", query, &result);
+    return result;
+#else
     IVP_Eval fp;
     IVP_Eval::Vector pk;
     for (int axis = 0; axis < 3; ++axis)
         pk[axis] = fp.store_extended(fp(K_world.k[axis]) - fp(P_world.k[axis]));
     return fp.return_double(fp.dot<0, 1, 2>(pk, K_vec_world.k));
+#endif
 }
 
 class IVP_3D_Solver_PK_KK : public IVP_3D_Solver
@@ -208,6 +344,31 @@ public:
     IVP_U_Point K_vec_object; // normized K_vec
     IVP_DOUBLE get_value(IVP_U_Matrix *A_w_f_c, IVP_U_Matrix *B_w_f_c);
 };
+
+#if IVP_ENABLE_X87_EMULATION
+struct IVP_Edge_Perpendicular
+{
+    const IVP_U_Point &P_world, &K_world, &K_vec_world;
+
+    template <class Eval>
+    void operator()(Eval &fp, IVP_DOUBLE *out) const
+    {
+        const typename Eval::Value x = fp.spill_double(fp(P_world.k[0]) - fp(K_world.k[0]));
+        const typename Eval::Value y = fp.spill_double(fp(P_world.k[1]) - fp(K_world.k[1]));
+        const typename Eval::Value relative_z = fp(P_world.k[2]) - fp(K_world.k[2]);
+        const typename Eval::Value z = fp.spill_double(relative_z);
+        const typename Eval::Value vx = fp(K_vec_world.k[0]), vy = fp(K_vec_world.k[1]), vz = fp(K_vec_world.k[2]);
+        // Only the first cross component uses the unrounded Z difference.
+        const typename Eval::Value cross_x = relative_z * vy - vz * y;
+        const typename Eval::Value cross_y = fp.spill_double(vz * x - z * vx);
+        const typename Eval::Value cross_z = fp.spill_double(y * vx - vy * x);
+        const typename Eval::Value x_times_z = fp.spill_double(vz * cross_x);
+        out[0] = fp.store_double(cross_y * vz - cross_z * vy);
+        out[1] = fp.store_double(cross_z * vx - x_times_z);
+        out[2] = fp.store_double(cross_x * vy - cross_y * vx);
+    }
+};
+#endif
 
 // when does a PK case lead to KK case
 // idea: build the Lot from P to K
@@ -229,22 +390,10 @@ IVP_DOUBLE IVP_3D_Solver_PK_KK::get_value(IVP_U_Matrix *A_w_f_c, IVP_U_Matrix *B
 
     IVP_U_Point Lot;
 #if IVP_ENABLE_X87_EMULATION
-    IVP_Eval fp;
-    const IVP_Eval::Value x = fp.spill_double(fp(P_world.k[0]) - fp(K_world.k[0]));
-    const IVP_Eval::Value y = fp.spill_double(fp(P_world.k[1]) - fp(K_world.k[1]));
-    const IVP_Eval::Value relative_z = fp(P_world.k[2]) - fp(K_world.k[2]);
-    const IVP_Eval::Value z = fp.spill_double(relative_z);
-    const IVP_Eval::Value vx = fp(K_vec_world.k[0]), vy = fp(K_vec_world.k[1]), vz = fp(K_vec_world.k[2]);
-    // Only the first cross component uses the unrounded Z difference.
-    const IVP_Eval::Value cross_x = relative_z * vy - vz * y;
-    const IVP_Eval::Value cross_y = fp.spill_double(vz * x - z * vx);
-    const IVP_Eval::Value cross_z = fp.spill_double(y * vx - vy * x);
-    const IVP_Eval::Value x_times_z = fp.spill_double(vz * cross_x);
-    Lot.k[0] = fp.store_double(cross_y * vz - cross_z * vy);
-    Lot.k[1] = fp.store_double(cross_z * vx - x_times_z);
-    Lot.k[2] = fp.store_double(cross_x * vy - cross_y * vx);
+    const IVP_Edge_Perpendicular perpendicular = {P_world, K_world, K_vec_world};
+    ivp_evaluate_stores<3>("edge perpendicular", perpendicular, Lot.k);
     Lot.normize();
-    return fp.return_double(fp.dot_product(&P_ne_vec_world, &Lot));
+    return ivp_event_dot<2, 1, 0>(P_ne_vec_world.k, Lot.k);
 #else
     IVP_U_Point KP;
     KP.subtract(&P_world,&K_world);
@@ -301,11 +450,18 @@ IVP_DOUBLE IVP_3D_Solver_PK_COLL::get_value(IVP_U_Matrix *A_w_f_c, IVP_U_Matrix 
     PK.subtract(&K_world, &P_world);
     IVP_U_Point H;
     H.calc_cross_product(&PK, &K_vec_world);
+#if IVP_ENABLE_X87_EMULATION
+    const IVP_Edge_Overlap query = {H, K_Lot_world, plane_offset};
+    IVP_DOUBLE result;
+    ivp_evaluate_stores<1>("edge overlap", query, &result);
+    return result;
+#else
     IVP_Eval fp;
     const IVP_Eval::Value res = fp.real_length(&H);
     // check distance to plane two
     const IVP_Eval::Value res2 = fp.dot<0, 1, 2>(H.k, K_Lot_world.k) + fp(plane_offset);
     return fp.return_double(res2 < res ? res2 : res);
+#endif
 }
 
 class IVP_3D_Solver_PF_NPF : public IVP_3D_Solver
@@ -327,8 +483,7 @@ IVP_DOUBLE IVP_3D_Solver_PF_NPF::get_value(IVP_U_Matrix *A_w_f_c, IVP_U_Matrix *
     B_w_f_c->vmult3(&hesse_of_area_object, &hesse_world);
     A_w_f_c->vimult3(&hesse_world, &hesse_other_object);
 
-    IVP_Eval fp;
-    return fp.return_double(fp.dot<0, 1, 2>(hesse_other_object.k, vec_object.k));
+    return ivp_event_dot<0, 1, 2>(hesse_other_object.k, vec_object.k);
 }
 
 void IVP_Mindist_Event_Solver::calc_next_event_PF(const IVP_Compact_Edge *P, const IVP_Compact_Edge *F, IVP_Cache_Ledge_Point *m_cache_P, IVP_Cache_Ledge_Point *m_cache_F)
@@ -454,6 +609,26 @@ void IVP_Mindist_Event_Solver::calc_next_event_BF(const IVP_Compact_Edge *F,
     }
 }
 
+#if IVP_ENABLE_X87_EMULATION
+struct IVP_Edge_Distance
+{
+    const IVP_U_Point &normal, &first, &second;
+    IVP_DOUBLE side;
+
+    template <class Eval>
+    void operator()(Eval &fp, IVP_DOUBLE *out) const
+    {
+        // Keep the two projections and their difference in registers.
+        // The inverse root takes a float and returns a double.
+        const typename Eval::Value distance = fp.template dot<0, 1, 2>(normal.k, first.k)
+                                             - fp.template dot<0, 1, 2>(normal.k, second.k);
+        const typename Eval::Value square = fp.spill_float(fp.template square<0, 1, 2>(normal.k));
+        const typename Eval::Value inverse = fp(ivp_stored_inverse_root(fp, square));
+        *out = fp.return_double(distance * inverse * fp(side));
+    }
+};
+#endif
+
 class IVP_3D_Solver_KK_COLL : public IVP_3D_Solver
 {
 public:
@@ -487,10 +662,17 @@ IVP_DOUBLE IVP_3D_Solver_KK_COLL::get_value(IVP_U_Matrix *K_w_f_c, IVP_U_Matrix 
     IVP_U_Point H;
     H.calc_cross_product(&k_vec_world, &l_vec_world); // unscaled normal
 
+#if IVP_ENABLE_X87_EMULATION
+    const IVP_Edge_Distance separation = {H, k_point_world, l_point_world, side};
+    IVP_DOUBLE result;
+    ivp_evaluate_with<1, IVP_Rounded_Eval>("edge distance", separation, &result);
+    return result;
+#else
     IVP_Eval fp;
     const IVP_Eval::Value res = fp.dot<0, 1, 2>(H.k, k_point_world.k) - fp.dot<0, 1, 2>(H.k, l_point_world.k);
     const IVP_DOUBLE iH_len = IVP_Inline_Math::isqrt_float(fp.store_float(fp.quad_length(&H))); // bad, but allows good estimate for first deviation
     return fp.return_double(res * fp(iH_len) * fp(side));
+#endif
 }
 
 class IVP_3D_Solver_KK_PARALLEL : public IVP_3D_Solver
@@ -514,8 +696,7 @@ IVP_DOUBLE IVP_3D_Solver_KK_PARALLEL::get_value(IVP_U_Matrix *K_w_f_c, IVP_U_Mat
 
     IVP_U_Point H;
     H.calc_cross_product(&k_vec_world, &l_vec_world); // unscaled normal
-    IVP_Eval fp;
-    return fp.return_double(fp.quad_length(&H));
+    return ivp_event_dot<0, 1, 2>(H.k, H.k);
 }
 
 void IVP_Mindist_Event_Solver::calc_next_event_KK(const IVP_Compact_Edge *K,

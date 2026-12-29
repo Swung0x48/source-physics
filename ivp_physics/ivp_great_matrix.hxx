@@ -246,7 +246,6 @@ class IVP_Linear_Constraint_Solver
 
     void alloc_memory(IVP_U_Memory *my_mem);
     void mult_active_x_for_accel();
-    void mult_x_with_full_A_minus_b();
     IVP_RETURN_TYPE get_fdirection();
     IVP_RETURN_TYPE solve_lc();
     IVP_RETURN_TYPE setup_l_u_solver();

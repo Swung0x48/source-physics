@@ -104,7 +104,8 @@ public:
     }
 
     inline IVP_DOUBLE get_closing_speed() const; // based on current core speed
-    inline IVP_Eval::Value get_closing_speed(IVP_Eval &fp) const;
+    template <class Eval>
+    inline typename Eval::Value get_closing_speed(Eval &fp) const;
 
     void do_impact_long_term(IVP_Core *pushed_cores[2], IVP_FLOAT rescue_speed_val, IVP_Contact_Point *cp); // returns 0 if O.K. , returns 1 if false impact
     static IVP_Core *find_second_critical_impact_core(IVP_Core *core1, IVP_Core *core0);
@@ -506,13 +507,158 @@ public:
     static void delete_all_contact_points_of_object(IVP_Real_Object *obj0);
 };
 
+#if IVP_ENABLE_X87_EMULATION && !defined(IVP_NO_DOUBLE)
+struct IVP_Friction_Limit
+{
+    float pressure, factor;
+    double step;
+
+    template <class Eval>
+    void operator()(Eval &fp, double *out) const
+    {
+        *out = fp.store_double(fp(pressure) * fp(factor) * fp(step));
+    }
+};
+
+// Stage both impulses together. The solver consumes them only once,
+// after all stores and the squared determinant test have been decided.
+struct IVP_Tangential_Impulse
+{
+    const float *span, *velocity;
+    double inverse_step, m00, m01, m11, maximum;
+
+    struct Result
+    {
+        float x, y;
+        double square;
+    };
+
+    template <class Eval>
+    void operator()(Eval &fp, Result *out) const
+    {
+        typedef typename Eval::Value Value;
+        const Value step = fp(inverse_step);
+        const Value a = fp(span[0]) * step - fp(velocity[0]);
+        const Value b = fp(span[1]) * step - fp(velocity[1]);
+        const Value determinant = fp(m00) * fp(m11) - fp(m01) * fp(m01);
+        if (!(determinant * determinant >= fp(1e-38)))
+        {
+            out->x = out->y = 0;
+            out->square = -1;
+            return;
+        }
+
+        // The last diagonal stays extended. The first two entries spill.
+        const Value inverse = fp(1.0) / determinant;
+        const Value first = fp.spill_double(fp(m11) * inverse);
+        const Value off = fp.spill_double(-(fp(m01) * inverse));
+        const Value last = inverse * fp(m00);
+        out->x = fp.store_float(off * b + first * a);
+        out->y = fp.store_float(last * b + off * a);
+
+        const Value x = fp(out->x), y = fp(out->y), limit = fp(maximum);
+        const Value square = y * y + x * x;
+        out->square = fp.store_double(square);
+        if (square > limit * limit)
+        {
+            const Value scale = limit * fp.isqrt(fp.spill_float(square), 2);
+            out->x = fp.store_float(x * scale);
+            out->y = fp.store_float(y * scale);
+        }
+    }
+};
+#endif
+
+struct IVP_Damped_Energy
+{
+    IVP_DOUBLE damp;
+    IVP_FLOAT initial;
+
+    struct Result
+    {
+        IVP_DOUBLE amount;
+        IVP_FLOAT cached;
+        int positive;
+    };
+
+    template <class Eval>
+    void operator()(Eval &fp, Result *out) const
+    {
+        const typename Eval::Value energy = fp(damp) * fp(initial);
+        out->positive = energy > fp(0.0);
+        out->cached = fp.store_float(energy);
+        out->amount = fp.store_double(energy);
+    }
+};
+
+struct IVP_Eased_Force
+{
+    const IVP_U_Float_Point *delta, *basis;
+    float previous;
+
+    template <class Eval>
+    void operator()(Eval &fp, float *out) const
+    {
+        *out = fp.store_float(fp(previous) + fp.dot_product(delta, basis));
+    }
+};
+
+#if IVP_ENABLE_X87_EMULATION
+struct IVP_Eased_Pair
+{
+    const IVP_U_Float_Point &world_connection, &world_vec0, &world_vec1;
+    float reverse_factor;
+    IVP_DOUBLE ease_factor;
+
+    // Only part0.z and the Y sum survive their neighboring float writes.
+    // The Z average passes through a double store before its float store.
+    template <class Eval>
+    void operator()(Eval &fp, float *out) const
+    {
+        const typename Eval::Value projection0 = fp.dot_product(&world_connection, &world_vec0);
+        const typename Eval::Value projection1 = fp.dot_product(&world_connection, &world_vec1) * fp(reverse_factor);
+        const typename Eval::Value factor0 = fp(ease_factor);
+        const typename Eval::Value factor1 = fp(reverse_factor) * factor0;
+        for (int axis = 0; axis < 3; ++axis)
+        {
+            const typename Eval::Value component = fp(world_connection.k[axis]);
+            typename Eval::Value part0 = component * projection0;
+            if (axis != 2) part0 = fp.spill_float(part0);
+            const typename Eval::Value part1 = fp.spill_float(component * projection1);
+            typename Eval::Value average = part1 + part0;
+            if (axis != 1) average = fp.spill_float(average);
+            average = average * fp(0.5);
+            if (axis == 2) average = fp.spill_double(average);
+            average = fp.spill_float(average);
+            out[axis] = fp.store_float((average - part0) * factor0);
+            out[axis + 3] = fp.store_float((average - part1) * factor1);
+        }
+    }
+};
+#endif
+
 // Inverse mass of one contact contribution, including an existing core.
+struct IVP_Contact_Inverse_Mass
+{
+    const IVP_U_Float_Point *cross;
+    const IVP_FLOAT *masses;
+    IVP_FLOAT previous;
+
+    template <class Eval>
+    void operator()(Eval &fp, IVP_FLOAT *out) const
+    {
+        *out = fp.store_float(fp(masses[2]) * fp(cross->k[2]) * fp(cross->k[2])
+            + fp(cross->k[1]) * fp(masses[1]) * fp(cross->k[1])
+            + fp(masses[0]) * fp(cross->k[0]) * fp(cross->k[0]) + fp(masses[3]) + fp(previous));
+    }
+};
+
 inline IVP_FLOAT ivp_contact_inverse_mass(const IVP_U_Float_Point *cross,
     const IVP_FLOAT *masses, IVP_FLOAT previous=0.0f) {
-    IVP_Eval fp;
-    return fp.store_float(fp(masses[2]) * fp(cross->k[2]) * fp(cross->k[2])
-        + fp(cross->k[1]) * fp(masses[1]) * fp(cross->k[1])
-        + fp(masses[0]) * fp(cross->k[0]) * fp(cross->k[0]) + fp(masses[3]) + fp(previous));
+    const IVP_Contact_Inverse_Mass mass = {cross, masses, previous};
+    IVP_FLOAT result;
+    ivp_evaluate_floats<1>("inverse mass", mass, &result);
+    return result;
 }
 
 IVP_DOUBLE IVP_Impact_Solver_Long_Term::get_closing_speed() const
@@ -534,9 +680,10 @@ IVP_DOUBLE IVP_Impact_Solver_Long_Term::get_closing_speed() const
     return result;
 }
 
-inline IVP_Eval::Value IVP_Impact_Solver_Long_Term::get_closing_speed(IVP_Eval &fp) const
+template <class Eval>
+inline typename Eval::Value IVP_Impact_Solver_Long_Term::get_closing_speed(Eval &fp) const
 {
-    IVP_Eval::Value result = fp(0.0);
+    typename Eval::Value result = fp(0.0);
     IVP_Core *c0;
     if ((c0 = this->contact_core[0]))
     {

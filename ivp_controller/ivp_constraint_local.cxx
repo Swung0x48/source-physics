@@ -40,26 +40,39 @@
 // 7 orange
 // 8 white
 
+#if IVP_ENABLE_X87_EMULATION
+struct IVP_Constraint_Rotation
+{
+    const IVP_U_Quat *q;
+
+    template <class Eval>
+    void operator()(Eval &fp, IVP_DOUBLE *out) const
+    {
+        const typename Eval::Value cubic = fp(0.24f), quintic = fp(0.58f);
+        const typename Eval::Value x = fp.spill_float(fp(q->x));
+        const typename Eval::Value square = fp(q->x) * x;
+        const typename Eval::Value cube = square * x;
+        const typename Eval::Value fifth = (cube * fp.spill_float(square)) * quintic;
+        out[0] = fp.store_double(fifth + fp.spill_float(cube) * cubic + (x + x));
+        const IVP_DOUBLE components[2] = { q->y, q->z };
+        for (int i = 0; i < 2; ++i)
+        {
+            const typename Eval::Value value = fp(components[i]);
+            const typename Eval::Value square = value * value;
+            const typename Eval::Value cube = square * value;
+            out[i + 1] = fp.store_double(value + value + (cube * square * quintic + cube * cubic));
+        }
+    }
+};
+#endif
+
 // RVA 0x28D0A: the three-axis constraint uses a double quaternion
 // polynomial directly, with float spills only in the X component.
 static void constraint_rotation_error(const IVP_U_Quat *q, IVP_U_Point *error)
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_Eval fp;
-    const IVP_Eval::Value cubic = fp(0.24f), quintic = fp(0.58f);
-    const IVP_Eval::Value x = fp.spill_float(fp(q->x));
-    const IVP_Eval::Value square = fp(q->x) * x;
-    const IVP_Eval::Value cube = square * x;
-    const IVP_Eval::Value fifth = (cube * fp.spill_float(square)) * quintic;
-    error->k[0] = fp.store_double(fifth + fp.spill_float(cube) * cubic + (x + x));
-    const IVP_DOUBLE components[2] = { q->y, q->z };
-    for (int i = 0; i < 2; ++i)
-    {
-        const IVP_Eval::Value value = fp(components[i]);
-        const IVP_Eval::Value square = value * value;
-        const IVP_Eval::Value cube = square * value;
-        error->k[i + 1] = fp.store_double(value + value + (cube * square * quintic + cube * cubic));
-    }
+    const IVP_Constraint_Rotation rotation = {q};
+    ivp_evaluate_stores<3>("constraint rotation", rotation, error->k);
 #else
     error->set(2.0f*IVP_Inline_Math::fast_asin(q->x),
                2.0f*IVP_Inline_Math::fast_asin(q->y),

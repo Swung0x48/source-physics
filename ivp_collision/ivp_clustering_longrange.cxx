@@ -661,12 +661,39 @@ void IVP_OV_Tree_Manager::expand_tree(const IVP_OV_Node *new_node)
 static inline bool ivp_ov_separated(const IVP_OV_Element *a, const IVP_OV_Element *b)
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_Eval fp;
+    const IVP_X87_Control control = IVP_X87_Control::current();
+#if IVP_X87_CERTIFICATES
+    bool known = false;
+    bool result = false;
+    if (ivp_x87_can_certify(control))
+    {
+        // All finite binary32 differences and squares are within the normal
+        // binary64 range unless zero. Each squared term has two contributions
+        // from the subtraction and one from multiplication. Allow two additions
+        // and the rounding of the comparison on both paths.
+        const double x = double(a->center.k[0]) - b->center.k[0];
+        const double y = double(a->center.k[1]) - b->center.k[1];
+        const double z = double(a->center.k[2]) - b->center.k[2];
+        const double r = double(b->radius) + a->radius;
+        const double distance = ivp_square3(x, y, z), limit = r * r;
+        known = fabs(distance - limit) > (distance + limit) * (16.0 / 9007199254740992.0);
+        result = distance > limit;
+#if IVP_X87_CERTIFICATES == 1
+        if (known) return result;
+#endif
+    }
+#endif
+    IVP_X87_Arithmetic model(control);
+    IVP_Eval::Borrowed fp(model);
     IVP_Eval::Vector delta;
     for (int axis = 0; axis < 3; ++axis)
         delta[axis] = fp.store_extended(fp(a->center.k[axis]) - fp(b->center.k[axis]));
     const IVP_Eval::Value radius = fp(b->radius) + fp(a->radius);
-    return fp.square<0, 1, 2>(delta) > (radius * radius);
+    const bool separated = fp.square<0, 1, 2>(delta) > (radius * radius);
+#if IVP_X87_CERTIFICATES == 2
+    if (known) ivp_x87_check_store("sphere separation", result, separated);
+#endif
+    return separated;
 #else
     const IVP_DOUBLE distance = a->center.quad_distance_to(&b->center);
     const IVP_DOUBLE radius = b->radius + a->radius;

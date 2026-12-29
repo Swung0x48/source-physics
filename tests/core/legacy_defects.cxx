@@ -4,6 +4,10 @@
 #include <ivp_anomaly_manager.hxx>
 #include <ivp_cache_ledge_point.hxx>
 #include <ivp_mindist.hxx>
+#include <ivp_mindist_event.hxx>
+#include <ivp_edge_ascent.hxx>
+#include <ivp_range_manager.hxx>
+#include <ivp_contact_speed.hxx>
 #include <ivp_mindist_minimize.hxx>
 #include <ivp_ball.hxx>
 #include <ivp_clustering_longrange.hxx>
@@ -26,6 +30,7 @@
 #include <ivp_surman_polygon.hxx>
 #include <ivp_surbuild_ledge_soup.hxx>
 #include <ivp_surbuild_pointsoup.hxx>
+#include <ivp_compact_ledge_solver.hxx>
 #include <ivp_templates.hxx>
 #include <ivp_time.hxx>
 #include <ivu_memory.hxx>
@@ -93,6 +98,204 @@ public:
         fired_at = environment->get_current_time().get_time();
     }
 };
+
+static int test_contact_speed()
+{
+#if IVP_ENABLE_X87_EMULATION
+    {
+        IVP_FPU_Precision_Scope precision(64);
+        IVP_U_Float_Point normal, a, b;
+        normal.set(1, 0, 0);
+        a.set(1, 1, 1);
+        b.set(3, 1, 1);
+        IVP_Eased_Pair pair = {normal, a, b, 1, 0.5};
+        float change[6];
+        ivp_evaluate_floats<6>("tangent pair", pair, change);
+        CHECK(change[0] == 0.5f && change[3] == -0.5f && change[5] == 0);
+        IVP_Delayed_Turn turn = {a.k, b.k, 2, 4, -0.5};
+        ivp_evaluate_floats<3>("delayed turn", turn, change);
+        CHECK(change[0] == -3 && change[1] == 0.5f && change[2] == 0.5f);
+    }
+#endif
+#if IVP_ENABLE_X87_EMULATION && !defined(IVP_NO_DOUBLE)
+    {
+        IVP_FPU_Precision_Scope precision(64);
+        const float span[] = {3, 4}, velocity[] = {0, 0};
+        IVP_Tangential_Impulse solve = {span, velocity, 1, 1, 0, 1, 2.5};
+        IVP_Tangential_Impulse::Result result;
+        ivp_evaluate_stores<1>("tangent limit", solve, &result);
+        CHECK(result.square == 25 && result.x == 1.5f && result.y == 2.0f);
+        solve.m01 = 1;
+        ivp_evaluate_stores<1>("singular tangent", solve, &result);
+        CHECK(result.square < 0);
+    }
+#endif
+#if IVP_ENABLE_X87_EMULATION
+    IVP_FPU_Precision_Scope precision(64);
+    const IVP_X87_Control control = IVP_X87_Control::current();
+    IVP_U_Float_Point spin, arm, speed, normal;
+    const float tiny = 1.0f / (1u << 27) / (1u << 28);
+    spin.set(tiny, 0, 1);
+    arm.set(1, 0, 1);
+    speed.set(0, 0, -1);
+    normal.set(0, 0, 1);
+    IVP_Contact_Speed change = {&spin, &arm, &speed, &normal, true};
+    CHECK(change.update(control, IVP_Contact_Speed::INITIAL, 0) == 0);
+    change.spill_rotation = false;
+    CHECK(change.update(control, IVP_Contact_Speed::INITIAL, 0) == tiny);
+    CHECK(change.update(control, IVP_Contact_Speed::ADD, tiny) == 2 * tiny);
+    CHECK(change.update(control, IVP_Contact_Speed::SUBTRACT, tiny) == 0);
+#if IVP_X87_CERTIFICATES
+    const IVP_Contact_Speed::Column column(control);
+    spin.set(1.e-38f, 0, 1);
+    arm.set(1.e-38f, 0, 1);
+    CHECK(change.update(column, IVP_Contact_Speed::INITIAL, 0) == 0);
+    speed.set(0, 0, 0);
+    spin.set(1.e-38f, 0, 0);
+    CHECK(change.update(column, IVP_Contact_Speed::INITIAL, 0) == double(spin.k[0]) * arm.k[0]);
+    const uint32_t infinity = 0x7f800000u;
+    memcpy(&spin.k[0], &infinity, sizeof(infinity));
+    IVP_X87_Certified trial;
+    change.candidate(trial, IVP_Contact_Speed::INITIAL, 0);
+    CHECK(!trial.decided());
+#endif
+#endif
+    return 0;
+}
+
+static int test_edge_ascent()
+{
+#if IVP_ENABLE_X87_EMULATION
+    IVP_FPU_Precision_Scope precision(64);
+    IVP_X87_Arithmetic model(IVP_X87_Control::current());
+    IVP_Eval::Borrowed fp(model);
+    const IVP_DOUBLE offset[3] = {1, -1, 0};
+    const float origin[3] = {0, 0, 0};
+    float next[3] = {1, 0, 0};
+    const IVP_DOUBLE wide[3] = {1.0, 1.0 / (1u << 27) / (1u << 28), -1.0};
+    const float ones[3] = {1, 1, 1};
+    const IVP_Edge_Origin projection = {wide, ones};
+    IVP_DOUBLE distance;
+    ivp_evaluate_stores<1>("edge origin", projection, &distance);
+    CHECK(distance == wide[1]);
+    double precise;
+    ivp_evaluate_with<1, IVP_Rounded_Eval>("canceling projection", projection, &precise);
+    CHECK(precise == wide[1]);
+    const double outside[] = {1e150, 2.0, -1e150};
+    const IVP_Edge_Origin rejected = {outside, ones};
+    ivp_evaluate_with<1, IVP_Rounded_Eval>("large projection", rejected, &precise);
+    CHECK(precise == 0);
+    IVP_Edge_Ascent edge = {offset, origin, next, 0, 0};
+    IVP_DOUBLE stored;
+    bool enabled = false;
+#if IVP_X87_CERTIFICATES
+    enabled = ivp_x87_can_certify(IVP_X87_Control::current());
+#endif
+    CHECK(edge.better(fp, stored, enabled));
+    CHECK(stored == 1);
+    edge.best = stored;
+    CHECK(!edge.better(fp, stored, enabled));
+    next[1] = 1;
+    CHECK(!edge.better(fp, stored, enabled));
+    next[1] = 2;
+    CHECK(!edge.better(fp, stored, enabled));
+    const IVP_DOUBLE direction[3] = {1, 0, 0};
+#if IVP_X87_CERTIFICATES
+    // A square at a float midpoint needs the full decision.
+    const float midpoint[] = {1, 1.0f / 4096, 0};
+    const IVP_Edge_Ascent tie = {offset, origin, midpoint, 0, 0};
+    float quick;
+    CHECK(!ivp_edge_square_store(1, 1.0 / 4096, 0, quick));
+    CHECK(!ivp_edge_square_store(1e-200, 0, 0, quick));
+    CHECK(ivp_edge_square_store(3, 4, 0, quick) && quick == 25);
+    IVP_Certified_Eval trial;
+    const float squared = tie.length(trial);
+    CHECK(!trial.decided() || squared == tie.length(fp));
+    const double canceled[] = {1, 1, 1};
+    const IVP_Edge_Gradient small = {canceled, wide, 0};
+    bool positive = false;
+    double candidate;
+    const IVP_Edge_Gradient::Candidate<IVP_Edge_Gradient::MAXIMUM> maximum = {small};
+    const bool known = ivp_edge_decide(maximum, candidate, positive);
+    if (known)
+    {
+        double expected;
+        CHECK(positive == small.evaluate<IVP_Edge_Gradient::MAXIMUM>(fp, expected));
+        CHECK(!positive || candidate == expected);
+    }
+    CHECK(!small.wrong_sign<IVP_Edge_Gradient::MINIMUM>());
+    CHECK(!small.wrong_sign<IVP_Edge_Gradient::MAXIMUM>());
+#endif
+    IVP_Edge_Gradient gradient = {direction, offset, 0};
+    CHECK(gradient.select<IVP_Edge_Gradient::MAXIMUM>(stored) && stored == 1);
+    CHECK(!gradient.select<IVP_Edge_Gradient::MINIMUM>(stored) && stored == 1);
+    const IVP_DOUBLE reverse[3] = {-1, 0, 0};
+    gradient.normal = reverse;
+    CHECK(gradient.select<IVP_Edge_Gradient::MINIMUM>(stored) && stored == -1);
+    CHECK(gradient.select<IVP_Edge_Gradient::TWO_EDGES>(stored) && stored == -1);
+    gradient.limit = -1;
+    CHECK(!gradient.select<IVP_Edge_Gradient::TWO_EDGES>(stored));
+    // A low bit retained by the dot product decides whether to replace
+    // the edge even when storing the new value gives the old limit.
+    const IVP_DOUBLE close[3] = {1, wide[1], 0};
+    const IVP_DOUBLE diagonal[3] = {1, 1, 0};
+    IVP_Edge_Gradient near_tie = {close, diagonal, 1};
+    CHECK(near_tie.select<IVP_Edge_Gradient::MAXIMUM>(stored));
+    CHECK(stored == 1);
+    edge.best = 0;
+    for (int i = 1; i < 1000; ++i)
+    {
+        next[0] = i / 257.0f;
+        next[1] = 1;
+        CHECK(edge.better(fp, stored, enabled) == (i > 257));
+    }
+#endif
+    return 0;
+}
+
+static int test_surface_speed()
+{
+    IVP_Material_Simple material(0.5, 0.0);
+    IVP_Environment *environment = make_environment("surface-speed");
+    IVP_Ball *ball = make_ball(environment, &material, 0, 0, 0, IVP_TRUE);
+    IVP_Core *core = ball->get_core();
+    IVP_U_Float_Point point, spin, center;
+    IVP_FPU_Precision_Scope precision(64);
+    IVP_Ball *other = make_ball(environment, &material, 5, 0, 0, IVP_TRUE);
+    IVP_DOUBLE first, second;
+    environment->get_range_manager()->get_coll_range_intra_objects(ball, other, &first, &second);
+    CHECK(first > 0 && second > first);
+    CHECK(fabs(first + second - environment->get_range_manager()->look_ahead_min_distance_intra) < 1e-5);
+    point.set(1, 2, 3);
+    spin.set(-1, 4, 2);
+    center.set(0, 1, 2);
+    core->get_surface_speed_on_test(&point, &center, &spin, &point);
+    CHECK(point.k[0] == 8 && point.k[1] == 6 && point.k[2] == -4);
+    point.set(1, 2, 3);
+    IVP_U_Float_Point linear, angular;
+    core->test_push_core(&point, &spin, &spin, &linear, &angular);
+    CHECK(linear.k[0] == -core->get_inv_mass());
+    CHECK(angular.k[0] == -8 * core->get_inv_rot_inertia()->k[0]);
+    CHECK(angular.k[2] == 6 * core->get_inv_rot_inertia()->k[2]);
+    core->test_push_core(&point, &spin, &spin, &spin, &point);
+    for (int i = 0; i < 3; ++i)
+        CHECK(spin.k[i] == linear.k[i] && point.k[i] == angular.k[i]);
+    IVP_U_Point center_of_mass(0, 0, 0);
+    IVP_U_Float_Point force;
+    force.set(1, 0, 0);
+    core->speed_change.set_to_zero();
+    core->rot_speed_change.set_to_zero();
+    core->async_push_core_ws(&center_of_mass, &force);
+    CHECK(core->speed_change.k[0] == core->get_inv_mass());
+    CHECK(core->rot_speed_change.quad_length() == 0);
+    IVP_U_Float_Point zero, axis;
+    zero.set_to_zero();
+    axis.set(1, 0, 0);
+    CHECK(core->calc_correct_virt_mass(&zero, &axis, &axis) == 1);
+    CHECK(core->calc_virt_mass_worst_case(&zero) == 1);
+    delete environment;
+    return 0;
+}
 
 static int test_movement_check_seed()
 {
@@ -175,6 +378,11 @@ public:
 
 static int test_hull_check_budget()
 {
+    const IVP_Hull_Deadline<true> deadline = {{1, 0, 1, 0, 1.0 / (1u << 24)}, -1};
+    IVP_FLOAT result[2];
+    ivp_evaluate_floats<2>("hull deadline test", deadline, result);
+    CHECK(result[0] == 0 && result[1] == 1);
+
     // The retail check decrements its counter after dispatching each synapse.
     const int expected_first_pass[] = {102, 7};
     for (int scenario = 0; scenario < 2; ++scenario)
@@ -374,6 +582,7 @@ static int test_attach_self()
 class Collision_Sample : public IVP_3D_Solver
 {
 public:
+    using IVP_3D_Solver::calc_nullstelle;
     IVP_U_Matrix *sample;
     IVP_DOUBLE get_value(IVP_U_Matrix *a, IVP_U_Matrix *)
     {
@@ -400,7 +609,7 @@ static int test_collision_candidates()
     const float offset = 1.0f / 67108864.0f;
     for (int order = 0; order < 2; ++order)
     {
-        for (int step = 1; step <= 3; ++step)
+        for (int step = 0; step <= 4; ++step)
         {
             a->center.set(-step * offset, 0, 0);
             b->center.set(0.625f, step == 1 ? 1.0f / 131072.0f : 0, 0);
@@ -445,6 +654,8 @@ static int test_collision_steps()
     IVP_FPU_Precision_Scope precision(64);
     IVP_DOUBLE start = 0.01;
     IVP_Time now = cache.base_time, result;
+    const IVP_Time middle = solver.calc_nullstelle(now, now + start, 0.01, 0.02, 0, cache.object, cache.object);
+    CHECK(fabs(middle.get_seconds() - (now.get_seconds() + 0.005)) < 1e-12);
     solver.sample = NULL;
     // The first possible crossing is just past the end of this interval.
     CHECK(!solver.find_first_t_for_value_max_dev(-std::ldexp(1.0, -65), now, now + start,
@@ -693,6 +904,18 @@ static int test_collision_speed()
     environment->simulate_dtime(0.02);
     // Rounding the squared speed before the root delays or advances queued impacts.
     CHECK(core->current_speed == 0.33585897088050842f);
+#if IVP_ENABLE_X87_EMULATION && !defined(IVP_NO_DOUBLE)
+    IVP_FPU_Precision_Scope precision(64);
+    IVP_Core *other = make_ball(environment, &material, 3, 0, 0, IVP_FALSE)->get_core();
+    core->current_speed = 1;
+    other->current_speed = 0;
+    core->max_surface_rot_speed = 1.0f / (1u << 24);
+    other->max_surface_rot_speed = 1.0f / (1u << 24);
+    IVP_Mindist_Event_Solver solver;
+    solver.calculate_speed_bounds(core, other);
+    CHECK(solver.sum_max_surface_rot_speed == 1.0 / (1u << 23));
+    CHECK(solver.worst_case_speed == 1.0 + 1.0 / (1u << 23));
+#endif
     delete environment;
     return 0;
 }
@@ -719,6 +942,15 @@ static int test_gyroscopic_step()
 
 static int test_slow_damping()
 {
+#if IVP_ENABLE_X87_EMULATION
+    {
+        IVP_FPU_Precision_Scope precision(64);
+        const IVP_Damped_Energy damping = {1.0 + 1.0 / (1u << 27), 1.0f};
+        IVP_Damped_Energy::Result result;
+        ivp_evaluate_stores<1>("energy cache", damping, &result);
+        CHECK(result.positive && result.cached == 1 && result.amount > result.cached);
+    }
+#endif
     IVP_Environment *environment = make_environment("slow-damping-test");
     IVP_Material_Simple material(0.5, 0.0);
     IVP_Core *core = make_ball(environment, &material, 0.0, 0.0, 0.0, IVP_FALSE)->get_core();
@@ -819,6 +1051,15 @@ static int test_friction_pressure()
         result[1] = 1;
         desired[0] = 0;
         CHECK(matrix.matrix_check_unequation_line(0) == IVP_FAULT);
+        row[0] = 4;
+        row[1] = -2;
+        row[2] = -2;
+        row[3] = 1;
+        desired[0] = 8;
+        desired[1] = -2;
+        solver.normize_constraint_equ();
+        CHECK(solver.correct_x_factor == 2 && row[1] == -0.5);
+        CHECK(desired[0] == 1 && desired[1] == -0.25);
 
         IVP_FLOAT impulse = 0.75f, tension = 0.4f;
         const volatile IVP_FLOAT residual = solver.do_penalty_step(&impulse, &tension, 0.41f, 0.87f);
@@ -833,6 +1074,10 @@ static int test_friction_pressure()
         info.virtual_mass = 1.8999999761581421f;
         const IVP_FLOAT desired_gap = 0.019999999552965164f;
         const IVP_FLOAT gap_len = 0.019999980926513672f;
+        const IVP_Static_Impulse single = {&info, desired_gap, gap_len, 1.0f};
+        IVP_DOUBLE stored;
+        ivp_evaluate_stores<1>("static friction", single, &stored);
+        CHECK(stored == 0.57575842275679978);
         {
             IVP_Eval fp;
             const IVP_Eval::Value cs = info.get_closing_speed(fp);
@@ -952,8 +1197,15 @@ static int test_contact_reaction()
     CHECK(matrix.get_elem(0, 0) == 1.78125);
     CHECK(matrix.get_elem(0, 1) == -1.25);
     CHECK(matrix.get_elem(1, 1) == 3.65625);
+    reaction.init_reaction_solver_translation_ws(core, core, point, &y, 0, 0);
+    CHECK(matrix.get_elem(0, 0) == 7.3125);
+    reaction.init_reaction_solver_translation_ws(core, 0, point, &y, &x, 0);
+    CHECK(matrix.get_elem(1, 1) == 1.78125);
+    CHECK(matrix.get_elem(0, 1) == -1.25);
     delete environment;
 
+    CHECK(IVP_Mutual_Energizer::calc_energy_potential(-4, 1, 1, 1, 1) == 4);
+    CHECK(IVP_Mutual_Energizer::calc_energy_potential(0, 1, 2, 1, 0.5) == 0);
     CHECK(IVP_Mutual_Energizer::calc_energy_potential(3, 1, 2, 1, 0.5) == 3);
 #if IVP_ENABLE_X87_EMULATION && !defined(IVP_NO_DOUBLE)
     IVP_FPU_Precision_Scope precision(64);
@@ -1001,6 +1253,10 @@ static int test_virtual_mass()
     const IVP_FLOAT masses[4] = {2, 3, 4, 5};
     offset.set(1, 2, 3);
     CHECK(ivp_contact_inverse_mass(&offset, masses, 0.5f) == 55.5f);
+    // Preserve the previous contact's contribution through cancellation.
+    offset.set(1, 0, 0);
+    const float edge_masses[4] = {1, 0, 0, 1.0f / (1u << 25)};
+    CHECK(ivp_contact_inverse_mass(&offset, edge_masses, -1) == edge_masses[3]);
     Test_Penetration_Manager custom;
     CHECK(fp.store_float(custom.get_push_speed_penetration_extended(fp, ball, 0)) == 0.375f);
 #endif
@@ -1160,6 +1416,30 @@ static int test_impact_push_limit()
     return 0;
 }
 
+class Projection_Test : public IVP_Mindist_Minimize_Solver
+{
+public:
+    static int run()
+    {
+        IVP_U_Point first, second;
+        IVP_U_Float_Point normal;
+        first.set(5, 4, 3);
+        second.set(1, 2, 3);
+        normal.set(2, -1, 7);
+        if (calc_contact_center_projection(&first, &second, &normal) != 6) return 1;
+
+        // The Y and Z products must cancel before adding X.
+        first.set(1, 1e30, -1e30);
+        second.set_to_zero();
+        normal.set(1, 1, 1);
+        if (calc_contact_center_projection(&first, &second, &normal) != 1) return 1;
+        first.set(2, 3, 4);
+        second.set(1, 2, 3);
+        first.calc_cross_product(&first, &second);
+        return first.k[0] == 1 && first.k[1] == -2 && first.k[2] == 1 ? 0 : 1;
+    }
+};
+
 class Ball_Face : public IVP_Mindist_Minimize_Solver
 {
 public:
@@ -1242,6 +1522,51 @@ static int test_unordered_compares()
     return 0;
 }
 
+static int test_triangle_normal()
+{
+#if IVP_ENABLE_X87_EMULATION && !defined(IVP_NO_DOUBLE)
+    IVP_U_Point vertices[3];
+    vertices[0].set(0, 0, 0);
+    vertices[1].set(1, 0, 0);
+    vertices[2].set(0, 1, 0);
+    IVP_U_Vector<IVP_U_Point> points;
+    for (int i = 0; i < 3; ++i) points.add(&vertices[i]);
+    IVP_Compact_Ledge *ledge = IVP_SurfaceBuilder_Pointsoup::convert_pointsoup_to_compact_ledge(&points);
+    CHECK(ledge);
+    const IVP_Compact_Edge *edge = ledge->get_first_triangle()->get_first_edge();
+    IVP_Compact_Poly_Point *array = ledge->get_point_array();
+    const float tiny = 1.0f / (1u << 27) / (1u << 28);
+    array[edge->get_start_point_index()].set(tiny, 0, 0);
+    array[edge->get_next()->get_start_point_index()].set(1, 1, 0);
+    array[edge->get_prev()->get_start_point_index()].set(1, 1, 1);
+
+    // 1 - 2^-55 rounds to one only on the edge spilled to double.
+    IVP_U_Point result;
+    {
+        IVP_FPU_Precision_Scope precision(64);
+        IVP_Compact_Ledge_Solver::calc_hesse_vec_object_not_normized(edge, ledge, &result);
+        CHECK(result.k[0] == 1 && result.k[1] == -1 && result.k[2] == -tiny);
+    }
+    {
+        IVP_FPU_Precision_Scope precision(53);
+        IVP_Compact_Ledge_Solver::calc_hesse_vec_object_not_normized(edge, ledge, &result);
+        CHECK(result.k[2] == 0);
+    }
+    {
+        IVP_FPU_Precision_Scope precision(64);
+        array[edge->get_start_point_index()].set(0.5f, 0, 0);
+        IVP_Compact_Ledge_Solver::calc_hesse_vec_object_not_normized(edge, ledge, &result);
+        CHECK(result.k[0] == 1 && result.k[1] == -0.5 && result.k[2] == 0);
+        IVP_U_Point v;
+        v.set(0.5, 1, 1);
+        result.calc_cross_product(&result, &v);
+        CHECK(result.k[0] == -0.5 && result.k[1] == -1 && result.k[2] == 1.25);
+    }
+    ivp_free_aligned(ledge);
+#endif
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2)
@@ -1249,6 +1574,11 @@ int main(int argc, char **argv)
         std::fprintf(stderr, "usage: %s <defect>\n", argv[0]);
         return 2;
     }
+    if (std::strcmp(argv[1], "contact_projection") == 0) return Projection_Test::run();
+    if (std::strcmp(argv[1], "contact_speed") == 0) return test_contact_speed();
+    if (std::strcmp(argv[1], "edge_ascent") == 0) return test_edge_ascent();
+    if (std::strcmp(argv[1], "surface_speed") == 0) return test_surface_speed();
+    if (std::strcmp(argv[1], "triangle_normal") == 0) return test_triangle_normal();
     if (std::strcmp(argv[1], "movement_check_seed") == 0) return test_movement_check_seed();
     if (std::strcmp(argv[1], "time_event") == 0) return test_time_event();
     if (std::strcmp(argv[1], "hull_check_budget") == 0) return test_hull_check_budget();

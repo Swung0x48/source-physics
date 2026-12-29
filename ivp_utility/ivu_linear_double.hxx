@@ -6,6 +6,9 @@
 #define IVP_U_LINEAR_DOUBLE_INCLUDED
 
 #include <ivu_linear.hxx>
+#if IVP_X87_CERTIFICATES
+#include <ivu_x87_certified.hxx>
+#endif
 
 inline void IVP_U_Float_Point::set(const IVP_U_Point *p_source)
 {
@@ -328,10 +331,40 @@ inline void IVP_U_Point::subtract(const IVP_U_Point *v1, const IVP_U_Point *v2)
     k[2] = c;
 }
 
+#if IVP_X87_CERTIFICATES
+// Several sides of a triangle can use one control reading. Keep
+// the model registers off the successful path.
+void ivp_subtract_stored_points(IVP_DOUBLE *out, const float *left, const float *right, IVP_X87_Control control);
+
+inline void ivp_subtract_points(IVP_DOUBLE *out, const float *left, const float *right, IVP_X87_Control control)
+{
+    if (ivp_x87_can_certify(control) &&
+        (ivp_direct_float_difference(left[0], right[0]) &
+         ivp_direct_float_difference(left[1], right[1]) &
+         ivp_direct_float_difference(left[2], right[2])))
+    {
+        const double x = double(left[0]) - right[0], y = double(left[1]) - right[1], z = double(left[2]) - right[2];
+#if IVP_X87_CERTIFICATES == 2
+        IVP_DOUBLE expected[3];
+        ivp_subtract_stored_points(expected, left, right, control);
+        ivp_x87_check_store("difference x", x, expected[0]);
+        ivp_x87_check_store("difference y", y, expected[1]);
+        ivp_x87_check_store("difference z", z, expected[2]);
+#endif
+        out[0] = x;
+        out[1] = y;
+        out[2] = z;
+        return;
+    }
+    ivp_subtract_stored_points(out, left, right, control);
+}
+#endif
+
 inline void IVP_U_Point::subtract(const IVP_U_Float_Point *v1, const IVP_U_Float_Point *v2)
 {
-    // x87 subtracts the loaded components before the double write-back.
-#if IVP_ENABLE_X87_EMULATION
+#if IVP_X87_CERTIFICATES
+    ivp_subtract_points(k, v1->k, v2->k, IVP_X87_Control::current());
+#elif IVP_ENABLE_X87_EMULATION
     IVP_X87_Arithmetic fp(IVP_X87_Control::current());
     for (int i = 0; i < 3; ++i)
         k[i] = fp.store_double(fp.subtract(fp.load(v1->k[i]), fp.load(v2->k[i])));

@@ -2,7 +2,11 @@
 
 #include <ivu_linear.hxx>
 #if IVP_ENABLE_X87_EMULATION
-#include <ivu_x87.hxx>
+#include <ivu_evaluation.hxx>
+#if IVP_X87_CERTIFICATES && (defined(__x86_64__) || defined(_M_X64)) && !defined(IVP_NO_DOUBLE)
+#define IVP_ROTATION_LANES 1
+#include <ivu_x87_rotations.hxx>
+#endif
 #endif
 
 #define IVP_QUAT_DELTA 1e-6f  // error tolerance
@@ -31,11 +35,34 @@ static void ivp_quat_scale(IVP_X87_Arithmetic &fp, IVP_U_Quat *quat,
     quat->w = fp.store_double(fp.multiply(factor, fp.load(quat->w)));
 }
 
-static void ivp_quat_normize(IVP_X87_Arithmetic &fp, IVP_U_Quat *quat)
+struct IVP_Quaternion_Normal
 {
-    const IVP_U_Float80 square = ivp_quat_square(fp, quat, quat->w);
-    if (fp.compare(square, fp.load(P_DOUBLE_EPS)) == IVP_X87_Arithmetic::GREATER)
-        ivp_quat_scale(fp, quat, fp.divide(fp.load(1.0), fp.square_root(square)));
+    const IVP_U_Quat *input;
+
+    template <class Eval>
+    void operator()(Eval &fp, IVP_DOUBLE *out) const
+    {
+        const IVP_DOUBLE v[4] = {input->x, input->y, input->z, input->w};
+        const typename Eval::Value square = ivp_quat_square(fp(v[0]), fp(v[1]), fp(v[2]), fp(v[3]));
+        if (square > fp(P_DOUBLE_EPS))
+        {
+            const typename Eval::Value scale = fp(1.0) / fp.square_root(square);
+            for (int j = 0; j < 4; ++j) out[j] = fp.store_double(scale * fp(v[j]));
+        }
+        else
+        {
+            for (int j = 0; j < 4; ++j) out[j] = v[j];
+        }
+    }
+};
+
+static void ivp_quat_normize(const IVP_X87_Control &control, IVP_U_Quat *quat)
+{
+    const IVP_Quaternion_Normal normal = {quat};
+    IVP_DOUBLE result[4];
+    ivp_evaluate_stores<4>("quaternion length", normal, result, control);
+    quat->x = result[0]; quat->y = result[1];
+    quat->z = result[2]; quat->w = result[3];
 }
 #endif
 
@@ -73,19 +100,39 @@ inline IVP_DOUBLE ivp_very_fast_sin(IVP_DOUBLE x)
     return ivp_very_fast_sin(x, IVP_DOUBLE(ivp_sixth));
 }
 
+#if IVP_ENABLE_X87_EMULATION
+struct IVP_Small_Rotation
+{
+    const float *angles;
+    IVP_DOUBLE factor;
+
+    template <class Eval>
+    void operator()(Eval &fp, IVP_DOUBLE *out) const
+    {
+        typedef typename Eval::Value Value;
+        const Value half = fp.product(factor, 0.5);
+        const Value coefficient = fp(ivp_sixth);
+        out[0] = fp.store_double(ivp_very_fast_sin(fp(angles[0]) * half, coefficient));
+        out[1] = fp.store_double(ivp_very_fast_sin(fp(angles[1]) * half, coefficient));
+        const Value z = ivp_very_fast_sin(half * fp(angles[2]), coefficient);
+        out[2] = fp.store_double(z);
+        // Z stays in the register when the scalar component is formed.
+        const Value square = ivp_square3(z, fp(out[1]), fp(out[0]));
+        out[3] = fp.store_double(fp.square_root(fp(1.0) - square));
+    }
+};
+#endif
+
 void IVP_U_Quat::set_very_fast_multiple(const IVP_U_Float_Point *angles, IVP_DOUBLE factor)
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_X87_Value f = IVP_X87_Value(fp, factor) * IVP_X87_Value(fp, 0.5);
-    const IVP_X87_Value coefficient(fp, ivp_sixth);
-    const IVP_X87_Value ax(fp, angles->k[0]), ay(fp, angles->k[1]), az(fp, angles->k[2]);
-    x = fp.store_double(ivp_very_fast_sin(ax * f, coefficient).value);
-    y = fp.store_double(ivp_very_fast_sin(ay * f, coefficient).value);
-    const IVP_X87_Value wide_z = ivp_very_fast_sin(f * az, coefficient);
-    z = fp.store_double(wide_z.value);
-    const IVP_U_Float80 square = ivp_square3(wide_z, IVP_X87_Value(fp, y), IVP_X87_Value(fp, x)).value;
-    w = fp.store_double(fp.square_root(fp.subtract(fp.load(1.0), square)));
+    const IVP_Small_Rotation step = {angles->k, factor};
+    IVP_DOUBLE values[4];
+    ivp_evaluate_stores<4>("small rotation", step, values);
+    x = values[0];
+    y = values[1];
+    z = values[2];
+    w = values[3];
 #else
     IVP_DOUBLE f = factor * .5f;
     x = ivp_very_fast_sin(angles->k[0] * f);
@@ -95,27 +142,69 @@ void IVP_U_Quat::set_very_fast_multiple(const IVP_U_Float_Point *angles, IVP_DOU
 #endif
 }
 
+#if IVP_ENABLE_X87_EMULATION
+struct IVP_Clipped_Rotation
+{
+    const IVP_U_Float_Point *angles;
+    IVP_DOUBLE factor;
+
+    template <class Eval>
+    typename Eval::Value angle(Eval &fp, int i) const
+    {
+        return fp(angles->k[i]);
+    }
+#if IVP_X87_CERTIFICATES
+    template <bool Fused>
+    typename IVP_Stored_Eval<Fused>::Value angle(IVP_Stored_Eval<Fused> &fp, int i) const
+    {
+        // Sine consumes a register, not a float store. Every finite
+        // float widens exactly. Check the double input range here and
+        // the polynomial domain after scaling, even for tiny angles.
+        return fp(double(angles->k[i]));
+    }
+#endif
+
+    template <class Eval>
+    void operator()(Eval &fp, IVP_DOUBLE *result) const
+    {
+        typedef typename Eval::Value Value;
+        const Value half = fp.product(factor, 0.5);
+        result[0] = fp.store_double(fp.sine(angle(fp, 0) * half));
+        result[1] = fp.store_double(fp.sine(angle(fp, 1) * half));
+        Value z = fp.sine(half * angle(fp, 2));
+        result[2] = fp.store_double(z);
+        // Only z retains the sine register. The other products have
+        // two stored operands, with no incoming low parts or radii.
+        Value square = fp.product(result[0], result[0]) + fp.product(result[1], result[1]) + z * z;
+        if (square > fp(1.0))
+        {
+            const Value scale = fp(1.0 - P_RES_EPS) / fp.square_root(square);
+            result[0] = fp.store_double(scale * fp(result[0]));
+            result[1] = fp.store_double(scale * fp(result[1]));
+            z = scale * fp(result[2]);
+            result[2] = fp.store_double(z);
+            square = z * z + fp.product(result[1], result[1]) + fp.product(result[0], result[0]);
+        }
+        result[3] = fp.store_double(fp.square_root(fp(1.0) - square));
+    }
+};
+#endif
+
 void IVP_U_Quat::set_fast_multiple_with_clip(const IVP_U_Float_Point *angles, IVP_DOUBLE factor)
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_U_Float80 one = fp.load(1.0);
-    const IVP_U_Float80 half_factor = fp.multiply(fp.load(factor), fp.load(0.5));
-    x = fp.store_double(fp.sine(fp.multiply(fp.load(angles->k[0]), half_factor)));
-    y = fp.store_double(fp.sine(fp.multiply(fp.load(angles->k[1]), half_factor)));
-    IVP_U_Float80 wide_z = fp.sine(fp.multiply(half_factor, fp.load(angles->k[2])));
-    z = fp.store_double(wide_z);
-    IVP_U_Float80 square = ivp_square3(IVP_X87_Value(fp, x), IVP_X87_Value(fp, y), IVP_X87_Value(fp, wide_z)).value;
-    if (fp.compare(square, one) == IVP_X87_Arithmetic::GREATER)
-    {
-        const IVP_U_Float80 scale = fp.divide(fp.load(1.0 - P_RES_EPS), fp.square_root(square));
-        x = fp.store_double(fp.multiply(scale, fp.load(x)));
-        y = fp.store_double(fp.multiply(scale, fp.load(y)));
-        wide_z = fp.multiply(scale, fp.load(z));
-        z = fp.store_double(wide_z);
-        square = ivp_square3(IVP_X87_Value(fp, wide_z), IVP_X87_Value(fp, y), IVP_X87_Value(fp, x)).value;
-    }
-    w = fp.store_double(fp.square_root(fp.subtract(one, square)));
+    const IVP_Clipped_Rotation operation = {angles, factor};
+    IVP_DOUBLE values[4];
+#if IVP_X87_ARITHMETIC_TRANSCENDENTAL == IVP_X87_SOFT && !defined(IVP_NO_DOUBLE)
+    ivp_evaluate_stores<4>("clipped rotation", operation, values);
+#else
+    IVP_Eval model;
+    operation(model, values);
+#endif
+    x = values[0];
+    y = values[1];
+    z = values[2];
+    w = values[3];
 #else
     IVP_DOUBLE f = factor * .5f;
     x = IVP_Inline_Math::ivp_sinf(angles->k[0] * f);
@@ -176,34 +265,70 @@ void IVP_U_Quat::set_matrix(IVP_DOUBLE m[4][4]) const
     m[3][3] = 1.0f;
 }
 
+#if IVP_ENABLE_X87_EMULATION
+struct IVP_Quaternion_Matrix
+{
+    const IVP_U_Quat *q;
+
+    template <class Eval>
+    void operator()(Eval &fp, IVP_DOUBLE *m) const
+    {
+        typedef typename Eval::Value Value;
+        const Value x = fp(q->x), y = fp(q->y), z = fp(q->z), w = fp(q->w), one = fp(1.0);
+        // Z2 and WZ stay in registers while the other intermediates spill to double.
+        const Value x2 = fp.spill_double(fp.twice(x));
+        const Value y2 = fp.spill_double(fp.twice(y));
+        const Value z2 = fp.twice(z);
+        const Value xx = fp.spill_double(x2 * x);
+        const Value xy = fp.spill_double(y2 * x);
+        const Value xz = fp.spill_double(z2 * x);
+        const Value yy = fp.spill_double(y2 * y);
+        const Value yz = fp.spill_double(z2 * y);
+        const Value zz = fp.spill_double(z2 * z);
+        const Value wx = fp.spill_double(x2 * w);
+        const Value wy = fp.spill_double(y2 * w);
+        const Value wz = z2 * w;
+        m[0] = fp.store_double(one - (zz + yy));
+        m[1] = fp.store_double(xy - wz);
+        m[2] = fp.store_double(wy + xz);
+        m[3] = fp.store_double(wz + xy);
+        m[4] = fp.store_double(one - (zz + xx));
+        m[5] = fp.store_double(yz - wx);
+        m[6] = fp.store_double(xz - wy);
+        m[7] = fp.store_double(wx + yz);
+        m[8] = fp.store_double(one - (yy + xx));
+    }
+};
+#endif
+
 void IVP_U_Quat::set_matrix(IVP_U_Matrix3 *mat) const
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    typedef IVP_X87_Value Value;
-    const Value qx(fp, x), qy(fp, y), qz(fp, z), qw(fp, w), one(fp, 1.0);
-    // Z2 and WZ stay in registers while the other intermediates spill to double.
-    const Value x2(fp, fp.store_double(fp.twice(qx.value)));
-    const Value y2(fp, fp.store_double(fp.twice(qy.value)));
-    const Value z2(fp, fp.twice(qz.value));
-    const Value xx(fp, fp.store_double((x2 * qx).value));
-    const Value xy(fp, fp.store_double((y2 * qx).value));
-    const Value xz(fp, fp.store_double((z2 * qx).value));
-    const Value yy(fp, fp.store_double((y2 * qy).value));
-    const Value yz(fp, fp.store_double((z2 * qy).value));
-    const Value zz(fp, fp.store_double((z2 * qz).value));
-    const Value wx(fp, fp.store_double((x2 * qw).value));
-    const Value wy(fp, fp.store_double((y2 * qw).value));
-    const Value wz = z2 * qw;
-    mat->set_elem(0, 0, fp.store_double((one - (zz + yy)).value));
-    mat->set_elem(0, 1, fp.store_double((xy - wz).value));
-    mat->set_elem(0, 2, fp.store_double((wy + xz).value));
-    mat->set_elem(1, 0, fp.store_double((wz + xy).value));
-    mat->set_elem(1, 1, fp.store_double((one - (zz + xx)).value));
-    mat->set_elem(1, 2, fp.store_double((yz - wx).value));
-    mat->set_elem(2, 0, fp.store_double((xz - wy).value));
-    mat->set_elem(2, 1, fp.store_double((wx + yz).value));
-    mat->set_elem(2, 2, fp.store_double((one - (yy + xx)).value));
+    const IVP_Quaternion_Matrix rotation = {this};
+    IVP_DOUBLE entries[9];
+    const IVP_X87_Control control = IVP_X87_Control::current();
+#if IVP_ROTATION_LANES
+    const double input[4] = {x, y, z, w};
+    const bool lanes = ivp_x87_can_certify(control) && IVP_X87_Control::has_lanes();
+    if (lanes && ivp_x87_quat_matrix_lanes(input, entries))
+    {
+#if IVP_X87_CERTIFICATES == 2
+        IVP_X87_Arithmetic model(control);
+        IVP_Eval::Borrowed check(model);
+        IVP_DOUBLE expected[9];
+        rotation(check, expected);
+        for (int i = 0; i < 9; ++i)
+            ivp_x87_check_store("quaternion matrix lanes", entries[i], expected[i]);
+#endif
+    }
+    else if (lanes)
+        ivp_evaluate_with<9, IVP_Rounded_Eval>("quaternion matrix", rotation, entries, control);
+    else
+#endif
+        ivp_evaluate_stores<9>("quaternion matrix", rotation, entries, control);
+    for (int row = 0; row < 3; ++row)
+        for (int col = 0; col < 3; ++col)
+            mat->set_elem(row, col, entries[3 * row + col]);
 #elif !defined(IVP_USE_PS2_VU0_)
     const IVP_U_Quat *quat = this;
     IVP_DOUBLE wx, wy, wz, xx, yy, yz, xy, xz, zz, x2, y2, z2;
@@ -269,7 +394,8 @@ void IVP_U_Quat::set_matrix(IVP_U_Matrix3 *mat) const
 void IVP_U_Quat::set_quaternion(const IVP_U_Matrix3 *mat)
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+    const IVP_X87_Control control = IVP_X87_Control::current();
+    IVP_X87_Arithmetic fp(control);
     const IVP_U_Float80 zero = fp.load(0.0), one = fp.load(1.0), half = fp.load(0.5);
     const IVP_U_Float80 trace = fp.add(fp.add(fp.load(mat->get_elem(2, 2)),
         fp.load(mat->get_elem(0, 0))), fp.load(mat->get_elem(1, 1)));
@@ -301,7 +427,7 @@ void IVP_U_Quat::set_quaternion(const IVP_U_Matrix3 *mat)
         components[k] = fp.store_double(fp.multiply(fp.add(fp.load(mat->get_elem(k, i)), fp.load(mat->get_elem(i, k))), scale));
         x = components[0]; y = components[1]; z = components[2];
     }
-    ivp_quat_normize(fp, this);
+    ivp_quat_normize(control, this);
 #else
 
 
@@ -430,6 +556,84 @@ void IVP_U_Quat::set_quaternion(const IVP_DOUBLE m[4][4])
 //
 //***********************************************************************EDOC*/
 
+#if IVP_ENABLE_X87_EMULATION
+struct IVP_Spherical_Step
+{
+    const IVP_U_Quat *a;
+    const IVP_U_Quat *b;
+    double t, cosine, omega;
+    float sign;
+
+    template <class Eval>
+    typename Eval::Value remainder(Eval &fp) const
+    {
+        return fp(1.0) - fp(cosine) * fp(cosine);
+    }
+
+#if IVP_X87_CERTIFICATES && IVP_X87_ARITHMETIC_TRANSCENDENTAL == IVP_X87_SOFT
+    template <bool Fused>
+    typename IVP_Stored_Eval<Fused>::Value remainder(IVP_Stored_Eval<Fused> &fp) const
+    {
+        // Near the linear threshold, cancellation amplifies the error of
+        // the square. Round the product to the model's grid first.
+        const x87_cert_dd_t square = x87_cert_dd_mul_f64_rounded(cosine, cosine);
+        const x87_cert_dd_t rest = x87_cert_dd_sub(x87_cert_dd_exact(1.0), square);
+        const IVP_X87_Sum value = {rest.hi, rest.lo, rest.err};
+        return fp(IVP_X87_Certified::pair(value));
+    }
+#endif
+
+    template <class Eval>
+    void operator()(Eval &fp, double *out) const
+    {
+        typedef typename Eval::Value Value;
+        const Value inverse = fp(1.0) / fp.square_root(remainder(fp));
+        const double inverse_sine = fp.store_double(inverse);
+        const Value first = inverse * fp.sine((fp(1.0) - fp(t)) * fp(omega));
+        const Value last = fp.sine(fp(omega) * fp(t)) * fp(sign) * fp(inverse_sine);
+        out[0] = fp.store_double(first * fp(a->x) + last * fp(b->x));
+        out[1] = fp.store_double(first * fp(a->y) + last * fp(b->y));
+        out[2] = fp.store_double(first * fp(a->z) + last * fp(b->z));
+        out[3] = fp.store_double(last * fp(b->w) + first * fp(a->w));
+    }
+};
+#endif
+
+#if IVP_ROTATION_LANES
+static bool ivp_rounded_angle(const double *a, const double *b, double &magnitude, float &direction, int32_t &below)
+{
+    IVP_Rounded_Eval fp;
+    const IVP_Rounded_Eval::Value cosine = fp(a[2]) * fp(b[2]) + fp(a[1]) * fp(b[1])
+        + fp(b[3]) * fp(a[3]) + fp(a[0]) * fp(b[0]);
+    direction = cosine > fp(0.0) ? 1.0f : -1.0f;
+    const IVP_Rounded_Eval::Value absolute = direction < 0 ? -cosine : cosine;
+    magnitude = fp.store_double(absolute);
+    below = absolute < fp(1.0 - 0.001f);
+    return fp.decided();
+}
+
+static bool ivp_rounded_between(const double *a, const double *b, double time, float direction, double *out)
+{
+    IVP_Rounded_Eval fp;
+    typedef IVP_Rounded_Eval::Value Value;
+    Value last = fp(0.0);
+    for (int i = 0; i < 4; ++i)
+    {
+        last = (fp(direction) * fp(b[i]) - fp(a[i])) * fp(time) + fp(a[i]);
+        out[i] = fp.store_double(last);
+    }
+    // Only W remains extended for the length. All four inputs of the
+    // final scaling operation have already been written to doubles.
+    const Value half = fp(0.5);
+    const Value h = ivp_quat_square(fp(out[0]), fp(out[1]), fp(out[2]), last) * half;
+    Value scale = fp(1.5) - h;
+    for (int j = 0; j < 2; ++j)
+        scale = scale + (half - scale * scale * h);
+    for (int k = 0; k < 4; ++k) out[k] = fp.store_double(scale * fp(out[k]));
+    return fp.decided();
+}
+#endif
+
 void IVP_U_Quat::set_interpolate_smoothly(const IVP_U_Quat *from, const IVP_U_Quat *to, IVP_DOUBLE t)
 {
     IVP_U_Quat *res = this;
@@ -438,17 +642,61 @@ void IVP_U_Quat::set_interpolate_smoothly(const IVP_U_Quat *from, const IVP_U_Qu
     IVP_FLOAT sign;
     int spherical=0;
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    IVP_U_Float80 cosine = fp.add(fp.add(fp.add(
-        fp.multiply(fp.load(from->z), fp.load(to->z)),
-        fp.multiply(fp.load(from->y), fp.load(to->y))),
-        fp.multiply(fp.load(to->w), fp.load(from->w))),
-        fp.multiply(fp.load(from->x), fp.load(to->x)));
-    sign = fp.compare(cosine, fp.load(0.0)) == IVP_X87_Arithmetic::GREATER ? 1.0f : -1.0f;
-    if (sign < 0.0f) cosine = fp.negate(cosine);
-    cosom = fp.store_double(cosine);
-    const IVP_X87_Arithmetic::Relation relation = fp.compare(cosine, fp.load(1.0 - 0.001f));
-    spherical = relation == IVP_X87_Arithmetic::LESS || relation == IVP_X87_Arithmetic::UNORDERED;
+    const IVP_X87_Control control = IVP_X87_Control::current();
+#if IVP_ROTATION_LANES
+    // Only the close case uses two normalization iterations.
+    const double a[4] = {from->x, from->y, from->z, from->w};
+    const double b[4] = {to->x, to->y, to->z, to->w};
+    double candidate[4], magnitude;
+    float direction_sign;
+    int32_t below;
+    const bool known_angle = ivp_x87_can_certify(control) && IVP_X87_Control::has_lanes() &&
+        (ivp_x87_quat_cosine_lanes(a, b, 1.0 - 0.001f, &magnitude, &direction_sign, &below) ||
+         ivp_rounded_angle(a, b, magnitude, direction_sign, below));
+    const bool decided = known_angle && !below &&
+        (ivp_x87_quat_between_lanes(a, b, t, direction_sign, candidate) ||
+         ivp_rounded_between(a, b, t, direction_sign, candidate));
+#if IVP_X87_CERTIFICATES != 2
+    if (decided)
+    {
+        x = candidate[0];
+        y = candidate[1];
+        z = candidate[2];
+        w = candidate[3];
+        return;
+    }
+#endif
+#endif
+    IVP_X87_Arithmetic fp(control);
+#if IVP_ROTATION_LANES && IVP_X87_CERTIFICATES == 1
+    if (known_angle)
+    {
+        cosom = magnitude;
+        sign = direction_sign;
+        spherical = below;
+    }
+    else
+#endif
+    {
+        IVP_U_Float80 cosine = fp.add(fp.add(fp.add(
+            fp.multiply(fp.load(from->z), fp.load(to->z)),
+            fp.multiply(fp.load(from->y), fp.load(to->y))),
+            fp.multiply(fp.load(to->w), fp.load(from->w))),
+            fp.multiply(fp.load(from->x), fp.load(to->x)));
+        sign = fp.compare(cosine, fp.load(0.0)) == IVP_X87_Arithmetic::GREATER ? 1.0f : -1.0f;
+        if (sign < 0.0f) cosine = fp.negate(cosine);
+        cosom = fp.store_double(cosine);
+        const IVP_X87_Arithmetic::Relation relation = fp.compare(cosine, fp.load(1.0 - 0.001f));
+        spherical = relation == IVP_X87_Arithmetic::LESS || relation == IVP_X87_Arithmetic::UNORDERED;
+    }
+#if IVP_ROTATION_LANES && IVP_X87_CERTIFICATES == 2
+    if (known_angle)
+    {
+        ivp_x87_check_store("cosine", magnitude, cosom);
+        ivp_x87_check_store("direction", direction_sign, sign);
+        ivp_x87_check_store("interpolation", below, spherical);
+    }
+#endif
 #else
     cosom=from->z*to->z+from->y*to->y+from->w*to->w+from->x*to->x;
     sign=cosom>0.0 ? 1.0f : -1.0f;
@@ -459,18 +707,18 @@ void IVP_U_Quat::set_interpolate_smoothly(const IVP_U_Quat *from, const IVP_U_Qu
     {  // 0.033 * 180/PI  degrees
 #if IVP_ENABLE_X87_EMULATION
         const IVP_DOUBLE omega = IVP_Inline_Math::acosd(cosom);
-        const IVP_U_Float80 one = fp.load(1.0);
-        const IVP_U_Float80 inverse = fp.divide(one,
-            fp.square_root(fp.subtract(one, fp.multiply(fp.load(cosom), fp.load(cosom)))));
-        const IVP_DOUBLE inverse_sine = fp.store_double(inverse);
-        const IVP_U_Float80 scale0 = fp.multiply(inverse, fp.sine(
-            fp.multiply(fp.subtract(one, fp.load(t)), fp.load(omega))));
-        const IVP_U_Float80 scale1 = fp.multiply(fp.multiply(fp.sine(
-            fp.multiply(fp.load(omega), fp.load(t))), fp.load(sign)), fp.load(inverse_sine));
-        res->x = fp.store_double(fp.add(fp.multiply(scale0, fp.load(from->x)), fp.multiply(scale1, fp.load(to->x))));
-        res->y = fp.store_double(fp.add(fp.multiply(scale0, fp.load(from->y)), fp.multiply(scale1, fp.load(to->y))));
-        res->z = fp.store_double(fp.add(fp.multiply(scale0, fp.load(from->z)), fp.multiply(scale1, fp.load(to->z))));
-        res->w = fp.store_double(fp.add(fp.multiply(scale1, fp.load(to->w)), fp.multiply(scale0, fp.load(from->w))));
+        const IVP_Spherical_Step step = {from, to, t, cosom, omega, sign};
+        double result[4];
+#if IVP_X87_CERTIFICATES && IVP_X87_ARITHMETIC_TRANSCENDENTAL == IVP_X87_SOFT
+        ivp_evaluate_stores<4>("spherical interpolation", step, result, control);
+#else
+        IVP_Eval::Borrowed eval(fp);
+        step(eval, result);
+#endif
+        res->x = result[0];
+        res->y = result[1];
+        res->z = result[2];
+        res->w = result[3];
 #else
         IVP_DOUBLE scale0, scale1;
         // standard case (slerp)
@@ -507,6 +755,14 @@ void IVP_U_Quat::set_interpolate_smoothly(const IVP_U_Quat *from, const IVP_U_Qu
         for (int i = 0; i < 2; ++i)
             factor = fp.add(factor, fp.subtract(half, fp.multiply(fp.multiply(factor, factor), square_half)));
         ivp_quat_scale(fp, res, factor);
+#if IVP_ROTATION_LANES && IVP_X87_CERTIFICATES == 2
+        if (decided)
+        {
+            const double expected[4] = {x, y, z, w};
+            for (int i = 0; i < 4; ++i)
+                ivp_x87_check_store("close rotation", candidate[i], expected[i]);
+        }
+#endif
 #else
         // "from" and "to" quaternions are very close
         //  ... so we can do a linear interpolation
@@ -581,8 +837,7 @@ void IVP_U_Quat::set_interpolate_linear(const IVP_U_Quat *from, const IVP_U_Quat
 void IVP_U_Quat::normize_quat()
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    ivp_quat_normize(fp, this);
+    ivp_quat_normize(IVP_X87_Control::current(), this);
 #else
     IVP_DOUBLE dist, square;
     IVP_U_Quat *quat = this;
@@ -602,7 +857,22 @@ void IVP_U_Quat::normize_quat()
 void IVP_U_Quat::fast_normize_quat()
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+    const IVP_X87_Control control = IVP_X87_Control::current();
+#if IVP_X87_CERTIFICATES && !defined(IVP_NO_DOUBLE)
+    // A sum of four nonnegative squares close to one has no cancellation.
+    // Allow 16 binary64 units for the products, sums and final double store.
+    if (ivp_x87_can_certify(control) &&
+        fabs(1.0 - ivp_quat_square(x, y, z, w)) + 16.0 / 9007199254740992.0 < P_DOUBLE_RES)
+    {
+#if IVP_X87_CERTIFICATES == 2
+        IVP_X87_Arithmetic check(control);
+        const double square = check.store_double(ivp_quat_square(check, this, w));
+        ivp_x87_check_store("unit quaternion", true, fabs(1.0 - square) <= P_DOUBLE_RES);
+#endif
+        return;
+    }
+#endif
+    IVP_X87_Arithmetic fp(control);
     const IVP_DOUBLE stored_square = fp.store_double(ivp_quat_square(fp, this, w));
     const IVP_U_Float80 square = fp.load(stored_square), one = fp.load(1.0), half = fp.load(0.5);
     const IVP_U_Float80 tolerance = fp.load(P_DOUBLE_RES);
@@ -800,24 +1070,70 @@ void IVP_U_Quat::set_from_rotation_vectors(IVP_DOUBLE x1, IVP_DOUBLE y1, IVP_DOU
   Comments: NOTE: multiplication is not commutative
 
 ***********************************************************************EDOC*/
+#if IVP_ENABLE_X87_EMULATION
+struct IVP_Quat_Product
+{
+    const IVP_U_Quat &a, &b;
+    bool inverse;
+
+    template <class Eval>
+    void operator()(Eval &fp, IVP_DOUBLE *out) const
+    {
+        // The inverted entry uses a different addition order on each
+        // imaginary axis. Its input has already been conjugated.
+        typedef typename Eval::Value Value;
+        const Value ax = fp(a.x), ay = fp(a.y), az = fp(a.z), aw = fp(a.w);
+        const Value bx = fp(b.x), by = fp(b.y), bz = fp(b.z), bw = fp(b.w);
+        if (inverse)
+        {
+            out[0] = fp.store_double(ay * bz + aw * bx + ax * bw - az * by);
+            out[1] = fp.store_double(az * bx + ay * bw + aw * by - ax * bz);
+            out[2] = fp.store_double(aw * bz + az * bw + ax * by - ay * bx);
+        }
+        else
+        {
+            out[0] = fp.store_double(ax * bw + bz * ay + aw * bx - az * by);
+            out[1] = fp.store_double(aw * by + bw * ay + az * bx - bz * ax);
+            out[2] = fp.store_double(aw * bz + ax * by + az * bw - bx * ay);
+        }
+        out[3] = fp.store_double(aw * bw - ax * bx - ay * by - az * bz);
+    }
+};
+#endif
+
 void IVP_U_Quat::set_mult_quat(const IVP_U_Quat *q1, const IVP_U_Quat *q2)
 {
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_U_Float80 yy = fp.subtract(fp.add(fp.add(
-        fp.multiply(fp.load(q1->w), fp.load(q2->y)), fp.multiply(fp.load(q2->w), fp.load(q1->y))),
-        fp.multiply(fp.load(q1->z), fp.load(q2->x))), fp.multiply(fp.load(q2->z), fp.load(q1->x)));
-    const IVP_U_Float80 ww = fp.subtract(fp.subtract(fp.subtract(
-        fp.multiply(fp.load(q1->w), fp.load(q2->w)), fp.multiply(fp.load(q1->x), fp.load(q2->x))),
-        fp.multiply(fp.load(q1->y), fp.load(q2->y))), fp.multiply(fp.load(q1->z), fp.load(q2->z)));
-    const IVP_U_Float80 xx = fp.subtract(fp.add(fp.add(
-        fp.multiply(fp.load(q1->x), fp.load(q2->w)), fp.multiply(fp.load(q2->z), fp.load(q1->y))),
-        fp.multiply(fp.load(q1->w), fp.load(q2->x))), fp.multiply(fp.load(q1->z), fp.load(q2->y)));
-    const IVP_U_Float80 zz = fp.subtract(fp.add(fp.add(
-        fp.multiply(fp.load(q1->w), fp.load(q2->z)), fp.multiply(fp.load(q1->x), fp.load(q2->y))),
-        fp.multiply(fp.load(q1->z), fp.load(q2->w))), fp.multiply(fp.load(q2->x), fp.load(q1->y)));
-    x = fp.store_double(xx); y = fp.store_double(yy);
-    z = fp.store_double(zz); w = fp.store_double(ww);
+    const IVP_X87_Control control = IVP_X87_Control::current();
+#if IVP_ROTATION_LANES
+    const double a[4] = {q1->x, q1->y, q1->z, q1->w};
+    const double b[4] = {q2->x, q2->y, q2->z, q2->w};
+    double candidate[4];
+    const bool decided = ivp_x87_can_certify(control) && IVP_X87_Control::has_lanes() &&
+        ivp_quat_product(a, b, candidate);
+#if IVP_X87_CERTIFICATES != 2
+    if (decided)
+    {
+        x = candidate[0];
+        y = candidate[1];
+        z = candidate[2];
+        w = candidate[3];
+        return;
+    }
+#endif
+#endif
+    IVP_DOUBLE result[4];
+    const IVP_Quat_Product product = {*q1, *q2, false};
+    ivp_evaluate_stores<4>("quaternion product", product, result, control);
+    x = result[0]; y = result[1]; z = result[2]; w = result[3];
+#if IVP_ROTATION_LANES && IVP_X87_CERTIFICATES == 2
+    if (decided)
+    {
+        const double expected[4] = {x, y, z, w};
+        for (int i = 0; i < 4; ++i)
+            ivp_x87_check_store("quaternion product", candidate[i], expected[i]);
+    }
+#endif
 #else
     this->inline_set_mult_quat(q1, q2);
 #endif
@@ -852,21 +1168,10 @@ void IVP_U_Quat::set_invert_mult(const IVP_U_Quat *q1, const IVP_U_Quat *q2)
     // RVA 0x19620 inlines a different accumulation order from the ordinary
     // quaternion multiply at 0x1E7C0. It matters for small relative rotations.
 #if IVP_ENABLE_X87_EMULATION
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-    const IVP_U_Float80 yy = fp.subtract(fp.add(fp.add(
-        fp.multiply(fp.load(q.z), fp.load(q2->x)), fp.multiply(fp.load(q.y), fp.load(q2->w))),
-        fp.multiply(fp.load(q.w), fp.load(q2->y))), fp.multiply(fp.load(q.x), fp.load(q2->z)));
-    const IVP_U_Float80 zz = fp.subtract(fp.add(fp.add(
-        fp.multiply(fp.load(q.w), fp.load(q2->z)), fp.multiply(fp.load(q.z), fp.load(q2->w))),
-        fp.multiply(fp.load(q.x), fp.load(q2->y))), fp.multiply(fp.load(q.y), fp.load(q2->x)));
-    const IVP_U_Float80 ww = fp.subtract(fp.subtract(fp.subtract(
-        fp.multiply(fp.load(q.w), fp.load(q2->w)), fp.multiply(fp.load(q.x), fp.load(q2->x))),
-        fp.multiply(fp.load(q.y), fp.load(q2->y))), fp.multiply(fp.load(q.z), fp.load(q2->z)));
-    const IVP_U_Float80 xx = fp.subtract(fp.add(fp.add(
-        fp.multiply(fp.load(q.y), fp.load(q2->z)), fp.multiply(fp.load(q.w), fp.load(q2->x))),
-        fp.multiply(fp.load(q.x), fp.load(q2->w))), fp.multiply(fp.load(q.z), fp.load(q2->y)));
-    res->x = fp.store_double(xx); res->y = fp.store_double(yy);
-    res->z = fp.store_double(zz); res->w = fp.store_double(ww);
+    IVP_DOUBLE result[4];
+    const IVP_Quat_Product product = {q, *q2, true};
+    ivp_evaluate_stores<4>("relative quaternion", product, result);
+    res->x = result[0]; res->y = result[1]; res->z = result[2]; res->w = result[3];
 #else
     const IVP_DOUBLE yy=q.z*q2->x+q.y*q2->w+q.w*q2->y-q.x*q2->z;
     const IVP_DOUBLE zz=q.w*q2->z+q.z*q2->w+q.x*q2->y-q.y*q2->x;

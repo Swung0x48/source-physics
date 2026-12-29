@@ -8,6 +8,10 @@
 #include <ivp_physics.hxx>
 #include <ivu_float.hxx>
 #include <ivu_evaluation.hxx>
+#if IVP_X87_CERTIFICATES && (defined(__x86_64__) || defined(_M_X64)) && !defined(IVP_NO_DOUBLE)
+#define IVP_CONTACT_LANES 1
+#include <ivu_x87_cross.hxx>
+#endif
 #include <ivu_hash.hxx>
 
 #include <ivp_cache_ledge_point.hxx>
@@ -250,23 +254,66 @@ void IVP_Compact_Ledge_Solver::calc_radius_to_given_center(const IVP_Compact_Sur
 #if IVP_ENABLE_X87_EMULATION
 // Collision-space conversion has a binary64 world-position boundary before
 // the inverse translation. Its forward X sum stays wide through translation.
+struct IVP_Collision_Projection
+{
+    const IVP_U_Float_Point *point;
+    const IVP_U_Matrix *forward;
+    const IVP_U_Matrix *inverse;
+
+    template <class Eval>
+    void operator()(Eval &fp, IVP_DOUBLE *output) const
+    {
+        typename Eval::Vector translated;
+        for (int axis = 0; axis < 3; ++axis)
+        {
+            typename Eval::Value sum = fp(forward->get_elem(axis, 0)) * fp(point->k[0]);
+            if (axis != 2) sum = fp.spill_double(sum);
+            sum = fp(forward->get_elem(axis, 1)) * fp(point->k[1]) + sum;
+            if (axis != 2) sum = fp.spill_double(sum);
+            sum = fp(forward->get_elem(axis, 2)) * fp(point->k[2]) + sum;
+            const IVP_DOUBLE world = fp.store_double(sum + fp(forward->vv.k[axis]));
+            translated[axis] = fp.store_extended(fp(world) - fp(inverse->vv.k[axis]));
+        }
+        for (int axis = 0; axis < 3; ++axis)
+            output[axis] = fp.store_double(fp.template project<true, 2, 1, 0>(inverse, translated, axis));
+    }
+};
+
 static void ivp_transform_collision_point(const IVP_U_Float_Point *point,
     const IVP_U_Matrix *forward, const IVP_U_Matrix *inverse, IVP_U_Point *output)
 {
-    IVP_Eval fp;
-    IVP_Eval::Vector translated;
-    for (int axis = 0; axis < 3; ++axis)
+    const IVP_Collision_Projection projection = {point, forward, inverse};
+    const IVP_X87_Control control = IVP_X87_Control::current();
+#if IVP_CONTACT_LANES
+    if (ivp_x87_can_certify(control) && IVP_X87_Control::has_lanes())
     {
-        IVP_Eval::Value sum = fp(forward->get_elem(axis, 0)) * fp(point->k[0]);
-        if (axis != 2) sum = fp.spill_double(sum);
-        sum = fp(forward->get_elem(axis, 1)) * fp(point->k[1]) + sum;
-        if (axis != 2) sum = fp.spill_double(sum);
-        sum = fp(forward->get_elem(axis, 2)) * fp(point->k[2]) + sum;
-        const IVP_DOUBLE world = fp.store_double(sum + fp(forward->vv.k[axis]));
-        translated[axis] = fp.store_extended(fp(world) - fp(inverse->vv.k[axis]));
+        double axes[3][3], world[3], result[3];
+        const double *rows[3] = {axes[0], axes[1], axes[2]};
+        for (int r = 0; r < 3; ++r)
+            for (int c = 0; c < 3; ++c)
+                axes[r][c] = forward->get_elem(r, c);
+        if (ivp_x87_position_lanes<false>(rows, forward->vv.k, point->k, world))
+        {
+            for (int r = 0; r < 3; ++r)
+                for (int c = 0; c < 3; ++c)
+                    axes[r][c] = inverse->get_elem(r, c);
+            if (ivp_x87_inverse_position_lanes(rows, inverse->vv.k, world, result))
+            {
+#if IVP_X87_CERTIFICATES == 2
+                double reference[3];
+                IVP_X87_Arithmetic model(control);
+                IVP_Eval::Borrowed check(model);
+                projection(check, reference);
+                for (int i = 0; i < 3; ++i)
+                    ivp_x87_check_store("collision space", result[i], reference[i]);
+#endif
+                for (int i = 0; i < 3; ++i) output->k[i] = result[i];
+                return;
+            }
+        }
     }
-    for (int axis = 0; axis < 3; ++axis)
-        output->k[axis] = fp.store_double(fp.project<true, 2, 1, 0>(inverse, translated, axis));
+#endif
+    ivp_evaluate_stores<3>("collision projection", projection, output->k, control);
 }
 #endif
 
@@ -448,8 +495,14 @@ void IVP_Compact_Ledge_Solver::calc_unscaled_qr_vals_F_space(const IVP_Compact_L
     const IVP_U_Float_Point *tp_prev = give_object_coords(triangle->get_edge(2), c_ledge);
 
     IVP_U_Point R, Q, Pvec;
+#if IVP_X87_CERTIFICATES && !defined(IVP_NO_DOUBLE)
+    const IVP_X87_Control control = IVP_X87_Control::current();
+    ivp_subtract_points(Q.k, tp->k, tp_next->k, control);
+    ivp_subtract_points(R.k, tp_prev->k, tp_next->k, control);
+#else
     Q.subtract(tp, tp_next);
     R.subtract(tp_prev, tp_next);
+#endif
 
     IVP_DOUBLE QQ = Q.quad_length();
     IVP_DOUBLE RR = R.quad_length();
@@ -516,6 +569,46 @@ IVP_DOUBLE IVP_KK_Input::calc_quad_distance_edge_edge()
     return IVP_CLS.calc_qlen_PK_K_space(&K_Los[0], L->get_compact_ledge(), L);
 }
 
+// The solver tests signs of binary32 parameters. Keep the intermediate
+// double store, including when a result rounds to a signed zero.
+struct IVP_Edge_Parameters
+{
+    const IVP_KK_Input &in;
+    const IVP_U_Point &K_area;
+    const IVP_U_Point &L_area;
+
+    template <class Eval>
+    static IVP_FLOAT store(Eval &fp, const typename Eval::Value &value)
+    {
+        return static_cast<IVP_FLOAT>(fp.store_double(value));
+    }
+#if IVP_X87_CERTIFICATES
+    static IVP_CERT_INLINE IVP_FLOAT store(IVP_Float_Bounds &fp, IVP_Float_Bounds::Value value)
+    {
+        return fp.store_float(fp.spill_double(value));
+    }
+#endif
+
+    template <class Eval>
+    void operator()(Eval &eval, IVP_FLOAT *out) const
+    {
+        typedef typename Eval::Value EvalValue;
+        EvalValue a = eval.template dot<0, 1, 2>(K_area.k, in.L_Los[0]->k);
+        EvalValue b = eval.template dot<0, 1, 2>(K_area.k, in.L_Los[1]->k);
+        EvalValue x = eval.template dot<0, 1, 2>(K_area.k, in.K_Los[0].k);
+        EvalValue ab = a - b;
+        out[0] = store(eval, (a - x) * ab);
+        out[1] = store(eval, (x - b) * ab);
+
+        a = eval.template dot<0, 1, 2>(L_area.k, in.K_Los[0].k);
+        b = eval.template dot<0, 1, 2>(L_area.k, in.K_Los[1].k);
+        x = eval.template dot<0, 1, 2>(L_area.k, in.L_Los[0]->k);
+        ab = a - b;
+        out[2] = store(eval, (a - x) * ab);
+        out[3] = store(eval, (x - b) * ab);
+    }
+};
+
 IVP_RETURN_TYPE IVP_Compact_Ledge_Solver::calc_unscaled_KK_vals(const IVP_KK_Input &in, IVP_Unscaled_KK_Result *result)
 {
     // returns IVP_FAULT when edges are parallel, in this case sk and sl are estimated
@@ -531,21 +624,19 @@ IVP_RETURN_TYPE IVP_Compact_Ledge_Solver::calc_unscaled_KK_vals(const IVP_KK_Inp
         K_area.calc_cross_product(&in.Kvec_Los, &norm);
         L_area.calc_cross_product(&in.Lvec_Los, &norm);
 
+        const IVP_Edge_Parameters operation = {in, K_area, L_area};
+        IVP_FLOAT values[4];
+#if IVP_ENABLE_X87_EMULATION
+        ivp_evaluate_floats<4>("edge parameters", operation, values);
+#else
         IVP_Eval eval;
-        typedef IVP_Eval::Value EvalValue;
-        EvalValue a = eval.dot<0, 1, 2>(K_area.k, in.L_Los[0]->k);
-        EvalValue b = eval.dot<0, 1, 2>(K_area.k, in.L_Los[1]->k);
-        EvalValue x = eval.dot<0, 1, 2>(K_area.k, in.K_Los[0].k);
-        EvalValue ab = a - b;
-        result->checks_L[0] = eval.store_double((a - x) * ab);
-        result->checks_L[1] = eval.store_double((x - b) * ab);
-
-        a = eval.dot<0, 1, 2>(L_area.k, in.K_Los[0].k);
-        b = eval.dot<0, 1, 2>(L_area.k, in.K_Los[1].k);
-        x = eval.dot<0, 1, 2>(L_area.k, in.L_Los[0]->k);
-        ab = a - b;
-        result->checks_K[0] = eval.store_double((a - x) * ab);
-        result->checks_K[1] = eval.store_double((x - b) * ab);
+        operation(eval, values);
+#endif
+        for (int i = 0; i < 2; ++i)
+        {
+            result->checks_L[i] = values[i];
+            result->checks_K[i] = values[i + 2];
+        }
 
         return IVP_OK;
     }
@@ -643,7 +734,41 @@ void IVP_Compact_Ledge_Solver::calc_hesse_vec_object_not_normized(const IVP_Comp
     const IVP_U_Float_Point *p0 = IVP_CLS.give_object_coords(edge, ledge);
     const IVP_U_Float_Point *p1 = IVP_CLS.give_object_coords(edge->get_next(), ledge);
     const IVP_U_Float_Point *p2 = IVP_CLS.give_object_coords(edge->get_prev(), ledge);
+#if IVP_ENABLE_X87_EMULATION && !defined(IVP_NO_DOUBLE)
+    // The first edge spills to double. Keep the other edge and both
+    // products in extended precision until the component is stored.
+    const IVP_X87_Control control = IVP_X87_Control::current();
+#if IVP_CONTACT_LANES
+    double candidate[3];
+    const bool decided = ivp_x87_can_certify(control) && IVP_X87_Control::has_lanes() &&
+        ivp_x87_triangle_normal_lanes(p0->k, p1->k, p2->k, candidate);
+#if IVP_X87_CERTIFICATES != 2
+    if (decided)
+    {
+        for (int i = 0; i < 3; ++i) out_vec->k[i] = candidate[i];
+        return;
+    }
+#endif
+#endif
+    IVP_X87_Arithmetic model(control);
+    IVP_Eval::Borrowed fp(model);
+    IVP_Eval::Vector first, second;
+    for (int i = 0; i < 3; ++i)
+    {
+        first[i] = fp.store_extended(fp.spill_double(fp(p2->k[i]) - fp(p0->k[i])));
+        second[i] = fp.store_extended(fp(p1->k[i]) - fp(p0->k[i]));
+    }
+    for (int i = 0; i < 3; ++i)
+    {
+        const int j = (i + 1) % 3, k = (i + 2) % 3;
+        out_vec->k[i] = fp.store_double(ivp_cross_component(fp(second[j]), fp(second[k]), fp(first[j]), fp(first[k])));
+#if IVP_CONTACT_LANES && IVP_X87_CERTIFICATES == 2
+        if (decided) ivp_x87_check_store("triangle normal", candidate[i], out_vec->k[i]);
+#endif
+    }
+#else
     out_vec->inline_set_vert_to_area_defined_by_three_points(p0, p2, p1);
+#endif
 }
 
 void IVP_Compact_Ledge_Solver::calc_hesse_vec_object_not_normized(const IVP_Compact_Edge *edge, const IVP_Compact_Ledge *ledge, IVP_U_Float_Point *out_vec)

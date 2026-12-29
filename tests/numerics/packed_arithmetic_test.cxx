@@ -33,6 +33,14 @@ int main()
     // Do not call a library with incompatible object layouts.
     if (failures)
         return 1;
+    const IVP_U_Float80 payload = IVP_U_Float80::from_bits(0xffff, UINT64_C(0xc00123456789abcd));
+    const IVP_U_Float80 copied(payload);
+    IVP_U_Float80 assigned;
+    assigned = copied;
+    failures += assigned.get_sign_exponent() != 0xffff;
+    failures += assigned.get_significand() != UINT64_C(0xc00123456789abcd);
+    assigned = IVP_U_Float80::from_bits(0x8000, 0);
+    failures += assigned.get_sign_exponent() != 0x8000 || assigned.get_significand() != 0;
     IVP_X87_Arithmetic arithmetic;
     const IVP_U_Float80 first = arithmetic.load(16777217);
     const IVP_U_Float80 second = arithmetic.load(0.25);

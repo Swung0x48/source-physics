@@ -12,6 +12,10 @@
 #include <ivu_x87_config.hxx>
 #if IVP_ENABLE_X87_EMULATION || IVP_X87_ARITHMETIC_TRANSCENDENTAL != IVP_X87_OFF
 #include <ivu_x87.hxx>
+#if IVP_X87_CERTIFICATES
+#include <ivu_x87_certified.hxx>
+#include <ivu_x87_rounded.hxx>
+#endif
 #endif
 
 #ifdef IVP_WINDOWS_ALIGN16
@@ -78,6 +82,37 @@ inline IVP_U_Float80 ivp_point_square(IVP_X87_Arithmetic &fp, const T *k)
     return ivp_square3(x, y, z).value;
 }
 
+inline IVP_DOUBLE ivp_float_point_square(const float *k)
+{
+    const IVP_X87_Control control = IVP_X87_Control::current();
+#if IVP_X87_CERTIFICATES
+    x87_cert_dd_t square;
+    double value;
+    const bool enabled = ivp_x87_can_certify(control);
+    bool known = enabled && x87_cert_dd_dot3_f32(k[0], k[0], k[1], k[1], k[2], k[2], &square)
+        && x87_cert_dd_to_double(square, &value);
+    if (enabled && !known)
+    {
+        // A pair of floats has an exact double product. Only the two
+        // additions can lose information before the final store.
+        IVP_Rounded retry;
+        const double x = retry.load(k[0]), y = retry.load(k[1]), z = retry.load(k[2]);
+        value = retry.store_double(retry.add(retry.add(x * x, y * y), z * z));
+        known = retry.decided();
+    }
+    if (known)
+    {
+#if IVP_X87_CERTIFICATES == 2
+        IVP_X87_Arithmetic model(control);
+        ivp_x87_check_store("float point square", value, model.return_double(ivp_point_square<0, 1, 2>(model, k)));
+#endif
+        return value;
+    }
+#endif
+    IVP_X87_Arithmetic model(control);
+    return model.return_double(ivp_point_square<0, 1, 2>(model, k));
+}
+
 template <class T>
 inline void ivp_point_cross(IVP_X87_Arithmetic &fp, const T *a, const T *b,
     IVP_U_Float80 *cross)
@@ -101,13 +136,50 @@ inline void ivp_point_store(IVP_X87_Arithmetic &fp, const IVP_U_Float80 &value, 
 }
 #endif
 
+#if IVP_X87_CERTIFICATES && (defined(__x86_64__) || defined(_M_X64)) && !defined(IVP_NO_DOUBLE)
+#define IVP_POINT_MULTIPLE_LANES 1
+bool ivp_try_point_multiple(const double *by, double scale, const double *base, double *out);
+bool ivp_try_point_multiple(const float *by, double scale, const double *base, double *out);
+bool ivp_try_point_multiple(const float *by, double scale, const float *base, float *out);
+#endif
+
 template <class Out, class Base, class Delta>
-inline void ivp_point_add_multiple(Out *out, const Base *base, const Delta *delta, IVP_DOUBLE factor)
+inline void ivp_point_add_multiple_model(Out *out, const Base *base, const Delta *delta,
+                                         IVP_DOUBLE factor, IVP_X87_Control control)
 {
-    IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+    IVP_X87_Arithmetic fp(control);
     const IVP_U_Float80 scale = fp.load(factor);
     for (int i = 0; i < 3; ++i)
         ivp_point_store(fp, fp.add(fp.multiply(fp.load(delta[i]), scale), fp.load(base[i])), out[i]);
+}
+
+template <class Out, class Base, class Delta>
+inline void ivp_point_add_multiple(Out *out, const Base *base, const Delta *delta, IVP_DOUBLE factor)
+{
+    const IVP_X87_Control control = IVP_X87_Control::current();
+#if IVP_POINT_MULTIPLE_LANES
+#if IVP_X87_CERTIFICATES == 2
+    Out candidate[3];
+#else
+    Out *candidate = out;
+#endif
+    if (ivp_x87_can_certify(control) && IVP_X87_Control::has_lanes() &&
+        ivp_try_point_multiple(delta, factor, base, candidate))
+    {
+#if IVP_X87_CERTIFICATES == 2
+        IVP_X87_Arithmetic fp(control);
+        for (int i = 0; i < 3; ++i)
+        {
+            Out expected;
+            ivp_point_store(fp, fp.add(fp.multiply(fp.load(delta[i]), fp.load(factor)), fp.load(base[i])), expected);
+            ivp_x87_check_store("point multiple", candidate[i], expected);
+        }
+        for (int i = 0; i < 3; ++i) out[i] = candidate[i];
+#endif
+        return;
+    }
+#endif
+    ivp_point_add_multiple_model(out, base, delta, factor, control);
 }
 #endif
 
@@ -421,6 +493,33 @@ public:
 
 } IVP_ALIGN_16;
 
+#if IVP_X87_ARITHMETIC_TRANSCENDENTAL != IVP_X87_OFF
+inline IVP_DOUBLE ivp_arc(IVP_DOUBLE x, bool cosine)
+{
+    const IVP_X87_Control control = IVP_X87_Control::current();
+#if IVP_X87_CERTIFICATES && IVP_X87_ARITHMETIC_TRANSCENDENTAL == IVP_X87_SOFT && !defined(IVP_NO_DOUBLE)
+    if (ivp_x87_can_certify(control))
+    {
+        IVP_X87_Certified fast;
+        const double result = fast.store_double(fast.arc(x, cosine));
+        if (fast.decided())
+        {
+#if IVP_X87_CERTIFICATES == 2
+            IVP_X87_Arithmetic check(control);
+            const IVP_U_Float80 input = check.load(x);
+            const double expected = check.return_double(cosine ? check.arccosine(input) : check.arcsine(input));
+            ivp_x87_check_store("inverse angle", result, expected);
+#endif
+            return result;
+        }
+    }
+#endif
+    IVP_X87_Arithmetic fp(control);
+    const IVP_U_Float80 input = fp.load(x);
+    return fp.return_double(cosine ? fp.arccosine(input) : fp.arcsine(input));
+}
+#endif
+
 class IVP_Inline_Math
 {
 public:
@@ -546,13 +645,11 @@ public:
     };
     static IVP_DOUBLE acosd(IVP_DOUBLE f)
     {
-        IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-        return fp.return_double(fp.arccosine(fp.load(f)));
+        return ivp_arc(f, true);
     };
     static IVP_DOUBLE asind(IVP_DOUBLE f)
     {
-        IVP_X87_Arithmetic fp(IVP_X87_Control::current());
-        return fp.return_double(fp.arcsine(fp.load(f)));
+        return ivp_arc(f, false);
     };
     static IVP_DOUBLE atand(IVP_DOUBLE f)
     {
@@ -566,7 +663,23 @@ public:
     };
     static IVP_DOUBLE atan2d(IVP_DOUBLE f1, IVP_DOUBLE f2)
     {
-        IVP_X87_Arithmetic fp(IVP_X87_Control::current());
+        const IVP_X87_Control control = IVP_X87_Control::current();
+#if IVP_X87_CERTIFICATES && IVP_X87_ARITHMETIC_TRANSCENDENTAL == IVP_X87_SOFT && !defined(IVP_NO_DOUBLE)
+        if (ivp_x87_can_certify(control))
+        {
+            IVP_X87_Certified fast;
+            const double result = fast.store_double(fast.arctangent(fast.load(f1), fast.load(f2)));
+            if (fast.decided())
+            {
+#if IVP_X87_CERTIFICATES == 2
+                IVP_X87_Arithmetic check(control);
+                ivp_x87_check_store("angle", result, check.return_double(check.arctangent(check.load(f1), check.load(f2))));
+#endif
+                return result;
+            }
+        }
+#endif
+        IVP_X87_Arithmetic fp(control);
         return fp.return_double(fp.arctangent(fp.load(f1), fp.load(f2)));
     };
 #else
