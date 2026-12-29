@@ -889,18 +889,13 @@ IVP_Compact_Ledge *IVP_SurfaceBuilder_Pointsoup::convert_triangle_to_compace_led
     return cl;
 }
 
-void IVP_SurfaceBuilder_Pointsoup::select_conversion_precision()
+IVP_Compact_Ledge *IVP_SurfaceBuilder_Pointsoup::convert_pointsoup_to_compact_ledge(IVP_U_Vector<IVP_U_Point> *points)
 {
 #if IVP_ENABLE_X87_EMULATION
     IVP_X87_Control control = IVP_X87_Control::current();
     control.precision = IVP_X87_Arithmetic::PRECISION_64;
     IVP_X87_Control::set(control);
 #endif
-}
-
-IVP_Compact_Ledge *IVP_SurfaceBuilder_Pointsoup::convert_pointsoup_to_compact_ledge(IVP_U_Vector<IVP_U_Point> *points)
-{
-    select_conversion_precision();
 
     IVP_Compact_Ledge *result = NULL;
     int n_points = points->len();
