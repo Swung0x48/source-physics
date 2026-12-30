@@ -28,6 +28,7 @@ enum IVP_HULL_ELEM_TYPE
  ********************************************************************************/
 class IVP_Listener_Hull
 {
+    friend class IVP_PhysicsRT_Snapshot;
 
 public:
     IVP_Listener_Hull() : minlist_index(UINT_MAX) {}

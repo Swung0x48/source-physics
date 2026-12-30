@@ -50,6 +50,7 @@ struct IVP_OV_Node_Data
 
 class IVP_OV_Node
 {
+    friend class IVP_PhysicsRT_Snapshot;
     friend class IVP_OV_Tree_Manager;
     ~IVP_OV_Node();
 
@@ -71,6 +72,7 @@ class IVP_ov_tree_hash;
  ********************************************************************************/
 class IVP_OV_Tree_Manager
 {
+    friend class IVP_PhysicsRT_Snapshot;
     friend class IVP_Ray_Solver;
     friend class IVP_Ray_Solver_Group;
     friend class IVP_Sphere_Solver;

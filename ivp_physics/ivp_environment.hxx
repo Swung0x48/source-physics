@@ -138,6 +138,7 @@ class IVP_Hull_Manager_Base;
  ********************************************************************************/
 class IVP_Environment
 {
+    friend class IVP_PhysicsRT_Snapshot;
     friend class IVP_Environment_External_Clock;
     friend class IVP_Simulation_Unit;
     friend class IVP_Friction_System;

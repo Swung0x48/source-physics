@@ -14,6 +14,7 @@
 
 class IVP_Cache_Object
 {
+    friend class IVP_PhysicsRT_Snapshot;
     friend class IVP_Real_Object;
     friend class IVP_Cache_Object_Manager;
     friend class IVP_U_Matrix_Cache;
@@ -45,6 +46,7 @@ public:
 
 class IVP_Cache_Object_Manager
 {
+    friend class IVP_PhysicsRT_Snapshot;
     int n_cache_objects;
     int reuse_loop_index;       // rotates through the array
     char *cache_objects_buffer; // IVP_Cache_Object

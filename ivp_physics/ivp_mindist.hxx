@@ -40,6 +40,7 @@ enum IVP_SYNAPSE_POLYGON_STATUS
  ********************************************************************************/
 class IVP_Synapse : public IVP_Listener_Hull
 { // sizeof() == 32
+    friend class IVP_PhysicsRT_Snapshot;
 public:
     IVP_Synapse *next, *prev;     // per object, only for exact/invalid synapses
     IVP_Real_Object *l_obj;       // back link to object
@@ -180,6 +181,7 @@ class IVP_OO_Watcher;
  ********************************************************************************/
 class IVP_Synapse_OO : public IVP_Listener_Hull
 {
+    friend class IVP_PhysicsRT_Snapshot;
     friend class IVP_OO_Watcher;
     IVP_Real_Object *object;
     IVP_OO_Watcher *watcher;
@@ -202,6 +204,7 @@ class IVP_Synapse_OO : public IVP_Listener_Hull
  ********************************************************************************/
 class IVP_OO_Watcher : public IVP_Collision, public IVP_Collision_Delegator
 {
+    friend class IVP_PhysicsRT_Snapshot;
     IVP_Synapse_OO synapses[2];
     IVP_U_FVector<IVP_Collision> mindists;
 
@@ -342,6 +345,7 @@ enum IVP_MINDIST_FUNCTION
 
 class IVP_Mindist_Base : public IVP_Collision
 {
+    friend class IVP_PhysicsRT_Snapshot;
   protected:
     IVP_COLL_TYPE coll_type : 8;
     unsigned int synapse_sort_flag : 2;
@@ -408,6 +412,7 @@ enum IVP_MINDIST_EVENT_HINT
 
 class IVP_Mindist : public IVP_Mindist_Base
 {
+    friend class IVP_PhysicsRT_Snapshot;
     friend class IVP_Mindist_Manager;
     friend class IVP_Contact_Point;
     friend class IVP_Mindist_Event_Solver;

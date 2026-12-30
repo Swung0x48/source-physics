@@ -19,6 +19,7 @@ public:
 //                             and in sim_unit_revive_for_simulation
 class IVP_Simulation_Unit
 {
+    friend class IVP_PhysicsRT_Snapshot;
     IVP_Movement_Type sim_unit_movement_type : 8;
 
 public:

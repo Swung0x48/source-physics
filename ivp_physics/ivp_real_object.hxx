@@ -81,6 +81,7 @@ public:
 
 class IVP_Hull_Manager_Base : protected IVP_Hull_Manager_Base_Gradient
 {
+    friend class IVP_PhysicsRT_Snapshot;
 protected:
     // Manages a sorted event list of synapses for one Real_Object **/
     IVP_U_Min_List sorted_synapses;
@@ -98,6 +99,7 @@ public:
  *********************************************************************/
 class IVP_Real_Object_Fast_Static : public IVP_Object
 {
+    friend class IVP_PhysicsRT_Snapshot;
 protected:
     class IVP_Controller_Phantom *controller_phantom;
     class IVP_Synapse_Real *exact_synapses;  // Linked list of all exact synapses, no sphere nor hull.
@@ -123,6 +125,7 @@ public:
 // add dynamics
 class IVP_Real_Object_Fast : public IVP_Real_Object_Fast_Static
 {
+    friend class IVP_PhysicsRT_Snapshot;
 protected:
     class IVP_Cache_Object *cache_object; // Intermediate caches
     IVP_Hull_Manager_Base hull_manager;   // Internal usage

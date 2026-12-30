@@ -117,6 +117,7 @@ public:
 
 class IVP_Synapse_Friction
 { // sizeof() == 32
+    friend class IVP_PhysicsRT_Snapshot;
 public:
     IVP_Synapse_Friction *next, *prev; // per object list
     IVP_Real_Object *l_obj;            // back link to object
@@ -157,6 +158,7 @@ public:
 // fast static area
 class IVP_Contact_Point_Fast_Static
 {
+    friend class IVP_PhysicsRT_Snapshot;
 protected:
     IVP_Contact_Point *next_dist_in_friction; // all friction springs in a friction system
     IVP_Contact_Point *prev_dist_in_friction;
@@ -179,6 +181,7 @@ enum IVP_CONTACT_POINT_BREAK_STATUS
 // add fast dynamics
 class IVP_Contact_Point_Fast : public IVP_Contact_Point_Fast_Static
 {
+    friend class IVP_PhysicsRT_Snapshot;
 protected:
 #ifdef IVP_USE_S_VALS_FOR_PRETENSION
     IVP_FLOAT s_coords[2]; //
@@ -208,6 +211,7 @@ protected:
 
 class IVP_Contact_Point : public IVP_Contact_Point_Fast
 {
+    friend class IVP_PhysicsRT_Snapshot;
     friend class IVP_Real_Object;
     friend class IVP_Core;
     friend class IVP_Friction_Solver;
@@ -288,6 +292,7 @@ public:
 // used for union find and easing of friction forces
 class IVP_Friction_Core_Pair
 {
+    friend class IVP_PhysicsRT_Snapshot;
     friend class IVP_Friction_System;
     friend class IVP_Friction_Sys_Static;
     friend class IVP_Impact_System;
@@ -368,6 +373,7 @@ public:
 
 class IVP_Friction_System : public IVP_Controller_Dependent
 {
+    friend class IVP_PhysicsRT_Snapshot;
     friend class IVP_Friction_Core_Pair;
     friend class IVP_Friction_Solver;
     friend class IVP_Friction_Hash;
