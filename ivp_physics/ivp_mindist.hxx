@@ -205,6 +205,10 @@ class IVP_Synapse_OO : public IVP_Listener_Hull
 class IVP_OO_Watcher : public IVP_Collision, public IVP_Collision_Delegator
 {
     friend class IVP_PhysicsRT_Snapshot;
+    // The snapshot accessor supplies the children in recorded order.
+    struct DeferredMindists {};
+    IVP_OO_Watcher(IVP_Collision_Delegator *del, IVP_Real_Object *obj0, IVP_Real_Object *obj1, DeferredMindists);
+
     IVP_Synapse_OO synapses[2];
     IVP_U_FVector<IVP_Collision> mindists;
 

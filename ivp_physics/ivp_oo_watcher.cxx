@@ -52,10 +52,16 @@ void IVP_OO_Watcher::hull_manager_is_going_to_be_deleted_event()
     delete this;
 }
 
-IVP_OO_Watcher::IVP_OO_Watcher(IVP_Collision_Delegator *del, IVP_Real_Object *obj0, IVP_Real_Object *obj1) : IVP_Collision(del), mindists(8)
+IVP_OO_Watcher::IVP_OO_Watcher(IVP_Collision_Delegator *del, IVP_Real_Object *obj0, IVP_Real_Object *obj1, DeferredMindists)
+    : IVP_Collision(del), mindists(8)
 {
     get_synapse(0)->init_synapse_oo(this, obj0);
     get_synapse(1)->init_synapse_oo(this, obj1);
+}
+
+IVP_OO_Watcher::IVP_OO_Watcher(IVP_Collision_Delegator *del, IVP_Real_Object *obj0, IVP_Real_Object *obj1)
+    : IVP_OO_Watcher(del, obj0, obj1, DeferredMindists{})
+{
     hull_limit_exceeded_event();
 }
 
