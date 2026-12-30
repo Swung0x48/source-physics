@@ -408,6 +408,7 @@ public:
     // A host can order opaque identities without depending on heap addresses.
     // The default preserves the original client_data pointer comparison.
     typedef IVP_BOOL (*Client_Data_Compare)(const void *, const void *);
+    bool has_client_data_compare() const { return client_data_compare != nullptr; }
     void set_client_data_compare(Client_Data_Compare compare) { client_data_compare = compare; }
     IVP_BOOL client_data_is_less(const void *a, const void *b) const
     {

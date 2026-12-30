@@ -8,6 +8,7 @@
 | Software x87 | On 64-bit builds, `IVP_X87_CERTIFICATES` speeds up motion, collision and solver math when it can establish the same stored bits or decision. Uncertain cases use emulation. The default is off. `CHECK` compares both paths. | [#7](https://github.com/doyaGu/ivp/pull/7) includes the normal fix and is under review upstream. The optimization itself should preserve results. |
 | Cached hulls | `select_conversion_precision()` lets a cache hit select the same 64-bit precision as building a hull, so later calculations round the same way. | Upstream made this internal on 2026-12-29 when it removed the hull provider from [physics_RT #4](https://github.com/doyaGu/physics_RT/pull/4). |
 | Snapshot access | The friend class `IVP_PhysicsRT_Snapshot` can restore private solver state and link watchers without creating duplicate children. Normal simulation still finds children immediately. | Restoring the solver is new functionality absent from the original game. |
+| Contact ordering | A host can check whether its identity comparator is installed before starting playback. The query leaves contact order unchanged. | Downstream diagnostic. |
 
 ## Upstream changes missing here
 
