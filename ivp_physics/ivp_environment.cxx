@@ -260,8 +260,9 @@ IVP_Environment::IVP_Environment(IVP_Environment_Manager *manager, IVP_Applicati
         this->debug_information = NULL;
     }
 
-    IVP_Mindist_Minimize_Solver::init_mms_function_table();
-    IVP_Mindist_Event_Solver::init_mim_function_table();
+    static const bool tables_filled = (IVP_Mindist_Minimize_Solver::init_mms_function_table(),
+                                       IVP_Mindist_Event_Solver::init_mim_function_table(), true);
+    (void)tables_filled;
 
     this->auth_costumer_name = p_strdup(company_name);
     this->auth_costumer_code = auth_code;
