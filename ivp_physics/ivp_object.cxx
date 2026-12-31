@@ -44,7 +44,7 @@ public:
     }
 };
 
-static IVP_Deferred_Object_Deletion_State ivp_deferred_object_deletion;
+static thread_local IVP_Deferred_Object_Deletion_State ivp_deferred_object_deletion;
 
 static IVP_BOOL ivp_defer_object_deletion(IVP_Real_Object *object, IVP_BOOL check_vicinity)
 {
