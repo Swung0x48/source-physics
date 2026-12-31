@@ -638,20 +638,44 @@ void IVP_Compact_Ledge_Solver::calc_hesse_object(const IVP_Compact_Edge *edge, c
     hesse_out_os->normize();
 }
 
-void IVP_Compact_Ledge_Solver::calc_hesse_vec_object_not_normized(const IVP_Compact_Edge *edge, const IVP_Compact_Ledge *ledge, IVP_U_Point *out_vec)
+static inline void ivp_calc_ledge_normal(IVP_Eval &fp, const IVP_Compact_Edge *edge,
+    const IVP_Compact_Ledge *ledge, IVP_Eval::Vector &normal)
 {
     const IVP_U_Float_Point *p0 = IVP_CLS.give_object_coords(edge, ledge);
     const IVP_U_Float_Point *p1 = IVP_CLS.give_object_coords(edge->get_next(), ledge);
     const IVP_U_Float_Point *p2 = IVP_CLS.give_object_coords(edge->get_prev(), ledge);
-    out_vec->inline_set_vert_to_area_defined_by_three_points(p0, p2, p1);
+
+    // Only the previous edge is stored as double before the cross product.
+    typedef IVP_Eval::Value Value;
+    const Value x = fp(p0->k[0]), y = fp(p0->k[1]), z = fp(p0->k[2]);
+    const Value ax = fp.spill_double(fp(p2->k[0]) - x);
+    const Value ay = fp.spill_double(fp(p2->k[1]) - y);
+    const Value az = fp.spill_double(fp(p2->k[2]) - z);
+    const Value bx = fp(p1->k[0]) - x;
+    const Value by = fp(p1->k[1]) - y;
+    const Value bz = fp(p1->k[2]) - z;
+
+    normal[0] = fp.store_extended(ivp_cross_component(by, bz, ay, az));
+    normal[1] = fp.store_extended(ivp_cross_component(bz, bx, az, ax));
+    normal[2] = fp.store_extended(ivp_cross_component(bx, by, ax, ay));
+}
+
+void IVP_Compact_Ledge_Solver::calc_hesse_vec_object_not_normized(const IVP_Compact_Edge *edge, const IVP_Compact_Ledge *ledge, IVP_U_Point *out_vec)
+{
+    IVP_Eval fp;
+    IVP_Eval::Vector normal;
+    ivp_calc_ledge_normal(fp, edge, ledge, normal);
+    for (int axis = 0; axis < 3; ++axis)
+        out_vec->k[axis] = fp.store_double(fp(normal[axis]));
 }
 
 void IVP_Compact_Ledge_Solver::calc_hesse_vec_object_not_normized(const IVP_Compact_Edge *edge, const IVP_Compact_Ledge *ledge, IVP_U_Float_Point *out_vec)
 {
-    const IVP_U_Float_Point *p0 = IVP_CLS.give_object_coords(edge, ledge);
-    const IVP_U_Float_Point *p1 = IVP_CLS.give_object_coords(edge->get_next(), ledge);
-    const IVP_U_Float_Point *p2 = IVP_CLS.give_object_coords(edge->get_prev(), ledge);
-    out_vec->inline_set_vert_to_area_defined_by_three_points(p0, p2, p1);
+    IVP_Eval fp;
+    IVP_Eval::Vector normal;
+    ivp_calc_ledge_normal(fp, edge, ledge, normal);
+    for (int axis = 0; axis < 3; ++axis)
+        out_vec->k[axis] = fp.store_float(fp(normal[axis]));
 }
 
 IVP_DOUBLE IVP_Compact_Ledge_Solver::quad_dist_edge_to_point_K_space(const IVP_Compact_Ledge *ledge_K, const IVP_Compact_Edge *K, const IVP_U_Point *object_pos)

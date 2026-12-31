@@ -49,6 +49,7 @@ set_target_properties(ivp_legacy_defects_test PROPERTIES
 
 foreach(defect
     time_event
+    triangle_normal
     movement_check_seed
     hull_check_budget
     car_builder
