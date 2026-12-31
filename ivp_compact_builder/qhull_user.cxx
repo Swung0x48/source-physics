@@ -122,7 +122,7 @@ int qh_new_qhull (int dim, int numpoints, coordT *points, boolT ismalloc,
 		char *qhull_cmd, FILE *outfile, FILE *errfile) {
   int exitcode, hulldim;
   boolT new_ismalloc;
-  static boolT firstcall = True;
+  static thread_local boolT firstcall = True;
   coordT *new_points;
 
   if (firstcall) {
