@@ -300,8 +300,8 @@ IVP_Mindist::IVP_Mindist(IVP_Environment *my_env, IVP_Collision_Delegator *del) 
     my_env->get_statistic_manager()->mindists_generated++;
 }
 
-IVP_Mindist *g_pCurrentMindist = NULL;
-bool g_fDeferDeleteMindist = false;
+thread_local IVP_Mindist *g_pCurrentMindist = NULL;
+thread_local bool g_fDeferDeleteMindist = false;
 
 IVP_Time_Event::~IVP_Time_Event() {}
 

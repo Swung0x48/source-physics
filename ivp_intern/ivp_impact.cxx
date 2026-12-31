@@ -36,8 +36,8 @@
 #define MINIMAL_IMPACT_VELOCITY_FIXPOINT -11.552f
 #define IMPACT_EPS 10E-5f
 
-extern IVP_Mindist *g_pCurrentMindist; // ivp_mindist.cxx
-extern bool g_fDeferDeleteMindist;
+extern thread_local IVP_Mindist *g_pCurrentMindist; // ivp_mindist.cxx
+extern thread_local bool g_fDeferDeleteMindist;
 
 // #define EASEONIMPACT //doesnt work with balls // #+# kill and remove dependent functions
 #define SYSTEM_IMPACT_ENABLED

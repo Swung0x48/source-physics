@@ -20,8 +20,8 @@
 #include <ivp_debug_manager.hxx>
 #include <ivp_anomaly_manager.hxx>
 
-extern IVP_Mindist *g_pCurrentMindist;
-extern bool g_fDeferDeleteMindist;
+extern thread_local IVP_Mindist *g_pCurrentMindist;
+extern thread_local bool g_fDeferDeleteMindist;
 
 class IVP_Deferred_Object_Deletion_Scope
 {
