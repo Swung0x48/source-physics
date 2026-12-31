@@ -2,6 +2,7 @@
 
 // IVP_EXPORT_PUBLIC
 #include <ivp_physics.hxx>
+#include <mutex>
 #if IVP_ENABLE_X87_EMULATION
 #include <ivu_x87.hxx>
 #endif
@@ -859,6 +860,8 @@ void IVP_SurfaceBuilder_Pointsoup::cleanup()
 
 IVP_Compact_Ledge *IVP_SurfaceBuilder_Pointsoup::convert_triangle_to_compace_ledge(IVP_U_Point *p0, IVP_U_Point *p1, IVP_U_Point *p2)
 {
+    static std::mutex making;
+    std::lock_guard<std::mutex> lock(making);
     if (!single_tri_ledge)
     {
         IVP_Template_Ledge_Polygon_Soup ledge_templ;
