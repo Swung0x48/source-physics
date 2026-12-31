@@ -19,6 +19,7 @@
 #include <ivu_active_value_hash.hxx>
 #include <ivu_string.hxx>
 #include <ivu_linear.hxx>
+#include <atomic>
 
 IVP_Active_Value_Hash::~IVP_Active_Value_Hash()
 {
@@ -51,7 +52,8 @@ IVP_BOOL IVP_Active_Value_Hash::compare(void *elem0, void *elem1) const
     return IVP_FALSE;
 }
 
-int IVP_U_Active_Float::change_meter = -1;
+static thread_local int change_meter = -1;
+static std::atomic<int> ivp_changes(0); // of all threads: an environment may change its thread
 
 IVP_U_Active_Value_Manager::IVP_U_Active_Value_Manager(IVP_BOOL delete_on_env_delete_in)
 {
@@ -437,7 +439,7 @@ void IVP_U_Active_Terminal_Int::update_int()
 void IVP_U_Active_Terminal_Double::set_double(IVP_DOUBLE new_value, IVP_BOOL delayed_update)
 {
     this->double_value = new_value;
-    this->change_meter++;
+    change_meter = ++ivp_changes;
     if (delayed_update && l_mod_manager)
     {
         l_mod_manager->delay_active_float(this);
@@ -459,7 +461,7 @@ int IVP_U_Active_Terminal_Double::print()
 void IVP_U_Active_Terminal_Int::set_int(int new_value, IVP_BOOL delayed_update)
 {
     this->int_value = new_value;
-    IVP_U_Active_Float::change_meter++;
+    change_meter = ++ivp_changes;
 
     if (delayed_update && l_mod_manager)
     {
@@ -508,9 +510,9 @@ IVP_U_Active_Sine::~IVP_U_Active_Sine()
 
 void IVP_U_Active_Sine::active_float_changed(IVP_U_Active_Float *)
 {
-    if (this->last_update == this->change_meter)
+    if (this->last_update == change_meter)
         return;  // already valid
-    this->last_update = this->change_meter;
+    this->last_update = change_meter;
 
     IVP_DOUBLE time = time_mod->give_double_value();
     IVP_DOUBLE new_val = IVP_Inline_Math::sind(time * frequence + time_shift) * amplitude + null_level;
@@ -917,9 +919,9 @@ IVP_U_Active_Test_Range::~IVP_U_Active_Test_Range()
 
 void IVP_U_Active_Test_Range::active_float_changed(IVP_U_Active_Float *)
 {
-    if (last_update == IVP_U_Active_Float::change_meter)
+    if (last_update == change_meter)
         return;  // already valid
-    last_update = IVP_U_Active_Float::change_meter;
+    last_update = change_meter;
 
     IVP_DOUBLE cmp_val = mod_test->give_double_value();
     IVP_DOUBLE low_val = mod_low_val->give_double_value();
@@ -973,9 +975,9 @@ IVP_U_Active_Switch::~IVP_U_Active_Switch()
 
 void IVP_U_Active_Switch::active_float_changed(IVP_U_Active_Float *)
 {
-    if (last_update == IVP_U_Active_Float::change_meter)
+    if (last_update == change_meter)
         return;  // already valid
-    last_update = IVP_U_Active_Float::change_meter;
+    last_update = change_meter;
 
     IVP_DOUBLE new_val;
     IVP_DOUBLE cond_val = mod_cond->give_int_value();

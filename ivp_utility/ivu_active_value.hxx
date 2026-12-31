@@ -180,7 +180,6 @@ public:
     IVP_U_Active_Float(const char *name);
     virtual ~IVP_U_Active_Float();
 
-    static int change_meter;
 
     IVP_DOUBLE give_double_value() { return double_value; }
     IVP_FLOAT get_float_value() { return (IVP_FLOAT)double_value; }
