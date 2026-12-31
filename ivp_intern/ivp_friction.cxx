@@ -48,7 +48,6 @@ void IVP_Synapse_Friction::remove_friction_synapse_from_object()
 	}
 }
 
-int IVP_Friction_System::friction_global_counter = 0;
 
 void IVP_Synapse_Friction::init_synapse_friction(IVP_Contact_Point *friction,
 												 IVP_Real_Object *object,

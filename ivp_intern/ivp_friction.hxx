@@ -470,7 +470,6 @@ public:
     IVP_DOUBLE sum_energy_destroyed;
     void test_hole_fr_system_data();
     void print_all_dists();
-    static int friction_global_counter;
     IVP_DOUBLE kinetic_energy_of_hole_frs();
     void debug_fs_out_ascii();
     void ivp_debug_fs_pointers();

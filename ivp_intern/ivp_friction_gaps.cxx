@@ -1436,14 +1436,8 @@ void IVP_Friction_System::do_friction_system(const IVP_Event_Sim *es_in)
     IVP_U_Memory *my_mem = l_environment->short_term_mem;
     my_mem->start_memory_transaction();
 
-    friction_global_counter++;
     IVP_IF(l_environment->debug_information->debug_friction)
     {
-        printf("doing_friction_nr %d\n", friction_global_counter);
-        if (friction_global_counter == 14)
-        {
-            printf("losgehts\n");
-        }
         printf("friction_system_simulating %d distances\n", this->friction_dist_number);
     }
 
