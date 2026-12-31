@@ -30,6 +30,7 @@
 #include <ivu_memory.hxx>
 #include <ivu_evaluation.hxx>
 #include <ivu_active_value.hxx>
+#include <mutex>
 #include <ivp_templates.hxx>
 
 #include <ivp_material.hxx>
@@ -73,6 +74,8 @@ void IVP_Freeze_Manager::init_freeze_manager()
 {
     freeze_check_dtime = 0.3f;
 }
+
+static std::mutex environments_mutex; // environments of several threads come and go
 
 IVP_Environment::IVP_Environment(IVP_Environment_Manager *manager, IVP_Application_Environment *appl_env,
                                  const char *company_name, unsigned int auth_code)
@@ -177,6 +180,7 @@ IVP_Environment::IVP_Environment(IVP_Environment_Manager *manager, IVP_Applicati
         IVP_U_Point temp_grav(0.0f, 9.83f, 0.0f);
         set_gravity(&temp_grav);
         standard_gravity_controller->grav_vec.set(&temp_grav);
+        std::lock_guard<std::mutex> lock(environments_mutex);
         manager->environments.add(this);
     }
 
@@ -377,6 +381,7 @@ IVP_Environment::~IVP_Environment()
     P_DELETE(cache_object_manager);
     P_FREE(auth_costumer_name);
 
+    std::lock_guard<std::mutex> lock(environments_mutex);
     environment_manager->environments.remove(this);
     this->delete_draw_vector_debug();
 }
