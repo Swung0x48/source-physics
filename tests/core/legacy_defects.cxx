@@ -7,6 +7,7 @@
 #include <ivp_mindist_minimize.hxx>
 #include <ivp_ball.hxx>
 #include <ivp_clustering_longrange.hxx>
+#include <ivp_compact_ledge_solver.hxx>
 #include <ivp_compact_surface.hxx>
 #include <ivp_constraint_car.hxx>
 #include <ivp_environment.hxx>
@@ -26,7 +27,6 @@
 #include <ivp_surman_polygon.hxx>
 #include <ivp_surbuild_ledge_soup.hxx>
 #include <ivp_surbuild_pointsoup.hxx>
-#include <ivp_compact_ledge_solver.hxx>
 #include <ivp_templates.hxx>
 #include <ivp_time.hxx>
 #include <ivu_memory.hxx>
@@ -1243,39 +1243,76 @@ static int test_unordered_compares()
     return 0;
 }
 
-static int test_triangle_normal()
+static int check_triangle_normal(IVP_Compact_Ledge *ledge, unsigned bits)
 {
-#if IVP_ENABLE_X87_EMULATION && !defined(IVP_NO_DOUBLE)
-    IVP_U_Point vertices[3];
-    vertices[0].set(0, 0, 0);
-    vertices[1].set(1, 0, 0);
-    vertices[2].set(0, 1, 0);
-    IVP_U_Vector<IVP_U_Point> points;
-    for (int i = 0; i < 3; ++i) points.add(&vertices[i]);
-    IVP_Compact_Ledge *ledge = IVP_SurfaceBuilder_Pointsoup::convert_pointsoup_to_compact_ledge(&points);
-    CHECK(ledge);
     const IVP_Compact_Edge *edge = ledge->get_first_triangle()->get_first_edge();
     IVP_Compact_Poly_Point *array = ledge->get_point_array();
-    const float tiny = 1.0f / (1u << 27) / (1u << 28);
-    array[edge->get_start_point_index()].set(tiny, 0, 0);
-    array[edge->get_next()->get_start_point_index()].set(1, 1, 0);
-    array[edge->get_prev()->get_start_point_index()].set(1, 1, 1);
+    IVP_Compact_Poly_Point &p0 = array[edge->get_start_point_index()];
+    IVP_Compact_Poly_Point &p1 = array[edge->get_next()->get_start_point_index()];
+    IVP_Compact_Poly_Point &p2 = array[edge->get_prev()->get_start_point_index()];
+    IVP_U_Point normal;
+    IVP_U_Float_Point normal_float;
 
-    // 1 - 2^-55 rounds to one only on the edge spilled to double.
-    IVP_U_Point result;
+    // Twice the signed area, including reversed winding and collinear points.
+    p0.set(0, 0, 0);
+    p1.set(2, 0, 0);
+    for (int y = -3; y <= 3; y += 3)
     {
-        IVP_FPU_Precision_Scope precision(64);
-        IVP_Compact_Ledge_Solver::calc_hesse_vec_object_not_normized(edge, ledge, &result);
-        CHECK(result.k[0] == 1 && result.k[1] == -1 && result.k[2] == -tiny);
+        p2.set(1, y, 0);
+        IVP_CLS.calc_hesse_vec_object_not_normized(edge, ledge, &normal);
+        IVP_CLS.calc_hesse_vec_object_not_normized(edge, ledge, &normal_float);
+        CHECK(normal.k[0] == 0 && normal.k[1] == 0 && normal.k[2] == 2 * y);
+        CHECK(normal_float.k[0] == 0 && normal_float.k[1] == 0 && normal_float.k[2] == 2 * y);
     }
+
+    // Only the previous edge loses 2^-55 at 64-bit precision.
+    const float tiny = 1.0f / (1u << 27) / (1u << 28);
+    const float residual = bits == 64 ? -tiny : 0.0f;
+    for (int x = 0; x < 3; ++x)
     {
-        IVP_FPU_Precision_Scope precision(53);
-        IVP_Compact_Ledge_Solver::calc_hesse_vec_object_not_normized(edge, ledge, &result);
-        CHECK(result.k[2] == 0);
+        const int y = (x + 1) % 3;
+        const int z = (x + 2) % 3;
+        p0.set(0, 0, 0);
+        p0.k[x] = tiny;
+        p1.set(1, 1, 1);
+        p1.k[z] = 0;
+        p2.set(1, 1, 1);
+        IVP_CLS.calc_hesse_vec_object_not_normized(edge, ledge, &normal);
+        IVP_CLS.calc_hesse_vec_object_not_normized(edge, ledge, &normal_float);
+        CHECK(normal.k[x] == 1 && normal.k[y] == -1 && normal.k[z] == residual);
+        CHECK(normal_float.k[x] == 1 && normal_float.k[y] == -1 && normal_float.k[z] == residual);
     }
-    ivp_free_aligned(ledge);
-#endif
+
+    // At PC64, 1 + 2^-24 + 2^-55 rounds up in float but to the midpoint in double.
+    const float half_ulp = 1.0f / (1u << 24);
+    p0.set(0, -tiny, 0);
+    p1.set(half_ulp, 1, 0);
+    p2.set(-1, 1, 0);
+    IVP_CLS.calc_hesse_vec_object_not_normized(edge, ledge, &normal);
+    IVP_CLS.calc_hesse_vec_object_not_normized(edge, ledge, &normal_float);
+    CHECK(normal.k[2] == (bits == 24 ? 1.0 : 1.0 + half_ulp));
+    CHECK(normal_float.k[2] == (bits == 64 ? 1.0f + 2 * half_ulp : 1.0f));
     return 0;
+}
+
+static int test_triangle_normal()
+{
+    IVP_U_Point a(0, 0, 0), b(1, 0, 0), c(0, 1, 0);
+    IVP_Compact_Ledge *ledge = IVP_SurfaceBuilder_Pointsoup::convert_triangle_to_compace_ledge(&a, &b, &c);
+    CHECK(ledge);
+    int result = 0;
+#if IVP_ENABLE_X87_EMULATION && !defined(IVP_NO_DOUBLE)
+    const unsigned bits[] = {24, 53, 64};
+    for (int i = 0; i < 3; ++i)
+    {
+        IVP_FPU_Precision_Scope precision(bits[i]);
+        result |= check_triangle_normal(ledge, bits[i]);
+    }
+#else
+    result = check_triangle_normal(ledge, sizeof(IVP_DOUBLE) == sizeof(float) ? 24 : 53);
+#endif
+    ivp_free_aligned(ledge);
+    return result;
 }
 
 int main(int argc, char **argv)
