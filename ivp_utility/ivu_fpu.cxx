@@ -2,12 +2,13 @@
 #include <ivu_x87_config.hxx>
 
 #include <assert.h>
+#include <atomic>
 
 #if (IVP_ENABLE_X87_EMULATION || IVP_X87_ARITHMETIC_TRANSCENDENTAL != IVP_X87_OFF)
 #include <ivu_x87.hxx>
 
-static IVP_Control_Word_Reader ivp_read_host_control = 0;
-static IVP_Control_Word_Writer ivp_write_host_control = 0;
+static std::atomic<IVP_Control_Word_Reader> ivp_read_host_control(0);
+static std::atomic<IVP_Control_Word_Writer> ivp_write_host_control(0);
 #if !defined(__i386__) && !(defined(_MSC_VER) && defined(_M_IX86))
 static thread_local unsigned short ivp_control_word = 0x037f;
 #endif
@@ -33,7 +34,7 @@ unsigned short ivp_get_fpu_control_word()
 {
 #if (IVP_ENABLE_X87_EMULATION || IVP_X87_ARITHMETIC_TRANSCENDENTAL != IVP_X87_OFF)
     if (ivp_read_host_control)
-        return ivp_read_host_control();
+        return ivp_read_host_control.load()();
 #endif
 #if defined(__i386__)
     unsigned short control_word;
@@ -74,7 +75,7 @@ void ivp_set_fpu_control_word(unsigned short control_word)
 #if (IVP_ENABLE_X87_EMULATION || IVP_X87_ARITHMETIC_TRANSCENDENTAL != IVP_X87_OFF)
     if (ivp_write_host_control)
     {
-        ivp_write_host_control(control_word);
+        ivp_write_host_control.load()(control_word);
         return;
     }
 #endif
