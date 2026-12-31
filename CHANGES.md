@@ -9,6 +9,7 @@
 | Cached hulls | `select_conversion_precision()` lets a cache hit select the same 64-bit precision as building a hull, so later calculations round the same way. | Upstream made this internal on 2026-12-29 when it removed the hull provider from [physics_RT #4](https://github.com/doyaGu/physics_RT/pull/4). |
 | Snapshot access | The friend class `IVP_PhysicsRT_Snapshot` can restore private solver state and link watchers without creating duplicate children. Normal simulation still finds children immediately. | Restoring the solver is new functionality absent from the original game. |
 | Contact ordering | A host can check whether its identity comparator is installed before starting playback. The query leaves contact order unchanged. | Downstream diagnostic. |
+| Several environments | Environments can be simulated on threads of their own, and may change threads between steps. The running impact, the objects waiting for deletion, the change counter and the bundled Qhull's state are kept per thread, and the list of environments is guarded. An environment alone gives the same results. | Kept here for reCK2. |
 
 ## Upstream changes missing here
 
