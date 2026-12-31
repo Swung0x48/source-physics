@@ -15,7 +15,8 @@
 
 class IVP_Environment;
 
-#define IVP_ENABLE_PERFORMANCE_COUNTER
+// With IVP_ENABLE_PERFORMANCE_COUNTER defined by the build, the environment times the parts of every PSI. Each reads the
+// clock.
 
 enum IVP_PERFORMANCE_ELEMENT
 {
