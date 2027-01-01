@@ -999,10 +999,10 @@ void IVP_Impact_Solver_Long_Term::do_impact_of_two_objects(IVP_Mindist *mindist,
 		speed_for_callback.mult(-1.0f); // IVP_Impact_Solver_Long_Term changes order when core1 is unmovable @@CB fptodp
 	}
 
-	//	if((having_new_dist==IVP_FALSE)||1)
-	{
-		IVP_Impact_System imp_sys;
-		imp_sys.init_and_solve_impact_system(mindist, affected_friction_system, pair, my_fr_dist);
+    //  if((having_new_dist==IVP_FALSE)||1)
+    {
+        IVP_Impact_System imp_sys;
+        imp_sys.init_and_solve_impact_system(mindist, affected_friction_system, pair, my_fr_dist);
 	}
 
 	// copy changed values
@@ -1377,25 +1377,25 @@ void IVP_Impact_System::init_and_solve_impact_system(IVP_Mindist *start_mindist,
 
 	int impact_sys_counter = 0;
 	while (test_loop_all_pairs() == IVP_TRUE)
-	{
-		impact_sys_counter++;
-		sum_of_pushes++;
-		// As the 2002 physics_RT.dll (RVA 0x243FD-0x2442B): the system stops after push 5001 and deletes the mindist whose
-		// impact started it. The last push decides which way a ball wedged between two rails leaves them.
-		if (sum_of_pushes > MAXIMUM_SYSTEM_PUSH_NUMBER)
-		{
-			IVP_IF(1)
-			{
-				printf("system_push_number exceeded\n");
-			}
-			if (start_mindist == g_pCurrentMindist)
-			{
-				// IVP_Mindist::do_impact restores its caller's values and must not delete the mindist again.
-				g_pCurrentMindist = NULL;
-				g_fDeferDeleteMindist = false;
-			}
-			P_DELETE(start_mindist);
-			break;
+    {
+        impact_sys_counter++;
+        sum_of_pushes++;
+        // As the 2002 physics_RT.dll (RVA 0x243FD-0x2442B): the system stops after push 5001 and deletes the mindist whose
+        // impact started it. The last push decides which way a ball wedged between two rails leaves them.
+        if (sum_of_pushes > MAXIMUM_SYSTEM_PUSH_NUMBER)
+        {
+            IVP_IF(1)
+            {
+                printf("system_push_number exceeded\n");
+            }
+            if (start_mindist == g_pCurrentMindist)
+            {
+                // IVP_Mindist::do_impact restores its caller's values and must not delete the mindist again.
+                g_pCurrentMindist = NULL;
+                g_fDeferDeleteMindist = false;
+            }
+            P_DELETE(start_mindist);
+            break;
 			// put some mindists into hull!
 		}
 	}
