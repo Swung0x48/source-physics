@@ -480,6 +480,7 @@ public:
  ********************************************************************************/
 class IVP_Actuator_Check_Dist
 {
+    IVP_POOLED
     IVP_Anchor_Check_Dist anchors[2]; // the two anchors
     IVP_FLOAT range;
 

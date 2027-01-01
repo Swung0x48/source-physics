@@ -10,6 +10,7 @@
 
 class IVP_ov_tree_hash : protected IVP_VHash
 {
+    IVP_POOLED
   protected:
     IVP_BOOL compare(void *elem0, void *elem1) const;
     int node_to_index(IVP_OV_Node *node);

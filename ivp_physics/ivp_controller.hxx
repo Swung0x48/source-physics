@@ -69,6 +69,7 @@ public:
  ********************************************************************************/
 class IVP_Controller
 {
+    IVP_POOLED
 public:
     /********************************************************************************
      *	Name:	  	core_is_going_to_be_deleted_event
@@ -150,6 +151,7 @@ public:
  ********************************************************************************/
 class IVP_Controller_Manager
 {
+    IVP_POOLED
 public:
     IVP_Environment *l_environment;
 

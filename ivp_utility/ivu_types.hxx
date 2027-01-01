@@ -333,6 +333,17 @@ void *IVP_CDECL p_realloc(void *memblock, size_t size);
 void *IVP_CDECL p_malloc(size_t size);
 void IVP_CDECL p_free(void *data);
 
+// The first line of a class whose objects are of one world: new takes them from that world's region (ivu_region.hxx),
+// for all classes derived from it too.
+#define IVP_POOLED                                                      \
+  public:                                                               \
+    static void *operator new(size_t size) { return p_malloc(size); }   \
+    static void *operator new[](size_t size) { return p_malloc(size); } \
+    static void operator delete(void *data) { p_free(data); }           \
+    static void operator delete[](void *data) { p_free(data); }         \
+                                                                        \
+  private:
+
 void *IVP_CDECL ivp_malloc_aligned(size_t size, unsigned short alignment);
 void *IVP_CDECL ivp_calloc_aligned(size_t size, unsigned short alignment);
 

@@ -13,6 +13,7 @@ extern char **environ;
 #endif
 
 #include "ref_runner.hxx"
+#include <ivu_region.hxx>
 
 namespace {
 
@@ -234,6 +235,8 @@ int run_c17_test_scenarios(const char *argv0, const ref_runner::RunnerConfig &cf
 } // namespace
 
 int main(int argc, char **argv) {
+    IVP_Region region;
+    IVP_Region_Scope scope(&region);
     std::setlocale(LC_NUMERIC, "C");
 
     for (int i = 1; i < argc; ++i) {

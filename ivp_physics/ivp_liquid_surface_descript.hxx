@@ -11,6 +11,7 @@ class IVP_Core;
 
 class IVP_Liquid_Surface_Descriptor
 {
+    IVP_POOLED
 public:
     virtual void calc_liquid_surface(IVP_Environment *environment,
                                      IVP_Core *core,

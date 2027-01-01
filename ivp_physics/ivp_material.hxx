@@ -38,6 +38,7 @@ enum P_MATERIAL_TYPE
  ********************************************************************************/
 class IVP_Material
 {
+    IVP_POOLED
     // base class that may be implemented in different ways (e.g. IVP_Material_Simple);
 public:
     P_MATERIAL_TYPE material_type;                                // indicates way of implementation
@@ -102,6 +103,7 @@ public:
  ********************************************************************************/
 class IVP_Material_Manager
 {
+    IVP_POOLED
     IVP_BOOL delete_on_env_delete; // see deconstructor
 public:
     virtual IVP_Material *get_material_by_index(const IVP_U_Point *world_position, int index); // returns the material, if material index in compact_triangle != 0

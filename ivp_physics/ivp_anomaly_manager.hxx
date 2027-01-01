@@ -16,6 +16,7 @@ class IVP_X87_Arithmetic;
  ********************************************************************************/
 class IVP_Anomaly_Limits
 {
+    IVP_POOLED
     IVP_BOOL delete_this_if_env_is_deleted;
 
 public:
@@ -48,6 +49,7 @@ public:
  ********************************************************************************/
 class IVP_Anomaly_Manager
 {
+    IVP_POOLED
     IVP_BOOL delete_this_if_env_is_deleted;
 
 public:

@@ -9,6 +9,7 @@
 
 class IVP_Collision_Callback_Table
 {
+    IVP_POOLED
 public:
     IVP_Real_Object *real_object;
     IVP_U_Vector<IVP_Listener_Collision> listeners;
@@ -19,6 +20,7 @@ public:
 
 class IVP_Collision_Callback_Table_Hash : protected IVP_VHash
 {
+    IVP_POOLED
 protected:
     IVP_BOOL compare(void *elem0, void *elem1) const;
     int object_to_index(IVP_Real_Object *real_object);

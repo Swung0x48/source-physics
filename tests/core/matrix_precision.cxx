@@ -9,6 +9,7 @@
 #include <ivu_x87_vectors.hxx>
 #endif
 #include <ivu_matrix_macros.hxx>
+#include <ivu_region.hxx>
 #include <float.h>
 #include <stdio.h>
 
@@ -162,6 +163,8 @@ static int check_float_bounds()
 
 int main()
 {
+    IVP_Region region;
+    IVP_Region_Scope scope(&region);
 #if IVP_X87_CERTIFICATES
     CHECK(check_float_bounds() == 0);
 #endif

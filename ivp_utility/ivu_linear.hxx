@@ -810,6 +810,7 @@ typedef IVP_U_Float_Hesse IVP_U_Float_Point4;
  ********************************************************************************/
 class IVP_U_Matrix3
 {
+    IVP_POOLED
 protected:
     IVP_U_Point rows[3]; // use get_elem and set_elem to access elements
 public:
@@ -1012,6 +1013,7 @@ public:
  ********************************************************************************/
 class IVP_U_Quat
 {
+    IVP_POOLED
 public:
     IVP_DOUBLE x, y, z, w;
 

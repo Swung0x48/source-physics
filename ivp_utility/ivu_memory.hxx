@@ -21,6 +21,7 @@ struct p_Memory_Elem
 
 class IVP_U_Memory
 {
+    IVP_POOLED
 #ifdef MEMTEST
     IVP_U_Vector<char> mem_vector;
 #else

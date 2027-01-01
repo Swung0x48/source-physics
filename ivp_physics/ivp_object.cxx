@@ -6,6 +6,7 @@
 #endif
 
 #include <ivp_physics.hxx>
+#include <ivu_region.hxx>
 #include <string.h>
 
 #include <ivu_matrix_macros.hxx>
@@ -64,6 +65,7 @@ static IVP_BOOL ivp_defer_object_deletion(IVP_Real_Object *object, IVP_BOOL chec
     {
         object->flags.object_deletion_deferred = 1;
         object->flags.check_vicinity_on_deferred_deletion = check_vicinity;
+        IVP_Region_Scope outside(NULL); // the list belongs to the thread
         ivp_deferred_object_deletion.objects.add(object);
     }
     else if (check_vicinity)

@@ -17,6 +17,7 @@ class IVP_Event_Object;
 
 class IVP_Cluster_Manager
 {
+    IVP_POOLED
     IVP_Cluster *root_cluster;
     IVP_Environment *environment;
 

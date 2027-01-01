@@ -10,6 +10,7 @@
 | Contact ordering | A host can check whether its identity comparator is installed before starting playback. The query leaves contact order unchanged. | Downstream diagnostic. |
 | Performance counter | The timers around the parts of a step are compiled in only when the build defines `IVP_ENABLE_PERFORMANCE_COUNTER`. They read the clock several times a step, and nothing read them. Results do not change. | Local change. |
 | Several environments | Environments can be simulated on threads of their own, and may change threads between steps. The running impact, the objects waiting for deletion, the change counter and the bundled Qhull's state are kept per thread, and the list of environments is guarded. An environment alone gives the same results. | Kept here for reCK2. |
+| Memory of a world | `IVP_Region` holds all memory of one environment in chunks that never move. A host copies its bytes out and back to restore the solver, with no contact or pair rebuilt. `p_malloc` and the classes with the line `IVP_POOLED` take from the region that an `IVP_Region_Scope` names for the thread, and a block knows its own region when it is freed. **Every caller must open a scope**: an allocation without one ends the program. Blocks carry 8 bytes more. Results do not change. | Restoring the solver is new functionality absent from the original game. |
 
 ## Upstream changes missing here
 

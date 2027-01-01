@@ -35,6 +35,7 @@ class IVP_Environment;
  ********************************************************************************/
 class IVP_U_Active_Value_Manager
 {
+    IVP_POOLED
 private:
     IVP_BOOL delete_on_env_delete; // see deconstructor
 
@@ -134,6 +135,7 @@ public:
 ///////////////
 class IVP_U_Active_Value
 {
+    IVP_POOLED
 private:
     friend class IVP_U_Active_Value_Manager;
     char *name;

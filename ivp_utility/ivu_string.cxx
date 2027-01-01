@@ -1,6 +1,7 @@
 // Copyright (C) Ipion Software GmbH 1999-2000. All rights reserved.
 
 #include <ivu_string.hxx>
+#include <ivu_region.hxx>
 
 #include <stdarg.h>
 #include <stdlib.h>
@@ -399,6 +400,7 @@ IVP_ERROR_STRING p_export_error(const char *templat, ...)
     va_end(parg);
 
     P_FREE(p_error_buffer);
+    IVP_Region_Scope outside(NULL); // the text belongs to the process
     p_error_buffer = p_strdup(buffer);
     return p_error_buffer;
 }

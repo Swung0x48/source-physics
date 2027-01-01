@@ -7,6 +7,7 @@
 #ifndef IVE_SAMPLE_APP_HXX
 #define IVE_SAMPLE_APP_HXX
 
+#include <ivu_region.hxx>
 #include "ive_sample_common.hxx"
 #include "ive_sample_interaction.hxx"
 #include "ive_gizmo.hxx"
@@ -41,6 +42,8 @@ struct SavedObjectState {
 
 struct SampleApp {
     explicit SampleApp(const SampleAppConfig &cfg);
+    IVP_Region            memory;  // the world's, for as long as the app lives
+    IVP_Region_Scope      memory_scope;
     ivp_renderer_t       *renderer;
     ivp_camera_t          cam;
     ivp_camera_t          initial_cam;

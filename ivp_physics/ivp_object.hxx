@@ -40,6 +40,7 @@ class IVP_Cluster;
  ************************************************************************************************/
 class IVP_Object
 {
+    IVP_POOLED
     friend class IVP_Cluster;
     friend class IVP_Cluster_Manager;
     friend class IVP_Real_Object;

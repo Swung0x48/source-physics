@@ -205,6 +205,7 @@ public:
 
 class IVP_Core : public IVP_Core_Fast
 {
+    IVP_POOLED
     friend class IVP_Environment;
 
 protected:

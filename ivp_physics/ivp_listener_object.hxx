@@ -17,6 +17,7 @@ public:
 
 class IVP_Listener_Object
 {
+    IVP_POOLED
 public:
     virtual void event_object_deleted(IVP_Event_Object *) = 0;
     virtual void event_object_created(IVP_Event_Object *) = 0;

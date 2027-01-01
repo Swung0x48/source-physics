@@ -31,6 +31,7 @@ class IVP_U_Min_List_Element
 
 class IVP_U_Min_List
 {
+    IVP_POOLED
     friend class IVP_PhysicsRT_Snapshot;
     friend class IVP_U_Min_List_Enumerator;
     unsigned short malloced_size;

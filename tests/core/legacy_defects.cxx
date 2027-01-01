@@ -35,6 +35,7 @@
 #include <ivp_time.hxx>
 #include <ivu_memory.hxx>
 #include <ivu_fpu.hxx>
+#include <ivu_region.hxx>
 
 #include <cmath>
 #include <cstdio>
@@ -1607,6 +1608,8 @@ static int test_triangle_normal()
 
 int main(int argc, char **argv)
 {
+    IVP_Region region;
+    IVP_Region_Scope scope(&region);
     if (argc != 2)
     {
         std::fprintf(stderr, "usage: %s <defect>\n", argv[0]);

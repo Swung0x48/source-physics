@@ -5,6 +5,7 @@
 #include <ivu_x87_config.hxx>
 #if IVP_ENABLE_X87_EMULATION || IVP_X87_ARITHMETIC_TRANSCENDENTAL != IVP_X87_OFF
 #include <ivu_x87.hxx>
+#include <ivu_region.hxx>
 #endif
 
 #include <stdio.h>
@@ -70,6 +71,8 @@ public:
 
 int main()
 {
+    IVP_Region region;
+    IVP_Region_Scope scope(&region);
 #if defined(_MSC_VER)
     const _invalid_parameter_handler previous_handler =
         _set_thread_local_invalid_parameter_handler(invalid_parameter);

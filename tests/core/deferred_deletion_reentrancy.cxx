@@ -4,6 +4,7 @@
 #include <ivp_material.hxx>
 #include <ivp_real_object.hxx>
 #include <ivp_templates.hxx>
+#include <ivu_region.hxx>
 
 #include <cstdio>
 
@@ -61,6 +62,8 @@ static IVP_Ball *make_ball(IVP_Environment *environment,
 
 int main()
 {
+    IVP_Region region;
+    IVP_Region_Scope scope(&region);
     IVP_Application_Environment application_environment;
     IVP_Environment *environment =
         IVP_Environment_Manager::get_environment_manager()->create_environment(

@@ -5,6 +5,7 @@
 #endif
 
 #include <ivp_physics.hxx>
+#include <ivu_region.hxx>
 
 #if defined(WIN32) || defined(PSXII)
 // #	include <sys\types.h>
@@ -181,6 +182,7 @@ IVP_Environment::IVP_Environment(IVP_Environment_Manager *manager, IVP_Applicati
         set_gravity(&temp_grav);
         standard_gravity_controller->grav_vec.set(&temp_grav);
         std::lock_guard<std::mutex> lock(environments_mutex);
+        IVP_Region_Scope outside(NULL); // the list belongs to the process
         manager->environments.add(this);
     }
 
@@ -382,6 +384,7 @@ IVP_Environment::~IVP_Environment()
     P_FREE(auth_costumer_name);
 
     std::lock_guard<std::mutex> lock(environments_mutex);
+    IVP_Region_Scope outside(NULL); // the list belongs to the process
     environment_manager->environments.remove(this);
     this->delete_draw_vector_debug();
 }

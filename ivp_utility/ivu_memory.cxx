@@ -1,6 +1,7 @@
 // Copyright (C) Ipion Software GmbH 1999-2000. All rights reserved.
 
 #include <ivu_memory.hxx>
+#include <ivu_region.hxx>
 
 #if !defined(__MWERKS__) || !defined(__POWERPC__)
 #if defined(__APPLE__)
@@ -90,13 +91,25 @@ void ivp_byte_swap2(ushort &twobytes)
 #endif
 }
 
+// Every block has an IVP_Region::Block before it, so that p_free knows whose it is. What belongs to no world is from
+// malloc, and keeps its alignment: the header takes a whole unit.
+static void *ivp_malloc_outside(void *old, size_t size)
+{
+    if (size > (size_t)-1 - IVP_Region::ALIGNMENT)
+        return NULL;
+    char *all = (char *)realloc(old ? (char *)old - IVP_Region::ALIGNMENT : NULL, size + IVP_Region::ALIGNMENT);
+    if (!all)
+        return NULL;
+    void *data = all + IVP_Region::ALIGNMENT;
+    ((IVP_Region::Block *)data)[-1].in_use = 1;
+    ((IVP_Region::Block *)data)[-1].offset = 0;
+    return data;
+}
+
 void *p_malloc(size_t size)
 {
-#ifndef GEKKO
-    return malloc(size);
-#else
-    return (void *)(new char[size]);
-#endif
+    IVP_Region *region = IVP_Region_Scope::current();
+    return region ? region->allocate(size) : ivp_malloc_outside(NULL, size);
 }
 
 char *p_calloc(size_t nelem, size_t size)
@@ -104,35 +117,31 @@ char *p_calloc(size_t nelem, size_t size)
     if (nelem != 0 && size > (size_t)-1 / nelem)
         return NULL;
     size_t s = nelem * size;
-
-#ifndef GEKKO
-    char *sp = (char *)malloc(s);
-#else
-    char *sp = new char[s];
-#endif
-
+    char *sp = (char *)p_malloc(s);
     if (sp)
         memset(sp, 0, s);
     return sp;
 }
 
+// A block stays in the region it came from, whatever the thread works for.
 void *p_realloc(void *memblock, size_t size)
 {
-#ifndef GEKKO
-    return realloc(memblock, size);
-#else
-    IVP_ASSERT(0);
-    return 0;
-#endif
+    if (!memblock)
+        return p_malloc(size);
+    IVP_Region *region = IVP_Region::of(memblock);
+    if (!region)
+        return ivp_malloc_outside(memblock, size);
+    const size_t had = IVP_Region::size_of(memblock);
+    void *data = region->allocate(size);
+    memcpy(data, memblock, had < size ? had : size);
+    IVP_Region::release(memblock);
+    return data;
 }
 
 void p_free(void *data)
 {
-#ifndef GEKKO
-    free(data);
-#else
-    delete[] (char *)data;
-#endif
+    if (data && !IVP_Region::release(data))
+        free((char *)data - IVP_Region::ALIGNMENT);
 }
 
 #define IVP_MEMORY_MAGIC 0x65981234U
@@ -265,6 +274,8 @@ char *IVP_U_Memory::neuer_sp_block(size_t groesse)
     groesse &= IVU_MEM_MASK;
     if (groesse > ng)
         ng = groesse;
+    // Of no world: nothing in these blocks outlives a step, and the first one stays until the end.
+    IVP_Region_Scope outside(NULL);
     struct p_Memory_Elem *memelem =
         (struct p_Memory_Elem *)p_malloc(sizeof(p_Memory_Elem) + ng + IVU_MEM_ALIGN);
     if (!memelem)

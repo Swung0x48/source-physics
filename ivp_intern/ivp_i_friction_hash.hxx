@@ -7,6 +7,7 @@
 
 class IVP_Friction_Hash : protected IVP_VHash_Store
 {
+    IVP_POOLED
     friend class IVP_Core;
 
 protected:

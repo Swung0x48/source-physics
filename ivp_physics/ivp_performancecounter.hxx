@@ -46,6 +46,7 @@ enum IVP_PERFORMANCE_ELEMENT
 
 class IVP_PerformanceCounter
 {
+    IVP_POOLED
 public:
     virtual void start_pcount() = 0;
     virtual void pcount(IVP_PERFORMANCE_ELEMENT) = 0;

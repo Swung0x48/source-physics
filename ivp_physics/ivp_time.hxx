@@ -39,6 +39,7 @@ class IVP_Time_Manager;
 
 class IVP_Event_Manager
 {
+    IVP_POOLED
   public:
     int mode;
     virtual void simulate_time_events(IVP_Time_Manager *tman, IVP_Environment *env, IVP_Time until) = 0;
@@ -63,6 +64,7 @@ class IVP_Event_Manager_D : public IVP_Event_Manager
 
 class IVP_Time_Manager
 {
+    IVP_POOLED
   private:
     int n_events;                                   // num of events currently managed
     IVP_Time_Event *get_next_event();               // and remove event afterwards

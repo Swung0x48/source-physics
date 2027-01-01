@@ -46,6 +46,7 @@ public:
 
 class IVP_Cache_Object_Manager
 {
+    IVP_POOLED
     friend class IVP_PhysicsRT_Snapshot;
     int n_cache_objects;
     int reuse_loop_index;       // rotates through the array

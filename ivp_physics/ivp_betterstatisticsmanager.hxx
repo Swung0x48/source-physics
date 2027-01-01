@@ -124,6 +124,7 @@ public:
 
 class IVP_BetterStatisticsmanager
 {
+    IVP_POOLED
 private:
     // global data
     IVP_BOOL enabled;

@@ -178,6 +178,7 @@ set(IVP_UTILITY_SOURCES
     ${IVP_DIR}/ivp_utility/ivu_mapping.hxx
     ${IVP_DIR}/ivp_utility/ivu_matrix_macros.hxx
     ${IVP_DIR}/ivp_utility/ivu_memory.cxx
+    ${IVP_DIR}/ivp_utility/ivu_region.cxx
     ${IVP_DIR}/ivp_utility/ivu_memory.hxx
     ${IVP_DIR}/ivp_utility/ivu_min_hash.cxx
     ${IVP_DIR}/ivp_utility/ivu_min_hash.hxx

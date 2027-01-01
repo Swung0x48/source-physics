@@ -1,6 +1,7 @@
 // Copyright (C) Ipion Software GmbH 1999-2000. All rights reserved.
 
 #include <ivp_physics.hxx>
+#include <ivu_region.hxx>
 
 #ifndef WIN32
 #pragma implementation "ivp_material.hxx"
@@ -34,6 +35,7 @@ IVP_Material::~IVP_Material() {}
 IVP_Material *IVP_Material_Manager::get_material_by_index(const IVP_U_Point * /*world_position*/, int /*index*/)
 {
     // returns the material, if material index in compact_triangle != 0
+    IVP_Region_Scope outside(NULL);
     static IVP_Material_Simple *simple = new IVP_Material_Simple(0.5f, 0.5f);
     return simple;
 }

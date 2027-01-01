@@ -211,6 +211,7 @@ protected:
 
 class IVP_Contact_Point : public IVP_Contact_Point_Fast
 {
+    IVP_POOLED
     friend class IVP_PhysicsRT_Snapshot;
     friend class IVP_Real_Object;
     friend class IVP_Core;
@@ -292,6 +293,7 @@ public:
 // used for union find and easing of friction forces
 class IVP_Friction_Core_Pair
 {
+    IVP_POOLED
     friend class IVP_PhysicsRT_Snapshot;
     friend class IVP_Friction_System;
     friend class IVP_Friction_Sys_Static;
@@ -360,6 +362,7 @@ public:
 // a physical unmovable object can have more than one friction system and for every friction systems several distances
 class IVP_Friction_Info_For_Core
 {
+    IVP_POOLED
 public:
     IVP_U_Vector<IVP_Contact_Point> friction_springs;
     IVP_Friction_System *l_friction_system;

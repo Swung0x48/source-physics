@@ -7,6 +7,7 @@
 
 class IVP_Range_Manager
 {
+    IVP_POOLED
     IVP_BOOL bound_to_environment;
 
 public:

@@ -9,6 +9,7 @@ class IVP_Contact_Point;
 
 class IVP_Debug_Manager
 {
+    IVP_POOLED
 public:
     ivp_u_bool psi_synchrone; // display every psi
     ivp_u_bool disable_mindists;

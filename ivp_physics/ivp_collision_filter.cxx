@@ -53,6 +53,7 @@ void IVP_Collision_Filter_Coll_Group_Ident::environment_will_be_deleted(IVP_Envi
  ********************************************************************************/
 class IVP_CFEP_Objectpair
 {
+    IVP_POOLED
   public:
     IVP_Real_Object *object0;
     IVP_Real_Object *object1;
@@ -65,6 +66,7 @@ class IVP_CFEP_Objectpair
  ********************************************************************************/
 class IVP_CFEP_Hash : protected IVP_VHash
 {
+    IVP_POOLED
   protected:
     IVP_BOOL compare(void *elem0, void *elem1) const;
     int pair_to_index(IVP_CFEP_Objectpair *pair);

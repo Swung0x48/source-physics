@@ -116,6 +116,7 @@ struct IVP_VHash_Store_Elem
 
 class IVP_VHash_Store
 {
+    IVP_POOLED
 private:
     void rehash(int new_size);
 

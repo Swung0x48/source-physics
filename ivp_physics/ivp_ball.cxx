@@ -5,6 +5,7 @@
 #endif
 
 #include <ivp_physics.hxx>
+#include <ivu_region.hxx>
 
 #include <ivp_compact_ledge.hxx>
 #include <ivp_compact_surface.hxx>
@@ -76,6 +77,7 @@ public:
     {
         const int size = (int)(sizeof(IVP_Compact_Ledge) + sizeof(IVP_Compact_Triangle));
         IVP_ASSERT((size & 0x0f) == 0);
+        IVP_Region_Scope outside(NULL); // the one object of this class is of all worlds
         void *buffer = ivp_malloc_aligned(size, 16);
         memset(buffer, 0, size);
         compact_ledge = (IVP_Compact_Ledge *)buffer;

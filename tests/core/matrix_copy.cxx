@@ -1,4 +1,5 @@
 #include <ivp_physics.hxx>
+#include <ivu_region.hxx>
 #include <ivp_great_matrix.hxx>
 #include <ivp_residual.hxx>
 #include <ivp_scale_rows.hxx>
@@ -36,6 +37,8 @@ static void destroy_matrix(IVP_Great_Matrix_Many_Zero *matrix)
 
 int main()
 {
+    IVP_Region region;
+    IVP_Region_Scope scope(&region);
 #if IVP_X87_CERTIFICATES
     {
         const double tiny = 1.0 / (1u << 27) / (1u << 28);

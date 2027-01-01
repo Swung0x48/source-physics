@@ -105,7 +105,7 @@ void app_config_defaults(SampleAppConfig *cfg)
 /* ── Create ──────────────────────────────────────────────────────────── */
 
 SampleApp::SampleApp(const SampleAppConfig &cfg)
-    : renderer(NULL), cam(), initial_cam(), env(NULL),
+    : memory_scope(&memory), renderer(NULL), cam(), initial_cam(), env(NULL),
       mat(cfg.friction, cfg.elasticity), dragger(), focus(), gizmo(),
       loop(), pick_list(), nk(NULL), win_w(0), win_h(0), dt(0.0f),
       ui_hovered(false), sim_speed(1.0f), paused(false), saved(),

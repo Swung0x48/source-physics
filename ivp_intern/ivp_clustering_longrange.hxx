@@ -16,6 +16,7 @@ class IVP_Collision;
 
 class IVP_OV_Element : public IVP_Listener_Hull
 {
+    IVP_POOLED
 protected:
     IVP_HULL_ELEM_TYPE get_type();
     virtual void hull_limit_exceeded_event(IVP_Hull_Manager *mgr, IVP_HTIME);
@@ -50,6 +51,7 @@ struct IVP_OV_Node_Data
 
 class IVP_OV_Node
 {
+    IVP_POOLED
     friend class IVP_PhysicsRT_Snapshot;
     friend class IVP_OV_Tree_Manager;
     ~IVP_OV_Node();
@@ -72,6 +74,7 @@ class IVP_ov_tree_hash;
  ********************************************************************************/
 class IVP_OV_Tree_Manager
 {
+    IVP_POOLED
     friend class IVP_PhysicsRT_Snapshot;
     friend class IVP_Ray_Solver;
     friend class IVP_Ray_Solver_Group;

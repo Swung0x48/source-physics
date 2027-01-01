@@ -26,6 +26,7 @@
 template <class ATTACH_T>
 class IVP_Attacher_To_Cores : protected IVP_Listener_Set_Active<IVP_Core>
 {
+	IVP_POOLED
 public:
 	IVP_VHash_Store core_to_attachment_hash;
 

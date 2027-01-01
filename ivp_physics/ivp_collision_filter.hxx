@@ -31,6 +31,7 @@
 
 class IVP_Collision_Filter
 {
+    IVP_POOLED
   public:
     /******************************************************************************
      *  Method:     check_objects_for_collision_detection

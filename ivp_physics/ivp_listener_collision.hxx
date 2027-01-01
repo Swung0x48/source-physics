@@ -94,6 +94,7 @@ enum IVP_LISTENER_COLLISION_CALLBACKS
  ********************************************************************************/
 class IVP_Listener_Collision
 {
+    IVP_POOLED
     int enabled_callbacks; // an or-ed IVP_LISTENER_COLLISION_CALLBACKS list
 public:
     int get_enabled_callbacks()

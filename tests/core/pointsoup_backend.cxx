@@ -2,6 +2,7 @@
 #include <ivp_compact_ledge.hxx>
 #include <ivp_surbuild_pointsoup.hxx>
 #include <ivu_min_hash.hxx>
+#include <ivu_region.hxx>
 
 #include <cstdio>
 #include <cmath>
@@ -40,6 +41,7 @@ static bool check_ledge(IVP_Compact_Ledge *ledge, int point_count, int triangle_
 
 static bool build_cube(int variant)
 {
+    IVP_Region_Scope outside(NULL);
     IVP_U_Point vertices[10];
     IVP_U_Vector<IVP_U_Point> points;
     const double shift = variant % 13;
@@ -125,6 +127,7 @@ static bool check_skew_prism(bool shear)
 
 static bool run_serial()
 {
+    IVP_Region_Scope outside(NULL);
 #ifdef IVP_TEST_LEGACY_HULL_ORDER
     CHECK(check_skew_prism(false));
     CHECK(check_skew_prism(true));

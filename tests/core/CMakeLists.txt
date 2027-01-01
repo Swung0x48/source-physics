@@ -17,6 +17,15 @@ set_target_properties(ivp_deferred_deletion_test PROPERTIES
 )
 add_test(NAME ivp_deferred_deletion COMMAND ivp_deferred_deletion_test)
 
+add_executable(ivp_region_test region.cxx)
+target_link_libraries(ivp_region_test PRIVATE ivp_utility)
+set_target_properties(ivp_region_test PROPERTIES
+    CXX_STANDARD 98
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
+)
+add_test(NAME ivp_region COMMAND ivp_region_test)
+
 add_executable(ivp_matrix_copy_test matrix_copy.cxx)
 target_link_libraries(ivp_matrix_copy_test PRIVATE ivp_physics ivp_controller ivp_compact_builder)
 set_target_properties(ivp_matrix_copy_test PROPERTIES

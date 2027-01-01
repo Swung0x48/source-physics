@@ -164,6 +164,7 @@ extern class IVP_Mindist_Settings
  ********************************************************************************/
 class IVP_Collision_Delegator_Root_Mindist : public IVP_Collision_Delegator_Root
 {
+    IVP_POOLED
   public:
     virtual void object_is_removed_from_collision_detection(IVP_Real_Object *);
     virtual IVP_Collision *delegate_collisions_for_object(IVP_Real_Object *base_object, IVP_Real_Object *colliding_element);
@@ -529,6 +530,7 @@ class IVP_Mindist_Recursive : public IVP_Mindist, public IVP_Collision_Delegator
  ********************************************************************************/
 class IVP_Mindist_Manager
 {
+    IVP_POOLED
     friend class IVP_Real_Object;
     IVP_BOOL scanning_universe;
 

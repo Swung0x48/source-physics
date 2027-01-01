@@ -40,6 +40,7 @@ public:
 template <class T>
 class IVP_U_Set : public IVP_VHash
 {
+    IVP_POOLED
     // friend class IVP_U_Set_Enumerator;
 protected:
     IVP_BOOL compare(void *elem0, void *elem1) const

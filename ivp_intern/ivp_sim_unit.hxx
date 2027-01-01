@@ -10,6 +10,7 @@
 // #+# put a default in controllers dependent
 class IVP_Sim_Unit_Controller_Core_List
 {
+    IVP_POOLED
 public:
     IVP_Controller *l_controller;
     IVP_Vector_of_Cores_2 cores_controlled_by;
@@ -19,6 +20,7 @@ public:
 //                             and in sim_unit_revive_for_simulation
 class IVP_Simulation_Unit
 {
+    IVP_POOLED
     friend class IVP_PhysicsRT_Snapshot;
     IVP_Movement_Type sim_unit_movement_type : 8;
 
@@ -86,6 +88,7 @@ public:
 
 class IVP_Sim_Units_Manager
 {
+    IVP_POOLED
     friend class IVP_Simulation_Unit;
 
 public:

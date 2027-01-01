@@ -9,6 +9,7 @@ class IVP_Environment;
 
 class IVP_Time_Event
 {
+    IVP_POOLED
 public:
     int index;
 

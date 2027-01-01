@@ -52,6 +52,7 @@ public:
 
 class IVP_Constraint_Local_MaxImpulse
 {
+    IVP_POOLED
     friend class IVP_Constraint_Local;
 
 private:
