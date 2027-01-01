@@ -86,6 +86,8 @@ size_t IVP_Region::class_size(int size_class)
 
 void *IVP_Region::allocate(size_t size)
 {
+    if (size > class_size(CLASSES - 1) - sizeof(Block))
+        ivp_region_error("a block is too large for a region");
     size = ivp_round_up(size + sizeof(Block));
     int size_class = int(size / ALIGNMENT) - 1;
     if (size > size_t(SMALL_CLASSES) * ALIGNMENT)
@@ -104,9 +106,9 @@ void *IVP_Region::allocate(size_t size)
     while (chunks_[s.current]->size - chunks_[s.current]->used < size)
     {
         const size_t head = ivp_first_block(sizeof(Chunk));
-        if (++s.current == (int)chunks_.size())
+        if (s.current + 1 == (int)chunks_.size())
             add_chunk(head + size > CHUNK_SIZE ? head + size : size_t(CHUNK_SIZE));
-        chunks_[s.current]->used = head; // it may hold blocks that a copy put back has undone
+        chunks_[++s.current]->used = head; // it may hold blocks that a copy put back has undone
     }
     Chunk *chunk = chunks_[s.current];
     Block *block = (Block *)((char *)chunk + chunk->used);
